@@ -41,3 +41,26 @@ export function brandColorForeground(color: string): string | undefined {
   }, 0);
   return luminance > 0.179 ? '#000000' : '#ffffff';
 }
+
+/** Cached accent pairs let the boot script paint the stored branding before the API answers. */
+export const BRANDING_STORAGE_KEY = 'urm.branding.colors';
+
+export function cacheBrandingColors(colors: BrandingColors & {
+  light_foreground: string;
+  dark_foreground: string;
+}): void {
+  try {
+    window.localStorage.setItem(
+      BRANDING_STORAGE_KEY,
+      JSON.stringify({
+        light: colors.light_primary,
+        lightForeground: colors.light_foreground,
+        dark: colors.dark_primary,
+        darkForeground: colors.dark_foreground,
+      }),
+    );
+  } catch {
+    // A disabled storage quota must not break the session.
+  }
+}
+

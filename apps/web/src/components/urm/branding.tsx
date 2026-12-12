@@ -1,8 +1,14 @@
+import { useEffect } from 'react';
 import { useBranding } from '@/hooks/use-branding';
+import { cacheBrandingColors } from '@/theme/branding';
 
 /** One public query serves login, navigation and the browser icon. */
 export function BrandingSync() {
   const { data } = useBranding();
+  useEffect(() => {
+    if (!data) return;
+    cacheBrandingColors(data);
+  }, [data]);
   if (!data) return null;
   return (
     <>

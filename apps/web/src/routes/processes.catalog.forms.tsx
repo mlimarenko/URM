@@ -202,7 +202,6 @@ function FormsCatalogPage() {
       actions={
         <Button
           variant="default"
-          size="sm"
           onClick={() => {
             setCreateOpen(true);
           }}

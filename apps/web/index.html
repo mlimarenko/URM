@@ -4,6 +4,32 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>URM</title>
+    <script>
+      // Theme and a cached accent paint before the first frame; the providers
+      // below keep them in sync afterwards.
+      (() => {
+        const root = document.documentElement;
+        const hex = (value) => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
+        let theme = 'light';
+        try {
+          const stored = localStorage.getItem('urm.theme');
+          theme =
+            stored === 'dark' || (stored !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)
+              ? 'dark'
+              : 'light';
+          const colors = JSON.parse(localStorage.getItem('urm.branding.colors') || 'null');
+          const primary = theme === 'dark' ? colors?.dark : colors?.light;
+          const foreground = theme === 'dark' ? colors?.darkForeground : colors?.lightForeground;
+          if (hex(primary) && hex(foreground)) {
+            root.style.setProperty('--primary', primary);
+            root.style.setProperty('--primary-foreground', foreground);
+          }
+        } catch {
+          theme = 'light';
+        }
+        root.classList.add(theme);
+      })();
+    </script>
   </head>
   <body class="h-full">
     <div id="root" class="h-full"></div>

@@ -1,5 +1,5 @@
 import { Button } from '@/components/ui/button';
-import { createFileRoute, Link, Outlet, useRouterState } from '@tanstack/react-router';
+import { createFileRoute, Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { toast } from 'sonner';
@@ -19,10 +19,12 @@ import { useLanguage, type Language } from '@/i18n/context';
 import { sourceTypeLabel } from '@/lib/vocabulary';
 import { formatDateTime } from '@/lib/format';
 import { SourceDialog } from '@/components/urm/source-dialog';
+import { serverColumnFilters, validateTableSearch } from '@/lib/table-filters';
 
 export { SourceDialog };
 
 export const Route = createFileRoute('/sources')({
+  validateSearch: validateTableSearch,
   head: () => ({
     meta: [
       { title: translate('metaSourcesTitle', documentLanguage()) },
@@ -286,6 +288,8 @@ function sourceActions(
 
 function SourcesPage() {
   const title = useSectionTitle('/sources');
+  const search = Route.useSearch();
+  const navigate = useNavigate({ from: Route.fullPath });
   const t = useText();
   const { language } = useLanguage();
   const { can } = useSession();
@@ -381,7 +385,6 @@ function SourcesPage() {
       actions={
         <Button
           variant="default"
-          size="sm"
           onClick={() => {
             setDialogSource(null);
             setDialogOpen(true);
@@ -404,6 +407,7 @@ function SourcesPage() {
                 data={items}
                 rowKey={(source) => source.name}
                 rowLabel={(source) => source.name}
+                {...serverColumnFilters(search, navigate)}
               />
             )
           }

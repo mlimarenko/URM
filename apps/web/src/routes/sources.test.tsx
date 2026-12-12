@@ -23,7 +23,33 @@ vi.mock('@/api', (importOriginal) =>
   }),
 );
 
-vi.mock('@tanstack/react-router', () => createRouterMock({ pathname: '/sources' }));
+vi.mock('@tanstack/react-router', async () => {
+  const { useSyncExternalStore } = await import('react');
+  const router = createRouterMock({ pathname: '/sources' });
+  const subscribe = (notify: () => void) => {
+    window.addEventListener('popstate', notify);
+    return () => window.removeEventListener('popstate', notify);
+  };
+  return {
+    ...router,
+    createFileRoute: () => (options: unknown) => ({
+      options,
+      fullPath: '/sources',
+      useSearch: () => {
+        const search = useSyncExternalStore(subscribe, () => window.location.search);
+        return Object.fromEntries(new URLSearchParams(search));
+      },
+    }),
+    useNavigate: () => async ({ search }: { search: Record<string, unknown> }) => {
+      const params = new URLSearchParams();
+      for (const [key, value] of Object.entries(search)) {
+        if (value !== undefined) params.set(key, String(value));
+      }
+      window.history.pushState(null, '', `?${params}`);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    },
+  };
+});
 vi.mock('@/components/urm/app-shell', () => appShellMock);
 
 vi.mock('@/hooks/use-session', () => import('@/test/test-doubles').then((m) => m.sessionModule));
@@ -105,6 +131,7 @@ describe('source column filters', () => {
     vi.clearAllMocks();
     vi.mocked(api.listProviders).mockResolvedValue([]);
     localStorage.clear();
+    window.history.replaceState(null, '', '/sources');
   });
 
   it('filters the full local collection before paging and resets to every source', async () => {
@@ -120,12 +147,16 @@ describe('source column filters', () => {
 
     // The match sits on the second page: local filtering must reach beyond the slice.
     await applyTextFilter('Источник', 'source-030');
+    expect(JSON.parse(new URLSearchParams(window.location.search).get('filters') ?? '{}')).toEqual({
+      source: { text: 'source-030' },
+    });
     expect(await screen.findByRole('button', { name: 'Действия: source-030' })).toBeVisible();
     expect(screen.getByText('1–1 из 1')).toBeVisible();
     expect(screen.getAllByRole('row')).toHaveLength(2);
 
     await userEvent.click(screen.getByRole('button', { name: 'Сбросить фильтры' }));
     expect(await screen.findByText('1–25 из 32')).toBeVisible();
+    expect(new URLSearchParams(window.location.search).has('filters')).toBe(false);
   });
 
   it('filters by the displayed sync state and shows nothing for an impossible value', async () => {

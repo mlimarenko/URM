@@ -123,14 +123,12 @@ function FormDraftPane({
       <div className="flex flex-wrap justify-end gap-2">
         <Button
           variant="outline"
-          size="sm"
           disabled={!dirty || problem !== null || pending}
           onClick={onSave}
         >
           {t('formSaveDraft')}
         </Button>
         <Button
-          size="sm"
           disabled={dirty || stale || problem !== null || pending || current?.published}
           onClick={onPublish}
         >
@@ -260,7 +258,7 @@ function FormDetailPage({ name }: Readonly<{ name: string }>) {
       title={title}
       subtitle={formStateSubtitle(current, t)}
       actions={
-        <Button variant="outline" size="sm" asChild>
+        <Button variant="outline" asChild>
           <Link to="/processes/catalog/forms">
             <ArrowLeft className="size-3.5" aria-hidden="true" />
             {t('formBackToList')}

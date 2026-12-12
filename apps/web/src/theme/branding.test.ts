@@ -1,10 +1,27 @@
 import { expect, it } from 'vitest';
 import {
+  BRANDING_STORAGE_KEY,
   brandColorForeground,
   brandingPresets,
+  cacheBrandingColors,
   isBrandColor,
   selectedBrandingPreset,
 } from './branding';
+
+it('caches both accent pairs for the boot script', () => {
+  cacheBrandingColors({
+    light_primary: '#0369a1',
+    light_foreground: '#ffffff',
+    dark_primary: '#7dd3fc',
+    dark_foreground: '#000000',
+  });
+  expect(JSON.parse(window.localStorage.getItem(BRANDING_STORAGE_KEY) ?? 'null')).toEqual({
+    light: '#0369a1',
+    lightForeground: '#ffffff',
+    dark: '#7dd3fc',
+    darkForeground: '#000000',
+  });
+});
 
 function luminance(hex: string, surface?: number) {
   return (

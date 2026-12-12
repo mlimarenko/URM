@@ -90,7 +90,7 @@ function NavLinks({ onNavigate }: Readonly<{ onNavigate?: () => void }>) {
               onClick={onNavigate}
               aria-current={active ? 'page' : undefined}
               className={cn(
-                'flex items-center gap-2 rounded-md px-2 py-1.5 text-sm text-sidebar-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground',
+                'flex items-center gap-2 rounded-md px-2 py-1.5 text-sm text-sidebar-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground max-sm:min-h-11',
                 active && 'bg-sidebar-accent font-medium text-sidebar-accent-foreground',
               )}
             >

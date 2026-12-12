@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.2
+
+- Build the portal without the private Design System package registry.
+- Improve keyboard access and actions in the process editor.
+- Preserve source filters and improve table filter accessibility.
+
 ## 0.0.1
 
 **Installation:** Start with an empty URM database and fresh workflow state.

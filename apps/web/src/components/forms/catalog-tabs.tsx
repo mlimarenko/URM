@@ -19,7 +19,7 @@ export function CatalogTabs() {
           key={tab.to}
           to={tab.to}
           activeOptions={{ exact: tab.exact, includeSearch: false }}
-          className="-mb-px border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground transition-colors hover:text-foreground data-[status=active]:border-primary data-[status=active]:font-medium data-[status=active]:text-foreground"
+          className="-mb-px border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring data-[status=active]:border-primary data-[status=active]:font-medium data-[status=active]:text-foreground"
         >
           {t(tab.labelKey)}
         </Link>

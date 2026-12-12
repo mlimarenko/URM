@@ -519,7 +519,6 @@ function ProcessesPage() {
         can('templates.publish') ? (
           <Button
             variant="default"
-            size="sm"
             onClick={() => {
               setCopyFrom(null);
               setName('');

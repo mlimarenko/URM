@@ -1,9 +1,31 @@
-import type { ReactNode } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import { cn } from '@/lib/utils';
-import { ActionGroup } from '@piping-space/ui';
 import { Button } from '@/components/ui/button';
 import { useText } from '@/i18n/messages';
 import { ChevronRight } from 'lucide-react';
+
+/**
+ * Ряд действий объекта: переносится по ширине и держит один ритм между
+ * секциями. Локальная замена ActionGroup из общего UI-пакета.
+ */
+export function ActionGroup({
+  align = 'start',
+  className,
+  ...props
+}: Readonly<ComponentProps<'div'> & { align?: 'start' | 'end' }>) {
+  return (
+    <div
+      data-slot="action-group"
+      data-align={align}
+      className={cn(
+        'flex min-w-0 flex-wrap items-center gap-2',
+        align === 'end' && 'justify-end',
+        className,
+      )}
+      {...props}
+    />
+  );
+}
 
 export type Tone = 'ok' | 'warn' | 'danger' | 'unknown' | 'brand' | 'neutral';
 
@@ -257,7 +279,7 @@ export function FormActions({
 }>) {
   const t = useText();
   return (
-    <div className="flex justify-end gap-2">
+    <ActionGroup align="end">
       <Button type="button" variant="outline" size="sm" onClick={onCancel}>
         {t('cancel')}
       </Button>
@@ -265,6 +287,6 @@ export function FormActions({
         {children}
         {submitLabel}
       </Button>
-    </div>
+    </ActionGroup>
   );
 }

@@ -478,6 +478,21 @@ function SettingsPage() {
           role="tablist"
           aria-label={t('settingsTabs')}
           className="flex flex-wrap gap-x-5 border-b border-border"
+          onKeyDown={(event) => {
+            const visible = tabs;
+            const index = visible.findIndex((item) => item.id === activeTab);
+            let next: number | undefined;
+            if (event.key === 'ArrowRight') next = (index + 1) % visible.length;
+            else if (event.key === 'ArrowLeft') next = (index - 1 + visible.length) % visible.length;
+            else if (event.key === 'Home') next = 0;
+            else if (event.key === 'End') next = visible.length - 1;
+            if (next === undefined) return;
+            event.preventDefault();
+            const target = visible[next];
+            if (!target) return;
+            setTab(target.id);
+            document.getElementById(`settings-tab-${target.id}`)?.focus();
+          }}
         >
           {tabs.map((item) => {
             const active = activeTab === item.id;
@@ -489,7 +504,8 @@ function SettingsPage() {
                 id={`settings-tab-${item.id}`}
                 aria-selected={active}
                 aria-controls={`settings-panel-${item.id}`}
-                className={`-mb-px border-b-2 py-2 text-sm transition-colors ${
+                tabIndex={active ? 0 : -1}
+                className={`-mb-px border-b-2 py-2 text-sm transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring max-sm:min-h-11 ${
                   active
                     ? 'border-primary font-medium text-foreground'
                     : 'border-transparent text-muted-foreground hover:text-foreground'

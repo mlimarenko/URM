@@ -1157,7 +1157,6 @@ function PeoplePage() {
         can('people.create') ? (
           <Button
             variant="default"
-            size="sm"
             onClick={() => {
               setCreateOpen(true);
             }}

@@ -166,6 +166,25 @@ describe('settings group mappings', () => {
     ).not.toBeChecked();
   });
 
+  it('moves between tabs with arrow keys and one Tab stop', async () => {
+    renderRoutePage(RouteModule);
+    const access = screen.getByRole('tab', { name: 'Доступ' });
+    const personal = screen.getByRole('tab', { name: 'Личные' });
+    access.focus();
+    expect(access).toHaveAttribute('tabindex', '0');
+    expect(personal).toHaveAttribute('tabindex', '-1');
+
+    await userEvent.keyboard('{ArrowRight}');
+    const tokens = screen.getByRole('tab', { name: 'API-токены' });
+    expect(tokens).toHaveFocus();
+    expect(tokens).toHaveAttribute('aria-selected', 'true');
+    expect(access).toHaveAttribute('tabindex', '-1');
+
+    await userEvent.keyboard('{ArrowLeft}');
+    expect(access).toHaveFocus();
+    expect(access).toHaveAttribute('aria-selected', 'true');
+  });
+
   it('does not request retention without cleanup permission', async () => {
     renderRoutePage(RouteModule);
     await screen.findByRole('textbox', { name: 'Группа SSO, строка 1' });

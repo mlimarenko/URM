@@ -72,8 +72,7 @@ export function RunDataCleanup({
     <div className="flex min-w-0 flex-col gap-2" data-slot="run-data-cleanup">
       <Button
         variant="outline"
-        size="sm"
-        className="h-auto min-h-8 whitespace-normal text-danger"
+        className="h-auto min-h-9 whitespace-normal text-danger"
         disabled={!eligible || cleanup.isPending}
         aria-describedby={reason ? 'run-data-cleanup-unavailable' : undefined}
         onClick={() => {

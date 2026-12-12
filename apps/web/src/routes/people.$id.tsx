@@ -64,7 +64,7 @@ function PersonActions({
   return (
     <div className="flex flex-wrap items-center gap-2">
       {canStartProcess ? (
-        <Button variant="default" size="sm" onClick={onStartProcess}>
+        <Button variant="default" onClick={onStartProcess}>
           <KeyRound className="size-3.5" aria-hidden="true" /> {t('accessLaunchProcess')}
         </Button>
       ) : null}

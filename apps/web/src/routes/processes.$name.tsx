@@ -78,12 +78,12 @@ function ProcessActions({
   return (
     <div className="flex flex-wrap items-center gap-2">
       {!published ? (
-        <Button variant="outline" size="sm" disabled={!canPublish || pending} onClick={onPublish}>
+        <Button variant="outline" disabled={!canPublish || pending} onClick={onPublish}>
           <Send className="size-3.5" /> {t('processPublish')}
         </Button>
       ) : null}
       {canStart ? (
-        <Button size="sm" disabled={pending} onClick={onRun}>
+        <Button disabled={pending} onClick={onRun}>
           <Play className="size-3.5" /> {t('processRun')}
         </Button>
       ) : null}

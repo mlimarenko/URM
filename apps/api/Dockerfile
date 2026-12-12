@@ -5,7 +5,7 @@
 
 FROM node:26.5.0-trixie-slim AS web-builder
 WORKDIR /web
-COPY apps/web/.npmrc apps/web/package.json apps/web/package-lock.json ./
+COPY apps/web/package.json apps/web/package-lock.json ./
 RUN npm ci
 COPY apps/web/ ./
 COPY apps/api/crates/urm-api/src/settings/branding.svg /api/crates/urm-api/src/settings/branding.svg

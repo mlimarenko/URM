@@ -1,6 +1,5 @@
 import { useId, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ActionGroup } from '@piping-space/ui';
 import { api, ApiError } from '@/api';
 import type { RetentionInput, RetentionPolicy, RetentionPreview } from '@/api/endpoints';
 import { useText, type MessageKey } from '@/i18n/messages';
@@ -10,6 +9,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { IntegerInput } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { DataTable } from './data-table';
+import { ActionGroup } from './primitives';
 
 interface Draft {
   enabled: boolean;

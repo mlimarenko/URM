@@ -685,7 +685,7 @@ function TableHead<T>({
   return (
     <thead className="sticky top-0 z-10 border-b border-border bg-muted">
       <tr>
-        {visible.map((column) => {
+        {visible.map((column, index) => {
           const direction = sorting?.columnId === column.id ? sorting.direction : undefined;
           const SortIcon =
             direction === 'ascending'
@@ -701,10 +701,11 @@ function TableHead<T>({
               aria-sort={direction}
               className={cn(
                 'min-w-28 px-2 py-1.5 align-middle text-xs font-medium text-foreground/80',
+                index === 0 && 'sticky left-0 z-20 bg-muted',
                 column.className,
               )}
             >
-              <div className="flex items-center gap-1">
+              <div className="flex min-w-max items-center gap-1">
                 {onSort && column.getSortValue ? (
                   <Button
                     type="button"
@@ -792,6 +793,7 @@ function TableBody<T>({
                   key={column.id}
                   className={cn(
                     'min-w-28 px-3 py-2.5 align-top [overflow-wrap:anywhere]',
+                    index === 0 && 'sticky left-0 z-10 bg-card',
                     column.className,
                   )}
                 >

@@ -221,7 +221,7 @@ function AuditPage() {
       actions={
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="outline" size="sm" aria-busy={exporting}>
+            <Button variant="outline" aria-busy={exporting}>
               <Download className="size-3.5" aria-hidden="true" /> {t('auditExport')}
             </Button>
           </DropdownMenuTrigger>

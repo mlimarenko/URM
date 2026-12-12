@@ -161,7 +161,7 @@ export function NodeList({
                   isSelected ? 'border-primary bg-muted' : 'border-border',
                 )}
               >
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-1 max-sm:flex-wrap">
                   <button
                     ref={(element) => {
                       if (element === null) itemRefs.current.delete(node.id);
@@ -171,7 +171,7 @@ export function NodeList({
                     tabIndex={node.id === focusTarget ? 0 : -1}
                     aria-current={isSelected ? 'true' : undefined}
                     aria-label={`${t('nodeListSelect', { id: nodeDisplayLabel(node, language, catalog) })} · ${node.id}`}
-                    className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-1 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-1 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring max-sm:basis-full"
                     onClick={() => {
                       select(node.id);
                     }}

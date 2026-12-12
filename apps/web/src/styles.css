@@ -1,6 +1,5 @@
 @import 'tailwindcss' source(none);
 @import 'tw-animate-css';
-@import '@piping-space/ui/styles.css';
 @source "../src";
 
 @custom-variant dark (&:is(.dark *));
@@ -70,7 +69,7 @@
 
 :root,
 .light {
-  --radius: 0.625rem;
+  /* Radius steps live in @theme; component sources use rounded-* utilities. */
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
   --card: oklch(1 0 0);
@@ -149,12 +148,13 @@
 }
 
 @theme inline {
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
-  --radius-2xl: calc(var(--radius) + 8px);
-  --radius-3xl: calc(var(--radius) + 12px);
+  /* Controls keep 36 px and an 8 px radius; panels and dialogs use 12 px. */
+  --radius-sm: 0.25rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.75rem;
+  --radius-xl: 0.75rem;
+  --radius-2xl: 1rem;
+  --radius-3xl: 1.25rem;
 
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -195,8 +195,8 @@
   --font-mono: 'Medeo Mono', ui-monospace, monospace;
   --text-xs: 0.8125rem;
   --text-xs--line-height: 1.25rem;
-  --text-sm: 0.9375rem;
-  --text-sm--line-height: 1.375rem;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.25rem;
   --text-base: 1rem;
   --text-base--line-height: 1.5rem;
   --text-lg: 1.125rem;
