@@ -1,0 +1,401 @@
+# Локальный/клиентский стенд URM: postgres + temporal (auto-setup, БД
+# temporal в том же Postgres) + api (раздаёт собранный SPA) + worker.
+# Профиль `ops` добавляет temporal-ui. Профиль `harness` — proof-harness из
+# живых сервисов: samba-ad как моковая Active Directory и openldap
+# как второй LDAP-диалект, оба с LDAPS и одними сидами из
+# harness/directory-seed.json. Приватные ключи создаёт generate-env.py
+# только для новой установки. Передавайте файл явно через --env-file.
+#
+# Вход — только OIDC: у api нет собственного IdP, поэтому
+# `docker compose up` без `--profile harness` поднимет api, но /api/auth/*
+# не заработает, пока URM_OIDC_ISSUER не указывает на реально достижимый
+# провайдер. Значения по умолчанию у api ниже нацелены на harness-профильный
+# Keycloak; рабочий локальный стенд с логином — это
+# `docker compose --profile harness up`. Клиентский деплой указывает свой
+# реальный IdP через .env.
+
+services:
+  postgres:
+    image: postgres:18-trixie
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-urm}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the private environment file}
+      POSTGRES_DB: ${POSTGRES_DB:-urm}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-urm} -d $${POSTGRES_DB:-urm}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
+  temporal:
+    image: temporalio/auto-setup:1.29.3
+    restart: unless-stopped
+    environment:
+      DB: postgres12
+      DB_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER:-urm}
+      POSTGRES_PWD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the private environment file}
+      POSTGRES_SEEDS: postgres
+      DBNAME: temporal
+      VISIBILITY_DBNAME: temporal_visibility
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${TEMPORAL_HOST_PORT:-7233}:7233"
+    healthcheck:
+      # auto-setup binds the frontend to the container's own bridge IP, not
+      # 127.0.0.1, so the check must go through the service's own DNS name.
+      test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "temporal:7233"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 30s
+
+  api:
+    build:
+      context: ../..
+      dockerfile: apps/api/Dockerfile
+      # Ревизия/время сборки для GET /version: `make e2e-temporal` передаёт их,
+      # остальные профили оставляют пусто — тогда `option_env!` возвращает null,
+      # а не пустую строку (см. Dockerfile и Version::current).
+      args:
+        URM_GIT_REVISION: ${URM_GIT_REVISION:-}
+        URM_BUILT_AT: ${URM_BUILT_AT:-}
+    image: ${URM_API_IMAGE:-urm-api:local}
+    restart: unless-stopped
+    environment:
+      URM_API_DATABASE_URL: postgres://${POSTGRES_USER:-urm}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the private environment file}@postgres:5432/${POSTGRES_DB:-urm}
+      RUST_LOG: ${URM_API_LOG_LEVEL:-info}
+      URM_OIDC_ISSUER: ${URM_OIDC_ISSUER:-http://keycloak:8080/realms/urm}
+      URM_OIDC_CLIENT_ID: ${URM_OIDC_CLIENT_ID:-urm}
+      URM_OIDC_CLIENT_SECRET: ${URM_OIDC_CLIENT_SECRET:-${HARNESS_KEYCLOAK_URM_CLIENT_SECRET:-Harness-Cl1ent!}}
+      URM_OIDC_REDIRECT_URI: ${URM_OIDC_REDIRECT_URI:-http://localhost:${API_HOST_PORT:-8080}/api/auth/callback}
+      URM_SESSION_SECRET: ${URM_SESSION_SECRET:?Set URM_SESSION_SECRET in the private environment file}
+      # Стенд не терминирует TLS перед api (голый HTTP на API_HOST_PORT) —
+      # браузер тихо не сохранит Secure-cookie. Клиентский деплой за TLS
+      # обязан выставить true через .env.
+      URM_SESSION_COOKIE_SECURE: ${URM_SESSION_COOKIE_SECURE:-false}
+      OTEL_EXPORTER_OTLP_ENDPOINT:
+      OTEL_EXPORTER_OTLP_PROTOCOL: ${OTEL_EXPORTER_OTLP_PROTOCOL:-http/protobuf}
+      URM_OTEL_ENVIRONMENT: ${URM_OTEL_ENVIRONMENT:-production}
+      URM_OTEL_SAMPLE_RATIO: ${URM_OTEL_SAMPLE_RATIO:-0.1}
+      URM_ERROR_REPORTING_DSN:
+      # Шифрование секретов: base64 32 байта на версию ключа; какая
+      # версия текущая — отдельной переменной. Существующий ключ сохраняют.
+      URM_MASTER_KEY_V1: ${URM_MASTER_KEY_V1:?Set URM_MASTER_KEY_V1 in the private environment file}
+      URM_MASTER_KEY_CURRENT_VERSION: ${URM_MASTER_KEY_CURRENT_VERSION:-1}
+      # Внутренний API worker для секретов: отдельный слушатель на
+      # URM_API_INTERNAL_LISTEN (дефолт 0.0.0.0:8090 в lib.rs), который этот
+      # файл не публикует наружу через ports: — тот же уровень изоляции, что
+      # у postgres/temporal. Токен читает InternalGuard, не связан с ролями.
+      # Приватный токен охраняет весь /internal/secrets/* и обязателен
+      # для обоих потребителей.
+      URM_INTERNAL_WORKER_TOKEN: ${URM_INTERNAL_WORKER_TOKEN:?Set URM_INTERNAL_WORKER_TOKEN in the private environment file}
+      # Кто администрирует стенд на первом старте. Миграции сеют
+      # роли и ни одного сопоставления группы с ролью, а ручка настроек,
+      # которая его завела бы, закрыта ровно тем правом, которое выдала бы, —
+      # без этой строки чистый стенд отвергает вход владельца с 403. Группа
+      # `urm-admin` существует и в harness/directory-seed.json, и в
+      # harness/keycloak/realm-urm.json.
+      #
+      # Читается только пока ни одна группа не даёт settings.manage; дальше
+      # переменная инертна и сменить администратора ею нельзя.
+      URM_BOOTSTRAP_ADMIN_GROUP: ${URM_BOOTSTRAP_ADMIN_GROUP:-urm-admin}
+      # Optional operator credentials; unset pass-through values are omitted.
+      URM_LOCAL_ADMIN_USERNAME:
+      URM_LOCAL_ADMIN_PASSWORD:
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${API_HOST_PORT:-8080}:8080"
+
+  worker:
+    build:
+      context: ../../apps/worker
+      dockerfile: Dockerfile
+      args:
+        # 1 ставит dev-группу с медленным действием e2e.wait_for_flag — нужно
+        # только `make e2e-temporal` (убийство воркера посреди шага).
+        # Продуктовая сборка оставляет 0.
+        URM_WORKER_INSTALL_DEV: ${URM_WORKER_INSTALL_DEV:-0}
+    image: ${URM_WORKER_IMAGE:-urm-worker:local}
+    restart: unless-stopped
+    environment:
+      # Порт 8090 — api'шный /internal/*, никогда не публикуемый в ports:
+      # выше. Регистрация манифеста при старте worker'а
+      # ходит именно сюда.
+      URM_WORKER_API_URL: http://api:8090
+      URM_WORKER_TEMPORAL_ADDRESS: temporal:7233
+      URM_WORKER_LOG_LEVEL: ${URM_WORKER_LOG_LEVEL:-info}
+      OTEL_EXPORTER_OTLP_ENDPOINT:
+      OTEL_EXPORTER_OTLP_PROTOCOL: ${OTEL_EXPORTER_OTLP_PROTOCOL:-http/protobuf}
+      URM_OTEL_ENVIRONMENT: ${URM_OTEL_ENVIRONMENT:-production}
+      URM_OTEL_SAMPLE_RATIO: ${URM_OTEL_SAMPLE_RATIO:-0.1}
+      # Тот же секрет, что читает api выше (строка с InternalGuard) — без
+      # префикса URM_WORKER_ (WorkerConfig.internal_token): одно имя
+      # переменной, два потребителя.
+      URM_INTERNAL_WORKER_TOKEN: ${URM_INTERNAL_WORKER_TOKEN:?Set URM_INTERNAL_WORKER_TOKEN in the private environment file}
+    depends_on:
+      api:
+        condition: service_healthy
+      temporal:
+        condition: service_healthy
+    ports:
+      - "${WORKER_HOST_PORT:-8081}:8081"
+
+  temporal-ui:
+    image: temporalio/ui:2.53.3
+    restart: unless-stopped
+    profiles: ["ops"]
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+    depends_on:
+      temporal:
+        condition: service_healthy
+    ports:
+      - "${TEMPORAL_UI_HOST_PORT:-8088}:8080"
+
+  # Samba (Active Directory) Lightweight Directory Services: тот же LDAP, что у
+  # Samba AD-DC, без KDC/DNS/GPO. Образ публикует только тег latest, поэтому
+  # пин — по digest; CI e2e-temporal использует этот compose-контракт. Сиды и проверка — из
+  # harness/, том /var/lib/samba не именованный: `down` даёт чистый стенд.
+  samba-ad:
+    image: smblds/smblds@sha256:f7044d0dfada9fb0b63d7482a5a73d5893d32c32a3093d19f6f0012fce1eaca6
+    profiles: ["harness"]
+    restart: unless-stopped
+    hostname: samba-ad
+    # Контрактные тесты используют DNS-имена compose, а не search suffix
+    # хоста/DinD runner. Не переносим внешний namespace в изолированную сеть.
+    dns_search: ["."]
+    networks:
+      default:
+        # Сертификат контроллера выписан на samba-ad.urm.test; Java (Keycloak)
+        # сверяет имя хоста LDAPS с сертификатом, поэтому ходит по этому алиасу.
+        aliases: ["samba-ad.urm.test"]
+    environment:
+      REALM: URM.TEST
+      DOMAIN: URM
+      ADMINPASS: ${HARNESS_SAMBA_ADMIN_PASSWORD:-Harness-Adm1n!}
+      HARNESS_DIRECTORY_USER_PASSWORD: ${HARNESS_DIRECTORY_USER_PASSWORD:-Harness-Us3r!}
+      HARNESS_DIRECTORY_SERVICE_PASSWORD: ${HARNESS_DIRECTORY_SERVICE_PASSWORD:-Harness-Svc1!}
+    volumes:
+      - ./harness:/harness:ro
+      - ./harness/samba/entrypoint.d:/entrypoint.d:ro
+      # CA provision — на именованном томе, чтобы Keycloak доверял LDAPS.
+      - samba-tls:/var/lib/samba/private/tls
+    ports:
+      - "${SAMBA_LDAPS_HOST_PORT:-6636}:636"
+    healthcheck:
+      # Встроенный healthcheck образа смотрит только pid демона; нам нужен
+      # ответ LDAPS с уже засеянной базовой OU.
+      test: ["CMD", "/usr/bin/ldapsearch", "-x", "-H", "ldaps://localhost", "-o", "TLS_REQCERT=never", "-D", "CN=Administrator,CN=Users,DC=urm,DC=test", "-w", "${HARNESS_SAMBA_ADMIN_PASSWORD:-Harness-Adm1n!}", "-s", "base", "-b", "OU=URM,DC=urm,DC=test", "dn"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 15s
+
+  openldap:
+    # Debian slapd 2.6 из harness/openldap/Dockerfile (FROM debian по digest,
+    # CI e2e-temporal собирает тот же Dockerfile). Конфигурация и сиды
+    # приходят из /harness при старте, образ содержит только пакеты.
+    build:
+      context: ./harness/openldap
+    image: urm-harness-openldap:local
+    profiles: ["harness"]
+    restart: unless-stopped
+    hostname: openldap
+    dns_search: ["."]
+    environment:
+      HARNESS_OPENLDAP_ADMIN_PASSWORD: ${HARNESS_OPENLDAP_ADMIN_PASSWORD:-Harness-Adm1n!}
+      HARNESS_DIRECTORY_USER_PASSWORD: ${HARNESS_DIRECTORY_USER_PASSWORD:-Harness-Us3r!}
+      HARNESS_DIRECTORY_SERVICE_PASSWORD: ${HARNESS_DIRECTORY_SERVICE_PASSWORD:-Harness-Svc1!}
+    volumes:
+      - ./harness:/harness:ro
+      - openldap-data:/var/lib/ldap
+      - openldap-config:/etc/ldap/slapd.d
+      - openldap-tls:/var/lib/harness-tls
+    ports:
+      - "${OPENLDAP_LDAPS_HOST_PORT:-6637}:636"
+    healthcheck:
+      test: ["CMD", "ldapsearch", "-x", "-H", "ldaps://localhost", "-o", "TLS_REQCERT=never", "-D", "cn=admin,dc=urm,dc=test", "-w", "${HARNESS_OPENLDAP_ADMIN_PASSWORD:-Harness-Adm1n!}", "-s", "base", "-b", "ou=URM,dc=urm,dc=test", "dn"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 5s
+
+  keycloak:
+    # OIDC-провайдер стенда. Realm `urm` импортирует harness-tools
+    # скриптом harness/keycloak/import-realm.py через Admin REST (один путь с
+    # CI); федерация LDAPS из samba-ad по CA с тома samba-tls.
+    image: quay.io/keycloak/keycloak:26.7.3@sha256:ff4257d0d64efbe99ed1ddfaf07765cc3c36dc7518bf8324d41961327f441c54
+    profiles: ["harness"]
+    restart: unless-stopped
+    command: ["start-dev"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${HARNESS_KEYCLOAK_ADMIN_PASSWORD:-Harness-Adm1n!}
+      KC_HEALTH_ENABLED: "true"
+      KC_TRUSTSTORE_PATHS: /samba-tls/ca.pem
+    volumes:
+      - samba-tls:/samba-tls:ro
+      - keycloak-data:/opt/keycloak/data
+    ports:
+      - "${KEYCLOAK_HOST_PORT:-8180}:8080"
+    depends_on:
+      samba-ad:
+        condition: service_healthy
+    healthcheck:
+      # В образе нет curl: management-порт 9000 опрашивается через bash.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '\"status\": \"UP\"' <&3"]
+      interval: 5s
+      timeout: 5s
+      retries: 36
+      start_period: 20s
+
+  stalwart:
+    # Почтовый сервер стенда. С готовым config.json (указатель на
+    # RocksDB) Stalwart стартует в нормальном режиме, минуя мастер; домен,
+    # ящики и relay на Mailpit создаёт harness/mail/configure-stalwart.py.
+    image: stalwartlabs/stalwart@sha256:74ca4f7f6885fe302f38a99381f36a208547afce1033d8734d9e6d8d3eba7446
+    profiles: ["harness"]
+    restart: unless-stopped
+    hostname: mail.urm.test
+    entrypoint: ["sh", "-c", "mkdir -p /etc/stalwart && printf '%s' '{\"@type\":\"RocksDb\",\"path\":\"/var/lib/stalwart/\"}' > /etc/stalwart/config.json && exec /usr/local/bin/stalwart --config /etc/stalwart/config.json"]
+    environment:
+      STALWART_RECOVERY_ADMIN: admin:${HARNESS_STALWART_ADMIN_PASSWORD:-Harness-Adm1n!}
+    volumes:
+      - stalwart-data:/var/lib/stalwart
+    ports:
+      - "${STALWART_ADMIN_HOST_PORT:-8182}:8080"
+      - "${STALWART_SMTPS_HOST_PORT:-2465}:465"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:8080/healthz/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 5s
+
+  mailpit-tls:
+    # Native openssl in the same pinned image as harness-tools; no extra image.
+    image: python:3.13-slim-trixie@sha256:9d2e5553305c7c7b0097999bb17187c69b921ccd6bc9d40e4bb5ebe652c00285
+    profiles: ["harness"]
+    entrypoint: ["sh", "/harness/mail/init-tls.sh"]
+    tmpfs:
+      - /tmp:mode=0700
+    volumes:
+      - ./harness:/harness:ro
+      - mailpit-private:/mailpit-private
+      - mailpit-ca:/mailpit-ca
+
+  mailpit:
+    # SMTP-приёмник всей внешней почты стенда с API для тестов.
+    image: axllent/mailpit@sha256:c96991d9bef73594c246d89ca81411d4e916f03e76a7d2d72fa2ab5dd3c9ce24
+    profiles: ["harness"]
+    restart: unless-stopped
+    environment:
+      MP_UI_TLS_CERT: /mailpit-private/server.pem
+      MP_UI_TLS_KEY: /mailpit-private/server-key.pem
+    volumes:
+      - mailpit-private:/mailpit-private:ro
+    depends_on:
+      mailpit-tls:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${MAILPIT_HOST_PORT:-8025}:8025"
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  e2e-playwright:
+    # Браузерный сценарий на изолированном стенде: тот же образ Playwright,
+    # что у джобы e2e, но в сети compose, поэтому ходит в api:8080 по сетевому
+    # имени. Поднимается только `scripts/ci/e2e-temporal.sh` — профиль harness
+    # сам его не запускает.
+    image: mcr.microsoft.com/playwright:v1.62.1-noble
+    profiles: ["harness"]
+    # `npm ci` пишет в том node_modules, Playwright — в рабочее дерево
+    # артефактов; под непривилегированным пользователем образа обе записи
+    # недоступны.
+    user: "root"
+    working_dir: /work/apps/web
+    volumes:
+      - ../..:/work
+      - e2e-node-modules:/work/apps/web/node_modules
+      - mailpit-ca:/mailpit-ca:ro
+    environment:
+      NODE_EXTRA_CA_CERTS: /mailpit-ca/ca.pem
+      CI: ${CI:-}
+      E2E_BASE_URL: http://api:8080
+      E2E_FULL_STACK: "1"
+      E2E_OIDC_USER: ${E2E_OIDC_USER:-ada.engine}
+      E2E_OIDC_PASSWORD: ${E2E_OIDC_PASSWORD:-${HARNESS_DIRECTORY_USER_PASSWORD:-}}
+      E2E_RUN_ID: ${E2E_RUN_ID:-local}
+      E2E_SYNTHETIC_LOGIN: ${E2E_SYNTHETIC_LOGIN:-}
+      E2E_SYNTHETIC_MAIL: ${E2E_SYNTHETIC_MAIL:-}
+      E2E_SYNTHETIC_PASSWORD: ${E2E_SYNTHETIC_PASSWORD:-}
+      E2E_MANAGER_EMAIL: ${E2E_MANAGER_EMAIL:-}
+      E2E_DIRECTORY_SOURCE: ${E2E_DIRECTORY_SOURCE:-}
+      E2E_MAIL_SOURCE: ${E2E_MAIL_SOURCE:-}
+      E2E_NOTIFY_SOURCE: ${E2E_NOTIFY_SOURCE:-}
+      E2E_DEFAULT_GROUP: ${E2E_DEFAULT_GROUP:-}
+      E2E_QUARANTINE_OU: ${E2E_QUARANTINE_OU:-}
+    command:
+      - sh
+      - -c
+      - npm ci --no-audit --no-fund && npx playwright test e2e/full-flow.spec.ts e2e/access-grants.spec.ts
+    depends_on:
+      api:
+        condition: service_healthy
+
+  harness-tools:
+    # Одноразовые скрипты стенда (импорт realm, конфигурация Stalwart,
+    # verify.py): `docker compose run --rm harness-tools python3 /harness/…`.
+    image: python:3.13-slim-trixie@sha256:9d2e5553305c7c7b0097999bb17187c69b921ccd6bc9d40e4bb5ebe652c00285
+    profiles: ["harness"]
+    environment:
+      HARNESS_DIR: /harness
+      HARNESS_KEYCLOAK_URL: http://keycloak:8080
+      HARNESS_KEYCLOAK_ADMIN_PASSWORD: ${HARNESS_KEYCLOAK_ADMIN_PASSWORD:-Harness-Adm1n!}
+      HARNESS_KEYCLOAK_URM_CLIENT_SECRET: ${HARNESS_KEYCLOAK_URM_CLIENT_SECRET:-Harness-Cl1ent!}
+      HARNESS_STALWART_URL: http://stalwart:8080
+      HARNESS_STALWART_SMTP_HOST: stalwart
+      HARNESS_STALWART_ADMIN_PASSWORD: ${HARNESS_STALWART_ADMIN_PASSWORD:-Harness-Adm1n!}
+      HARNESS_MAILPIT_URL: https://mailpit:8025
+      SSL_CERT_FILE: /mailpit-ca/ca-bundle.pem
+      HARNESS_MAILPIT_HOST: mailpit
+      HARNESS_DIRECTORY_USER_PASSWORD: ${HARNESS_DIRECTORY_USER_PASSWORD:-Harness-Us3r!}
+      HARNESS_DIRECTORY_SERVICE_PASSWORD: ${HARNESS_DIRECTORY_SERVICE_PASSWORD:-Harness-Svc1!}
+      # `make e2e-temporal`: клиент ходит в api и keycloak по их сетевым
+      # именам (та же причина, что у realm-import: разделение
+      # имён api/keycloak и localhost).
+      E2E_API_BASE: http://api:8080
+      E2E_KEYCLOAK_BASE: http://keycloak:8080
+      E2E_OIDC_USER: ${E2E_OIDC_USER:-ada.engine}
+      E2E_OIDC_PASSWORD: ${HARNESS_DIRECTORY_USER_PASSWORD:-Harness-Us3r!}
+      E2E_LDAP_BIND_PASSWORD: ${HARNESS_SAMBA_ADMIN_PASSWORD:-Harness-Adm1n!}
+      E2E_USER_DN: ${E2E_USER_DN:-CN=Ada Engine,OU=Engineering,OU=People,OU=URM,DC=urm,DC=test}
+      E2E_GROUP_DN: ${E2E_GROUP_DN:-CN=urm-vpn,OU=Groups,OU=URM,DC=urm,DC=test}
+    volumes:
+      - ./harness:/harness:ro
+      - ../../scripts/ci:/ci:ro
+      - mailpit-ca:/mailpit-ca:ro
+
+volumes:
+  postgres-data:
+  e2e-node-modules:
+  openldap-data:
+  openldap-config:
+  openldap-tls:
+  samba-tls:
+  keycloak-data:
+  stalwart-data:
+  mailpit-private:
+  mailpit-ca:

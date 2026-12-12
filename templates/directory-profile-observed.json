@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "launch_form": {"kind": "inline", "schema": {
+    "type": "object", "title": "Каталог: изменить поле профиля с наблюдаемой версией",
+    "required": ["source", "external_id", "field", "values"],
+    "x-urm-order": ["source", "external_id", "field", "values"], "additionalProperties": false,
+    "properties": {
+      "source": {"type": "string", "title": "Источник каталога", "x-urm-source-kind": "directory.ldap"},
+      "external_id": {"type": "string", "title": "Неизменяемый ID пользователя", "minLength": 1},
+      "field": {"type": "string", "title": "Изменяемое поле", "enum": ["description", "telephone_numbers", "given_names", "surnames", "display_names", "mail_addresses"]},
+      "values": {"type": "array", "title": "Новые значения (пустой список очищает поле)", "items": {"type": "string"}, "uniqueItems": true, "maxItems": 100}
+    }
+  }},
+  "start": "confirm",
+  "nodes": [
+    {"id": "confirm", "name": "Подтвердить замену", "type": "form", "form": {"kind": "inline", "schema": {"type": "object", "title": "Заменить выбранное поле?", "required": ["confirm"], "additionalProperties": false, "properties": {"confirm": {"type": "boolean", "title": "Подтверждаю замену или очистку выбранного поля"}}}}},
+    {"id": "plan_description", "name": "Подготовить описание", "type": "action", "action": "resource.plan", "inputs": {"target": {"kind": "object", "ref": {"source_id": "{{ form.source }}", "resource_type": "user", "external_id": "{{ form.external_id }}"}}, "operation": "update_profile_observed", "required_guarantee": "observed_precondition", "version": {"kind": "observe"}, "values": {"description": {"kind": "string_list", "value": "{{ form.values }}"}}, "secret_refs": {}}, "retry": {"attempts": 1}, "on_fail": "fail"},
+    {"id": "plan_telephone_numbers", "name": "Подготовить телефоны", "type": "action", "action": "resource.plan", "inputs": {"target": {"kind": "object", "ref": {"source_id": "{{ form.source }}", "resource_type": "user", "external_id": "{{ form.external_id }}"}}, "operation": "update_profile_observed", "required_guarantee": "observed_precondition", "version": {"kind": "observe"}, "values": {"telephone_numbers": {"kind": "string_list", "value": "{{ form.values }}"}}, "secret_refs": {}}, "retry": {"attempts": 1}, "on_fail": "fail"},
+    {"id": "plan_given_names", "name": "Подготовить имена", "type": "action", "action": "resource.plan", "inputs": {"target": {"kind": "object", "ref": {"source_id": "{{ form.source }}", "resource_type": "user", "external_id": "{{ form.external_id }}"}}, "operation": "update_profile_observed", "required_guarantee": "observed_precondition", "version": {"kind": "observe"}, "values": {"given_names": {"kind": "string_list", "value": "{{ form.values }}"}}, "secret_refs": {}}, "retry": {"attempts": 1}, "on_fail": "fail"},
+    {"id": "plan_surnames", "name": "Подготовить фамилии", "type": "action", "action": "resource.plan", "inputs": {"target": {"kind": "object", "ref": {"source_id": "{{ form.source }}", "resource_type": "user", "external_id": "{{ form.external_id }}"}}, "operation": "update_profile_observed", "required_guarantee": "observed_precondition", "version": {"kind": "observe"}, "values": {"surnames": {"kind": "string_list", "value": "{{ form.values }}"}}, "secret_refs": {}}, "retry": {"attempts": 1}, "on_fail": "fail"},
+    {"id": "plan_display_names", "name": "Подготовить отображаемые имена", "type": "action", "action": "resource.plan", "inputs": {"target": {"kind": "object", "ref": {"source_id": "{{ form.source }}", "resource_type": "user", "external_id": "{{ form.external_id }}"}}, "operation": "update_profile_observed", "required_guarantee": "observed_precondition", "version": {"kind": "observe"}, "values": {"display_names": {"kind": "string_list", "value": "{{ form.values }}"}}, "secret_refs": {}}, "retry": {"attempts": 1}, "on_fail": "fail"},
+    {"id": "plan_mail_addresses", "name": "Подготовить адреса почты", "type": "action", "action": "resource.plan", "inputs": {"target": {"kind": "object", "ref": {"source_id": "{{ form.source }}", "resource_type": "user", "external_id": "{{ form.external_id }}"}}, "operation": "update_profile_observed", "required_guarantee": "observed_precondition", "version": {"kind": "observe"}, "values": {"mail_addresses": {"kind": "string_list", "value": "{{ form.values }}"}}, "secret_refs": {}}, "retry": {"attempts": 1}, "on_fail": "fail"},
+    {"id": "execute_description", "name": "Изменить описание", "type": "action", "action": "resource.execute", "inputs": {"operation_id": "{{ steps.plan_description.output.operation_id }}"}, "retry": {"attempts": 1}, "on_fail": "fail"},
+    {"id": "execute_telephone_numbers", "name": "Изменить телефоны", "type": "action", "action": "resource.execute", "inputs": {"operation_id": "{{ steps.plan_telephone_numbers.output.operation_id }}"}, "retry": {"attempts": 1}, "on_fail": "fail"},
+    {"id": "execute_given_names", "name": "Изменить имена", "type": "action", "action": "resource.execute", "inputs": {"operation_id": "{{ steps.plan_given_names.output.operation_id }}"}, "retry": {"attempts": 1}, "on_fail": "fail"},
+    {"id": "execute_surnames", "name": "Изменить фамилии", "type": "action", "action": "resource.execute", "inputs": {"operation_id": "{{ steps.plan_surnames.output.operation_id }}"}, "retry": {"attempts": 1}, "on_fail": "fail"},
+    {"id": "execute_display_names", "name": "Изменить отображаемые имена", "type": "action", "action": "resource.execute", "inputs": {"operation_id": "{{ steps.plan_display_names.output.operation_id }}"}, "retry": {"attempts": 1}, "on_fail": "fail"},
+    {"id": "execute_mail_addresses", "name": "Изменить адреса почты", "type": "action", "action": "resource.execute", "inputs": {"operation_id": "{{ steps.plan_mail_addresses.output.operation_id }}"}, "retry": {"attempts": 1}, "on_fail": "fail"}
+  ],
+  "edges": [
+    {"from": "confirm", "to": "plan_description", "when": "steps.confirm.output.confirm == true and form.field == 'description'"},
+    {"from": "confirm", "to": "plan_telephone_numbers", "when": "steps.confirm.output.confirm == true and form.field == 'telephone_numbers'"},
+    {"from": "confirm", "to": "plan_given_names", "when": "steps.confirm.output.confirm == true and form.field == 'given_names'"},
+    {"from": "confirm", "to": "plan_surnames", "when": "steps.confirm.output.confirm == true and form.field == 'surnames'"},
+    {"from": "confirm", "to": "plan_display_names", "when": "steps.confirm.output.confirm == true and form.field == 'display_names'"},
+    {"from": "confirm", "to": "plan_mail_addresses", "when": "steps.confirm.output.confirm == true and form.field == 'mail_addresses'"},
+    {"from": "confirm", "to": null},
+    {"from": "plan_description", "to": "execute_description"}, {"from": "execute_description", "to": null},
+    {"from": "plan_telephone_numbers", "to": "execute_telephone_numbers"}, {"from": "execute_telephone_numbers", "to": null},
+    {"from": "plan_given_names", "to": "execute_given_names"}, {"from": "execute_given_names", "to": null},
+    {"from": "plan_surnames", "to": "execute_surnames"}, {"from": "execute_surnames", "to": null},
+    {"from": "plan_display_names", "to": "execute_display_names"}, {"from": "execute_display_names", "to": null},
+    {"from": "plan_mail_addresses", "to": "execute_mail_addresses"}, {"from": "execute_mail_addresses", "to": null}
+  ]
+}

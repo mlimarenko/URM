@@ -1,0 +1,1472 @@
+{
+  "description": "Cross-language parity fixture for graph save-time diagnostics. One source of truth for the violation code, JSON-Pointer address and exact message the Rust validator emits, and for whether the worker's Graph.model_validate rejects the same body. Consumed by apps/api/crates/urm-api/src/graph.rs unit tests, apps/api/crates/urm-api/tests/graph_diagnostics.rs (HTTP) and apps/worker/tests/test_graph_parity.py. Codes and paths are frozen; do not rename a code or address without changing all three suites. A case is rejected by the API gate unless it carries \"rust_verdict\": \"accept\", in which case code/path/message are null and the gate must accept the body.",
+  "catalog_defaults": {
+    "actions": { "directory.create_user": {} },
+    "secrets": []
+  },
+  "cases": [
+    {
+      "name": "edge guard uses balanced template wrappers",
+      "code": "expression_syntax",
+      "path": "/edges/0/when",
+      "message": "edge 1 has a malformed expression: edge guards must be bare expressions without template delimiters",
+      "body": {
+        "schema_version": 1,
+        "start": "gate",
+        "nodes": [{"id": "gate", "type": "condition"}],
+        "edges": [{"from": "gate", "to": null, "when": "{{ form.ok }}"}, {"from": "gate", "to": null}]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": "bare expressions must not use template delimiters",
+      "worker_reason": null
+    },
+    {
+      "name": "late inline form with readable metadata and positive timeout",
+      "code": null, "path": null, "message": null, "rust_verdict": "accept",
+      "body": {"schema_version":1,"start":"ask","nodes":[{"id":"ask","type":"form","name":"Additional details","ui":{"x":1,"y":2},"form":{"kind":"inline","schema":{"type":"object","title":"Details","properties":{},"required":[],"additionalProperties":false}},"timeout":"PT72H"} ],"edges":[{"from":"ask","to": null}]},
+      "worker_verdict": "accept", "worker_fragment": null,
+      "worker_reason": "Late forms share scalar schema and literal duration contracts."
+    },
+    {
+      "name": "late catalog form without timeout",
+      "code": null, "path": null, "message": null, "rust_verdict": "accept",
+      "body": {"schema_version":1,"start":"ask","nodes":[{"id":"ask","type":"form","form":{"kind":"catalog","name":"details"}} ],"edges":[{"from":"ask","to": null}]},
+      "worker_verdict": "accept", "worker_fragment": null,
+      "worker_reason": "Catalog availability is checked transactionally at publication, not structurally."
+    },
+    {
+      "name": "late form missing definition",
+      "code": "form_definition", "path": "/nodes/0/form", "message": "node 'ask': form definition is required",
+      "body": {"schema_version":1,"start":"ask","nodes":[{"id":"ask","type":"form"} ],"edges":[{"from":"ask","to": null}]},
+      "worker_verdict": "reject", "worker_fragment": null, "worker_reason": null
+    },
+    {
+      "name": "late form zero timeout",
+      "code": "invalid_timeout", "path": "/nodes/0/timeout", "message": "node 'ask': timeout must be a positive literal duration",
+      "body": {"schema_version":1,"start":"ask","nodes":[{"id":"ask","type":"form","form":{"kind":"catalog","name":"details"},"timeout":"PT0S"} ],"edges":[{"from":"ask","to": null}]},
+      "worker_verdict": "reject", "worker_fragment": null, "worker_reason": null
+    },
+    {
+      "name": "late form negative timeout",
+      "code": "invalid_timeout", "path": "/nodes/0/timeout", "message": "node 'ask': timeout must be a positive literal duration",
+      "body": {"schema_version":1,"start":"ask","nodes":[{"id":"ask","type":"form","form":{"kind":"catalog","name":"details"},"timeout":"PT-1S"} ],"edges":[{"from":"ask","to": null}]},
+      "worker_verdict": "reject", "worker_fragment": null, "worker_reason": null
+    },
+    {
+      "name": "late form dynamic timeout",
+      "code": "invalid_timeout", "path": "/nodes/0/timeout", "message": "node 'ask': timeout must be a positive literal duration",
+      "body": {"schema_version":1,"start":"ask","nodes":[{"id":"ask","type":"form","form":{"kind":"catalog","name":"details"},"timeout":"{{ form.timeout }}"} ],"edges":[{"from":"ask","to": null}]},
+      "worker_verdict": "reject", "worker_fragment": null, "worker_reason": null
+    },
+    {
+      "name": "late form null timeout",
+      "code": "invalid_timeout", "path": "/nodes/0/timeout", "message": "node 'ask': timeout must be a positive literal duration",
+      "body": {"schema_version":1,"start":"ask","nodes":[{"id":"ask","type":"form","form":{"kind":"catalog","name":"details"},"timeout":null} ],"edges":[{"from":"ask","to": null}]},
+      "worker_verdict": "reject", "worker_fragment": null, "worker_reason": null
+    },
+    {
+      "name": "late form malformed timeout",
+      "code": "invalid_timeout", "path": "/nodes/0/timeout", "message": "node 'ask': timeout must be a positive literal duration",
+      "body": {"schema_version":1,"start":"ask","nodes":[{"id":"ask","type":"form","form":{"kind":"catalog","name":"details"},"timeout":"PT"} ],"edges":[{"from":"ask","to": null}]},
+      "worker_verdict": "reject", "worker_fragment": null, "worker_reason": null
+    },
+    {
+      "name": "late form has no assignees",
+      "code": "node_unknown_key", "path": "/nodes/0/assignees", "message": "node 'ask' has unknown key 'assignees'",
+      "body": {"schema_version":1,"start":"ask","nodes":[{"id":"ask","type":"form","form":{"kind":"catalog","name":"details"},"assignees":"admin"} ],"edges":[{"from":"ask","to": null}]},
+      "worker_verdict": "reject", "worker_fragment": null, "worker_reason": null
+    },
+    {
+      "name": "late form invalid catalog slug",
+      "code": "form_definition", "path": "/nodes/0/form", "message": "catalog form requires a form slug",
+      "body": {"schema_version":1,"start":"ask","nodes":[{"id":"ask","type":"form","form":{"kind":"catalog","name":"Invalid slug"}} ],"edges":[{"from":"ask","to": null}]},
+      "worker_verdict": "reject", "worker_fragment": null, "worker_reason": null
+    },
+    {
+      "name": "inline form list enum with labels and root order",
+      "code": null, "path": null, "message": null, "rust_verdict": "accept",
+      "body": {"schema_version":1,"start":"ask","nodes":[{"id":"ask","type":"form","form":{"kind":"inline","schema":{"type":"object","title":"Details","required":[],"additionalProperties":false,"x-urm-order":["role","groups"],"properties":{"role":{"type":"string","title":"Role"},"groups":{"type":"array","title":"Groups","uniqueItems":true,"minItems":0,"maxItems":100,"items":{"type":"string","enum":["a","b"],"x-urm-enum-labels":["Alpha","Beta"]}}}}}} ],"edges":[{"from":"ask","to": null}]},
+      "worker_verdict": "accept", "worker_fragment": null,
+      "worker_reason": "The typed list subset (items, uniqueItems, bounds, item enum and labels, root order) is shared with the worker's form validation."
+    },
+    {
+      "name": "inline form list default has duplicates",
+      "code": "form_definition",
+      "path": "/nodes/0/form",
+      "message": "/properties/groups/default: `default` must match the property's type, format, enum and bounds",
+      "body": {"schema_version":1,"start":"ask","nodes":[{"id":"ask","type":"form","form":{"kind":"inline","schema":{"type":"object","title":"Details","required":[],"additionalProperties":false,"properties":{"groups":{"type":"array","title":"Groups","uniqueItems":true,"items":{"type":"string"},"default":["a","a"]}}}}} ],"edges":[{"from":"ask","to": null}]},
+      "worker_verdict": "reject", "worker_fragment": null, "worker_reason": null
+    },
+    {
+      "name": "inline form list min above max",
+      "code": "form_definition",
+      "path": "/nodes/0/form",
+      "message": "/properties/groups/minItems: `minItems` must not exceed `maxItems`",
+      "body": {"schema_version":1,"start":"ask","nodes":[{"id":"ask","type":"form","form":{"kind":"inline","schema":{"type":"object","title":"Details","required":[],"additionalProperties":false,"properties":{"groups":{"type":"array","title":"Groups","uniqueItems":true,"items":{"type":"string"},"minItems":5,"maxItems":2}}}}} ],"edges":[{"from":"ask","to": null}]},
+      "worker_verdict": "reject", "worker_fragment": null, "worker_reason": null
+    },
+    {
+      "name": "inline form list max above the hard cap",
+      "code": "form_definition",
+      "path": "/nodes/0/form",
+      "message": "/properties/groups/maxItems: list bounds must be integers between 0 and 100",
+      "body": {"schema_version":1,"start":"ask","nodes":[{"id":"ask","type":"form","form":{"kind":"inline","schema":{"type":"object","title":"Details","required":[],"additionalProperties":false,"properties":{"groups":{"type":"array","title":"Groups","uniqueItems":true,"items":{"type":"string"},"maxItems":101}}}}} ],"edges":[{"from":"ask","to": null}]},
+      "worker_verdict": "reject", "worker_fragment": null, "worker_reason": null
+    },
+    {
+      "name": "inline form scalar enum labels length mismatch",
+      "code": "form_definition",
+      "path": "/nodes/0/form",
+      "message": "/properties/role/x-urm-enum-labels: enum labels must match enum length and be nonblank strings without controls, at most 160 characters",
+      "body": {"schema_version":1,"start":"ask","nodes":[{"id":"ask","type":"form","form":{"kind":"inline","schema":{"type":"object","title":"Details","required":[],"additionalProperties":false,"properties":{"role":{"type":"string","title":"Role","enum":["a","b"],"x-urm-enum-labels":["Alpha"]}}}}} ],"edges":[{"from":"ask","to": null}]},
+      "worker_verdict": "reject", "worker_fragment": null, "worker_reason": null
+    },
+    {
+      "name": "inline form list item enum holds a secret reference",
+      "code": "form_definition",
+      "path": "/nodes/0/form",
+      "message": "/properties/groups/items/enum/0: `enum` must not contain a secret reference",
+      "body": {"schema_version":1,"start":"ask","nodes":[{"id":"ask","type":"form","form":{"kind":"inline","schema":{"type":"object","title":"Details","required":[],"additionalProperties":false,"properties":{"groups":{"type":"array","title":"Groups","uniqueItems":true,"items":{"type":"string","enum":["secret://x"]}}}}}} ],"edges":[{"from":"ask","to": null}]},
+      "worker_verdict": "reject", "worker_fragment": null, "worker_reason": null
+    },
+    {
+      "name": "inline form list default holds a secret reference",
+      "code": "form_definition",
+      "path": "/nodes/0/form",
+      "message": "/properties/groups/default: a form default must not contain a secret reference",
+      "body": {"schema_version":1,"start":"ask","nodes":[{"id":"ask","type":"form","form":{"kind":"inline","schema":{"type":"object","title":"Details","required":[],"additionalProperties":false,"properties":{"groups":{"type":"array","title":"Groups","uniqueItems":true,"items":{"type":"string"},"default":["secret://x"]}}}}} ],"edges":[{"from":"ask","to": null}]},
+      "worker_verdict": "reject", "worker_fragment": null, "worker_reason": null
+    },
+    {
+      "name": "inline form list item format must be a registry identity format",
+      "code": "form_definition",
+      "path": "/nodes/0/form",
+      "message": "/properties/groups/items/format: list items support only registry identity formats",
+      "body": {"schema_version":1,"start":"ask","nodes":[{"id":"ask","type":"form","form":{"kind":"inline","schema":{"type":"object","title":"Details","required":[],"additionalProperties":false,"properties":{"groups":{"type":"array","title":"Groups","uniqueItems":true,"items":{"type":"string","format":"password"}}}}}} ],"edges":[{"from":"ask","to": null}]},
+      "worker_verdict": "reject", "worker_fragment": null, "worker_reason": null
+    },
+    {
+      "name": "inline form root order does not cover every property",
+      "code": "form_definition",
+      "path": "/nodes/0/form",
+      "message": "/x-urm-order: `x-urm-order` must name every property exactly once",
+      "body": {"schema_version":1,"start":"ask","nodes":[{"id":"ask","type":"form","form":{"kind":"inline","schema":{"type":"object","title":"Details","required":[],"additionalProperties":false,"x-urm-order":["role","missing"],"properties":{"role":{"type":"string","title":"Role"},"groups":{"type":"array","title":"Groups","uniqueItems":true,"items":{"type":"string"}}}}}} ],"edges":[{"from":"ask","to": null}]},
+      "worker_verdict": "reject", "worker_fragment": null, "worker_reason": null
+    },
+    {
+      "name": "readable node labels may repeat and are literal",
+      "code": null,
+      "path": null,
+      "message": null,
+      "rust_verdict": "accept",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          { "id": "a", "type": "set", "name": "Создать почту {{ form.name }}" },
+          { "id": "done", "type": "condition", "name": "Создать почту {{ form.name }}" }
+        ],
+        "edges": [{ "from": "a", "to": "done" }]
+      },
+      "worker_verdict": "accept",
+      "worker_fragment": null,
+      "worker_reason": "Display names are literal labels; duplicate labels do not duplicate node identity."
+    },
+    {
+      "name": "blank node name",
+      "code": "invalid_node_name",
+      "path": "/nodes/0/name",
+      "message": "node 'done': name must be a non-blank string of at most 160 characters without control characters",
+      "body": { "schema_version": 1, "start": "done", "nodes": [{ "id": "done", "type": "condition", "name": "  " }], "edges": [] },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "null node name",
+      "code": "invalid_node_name",
+      "path": "/nodes/0/name",
+      "message": "node 'done': name must be a non-blank string of at most 160 characters without control characters",
+      "body": { "schema_version": 1, "start": "done", "nodes": [{ "id": "done", "type": "condition", "name": null }], "edges": [] },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "numeric node name",
+      "code": "invalid_node_name",
+      "path": "/nodes/0/name",
+      "message": "node 'done': name must be a non-blank string of at most 160 characters without control characters",
+      "body": { "schema_version": 1, "start": "done", "nodes": [{ "id": "done", "type": "condition", "name": 7 }], "edges": [] },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "control character in node name",
+      "code": "invalid_node_name",
+      "path": "/nodes/0/name",
+      "message": "node 'done': name must be a non-blank string of at most 160 characters without control characters",
+      "body": { "schema_version": 1, "start": "done", "nodes": [{ "id": "done", "type": "condition", "name": "Почта\nСоздать" }], "edges": [] },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "body not an object",
+      "code": "body_not_object",
+      "path": "/",
+      "message": "template body must be a JSON object",
+      "body": [],
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "steps-only body without graph nodes",
+      "code": "nodes_not_array",
+      "path": "/nodes",
+      "message": "graph nodes must be a non-empty array",
+      "body": {
+        "schema_version": 1,
+        "variables": ["login"],
+        "steps": [{ "id": "lookup", "action": "directory.find_user", "params": {} }]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "unknown top-level key",
+      "code": "unknown_top_level_key",
+      "path": "/bogus",
+      "message": "template body has unknown key 'bogus'",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          { "id": "a", "type": "action", "action": "directory.create_user" }
+        ],
+        "edges": [{ "from": "a", "to": null }],
+        "bogus": 1
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "schema version not 1",
+      "code": "schema_version",
+      "path": "/schema_version",
+      "message": "template body schema_version must be 1",
+      "body": {
+        "schema_version": 2,
+        "start": "a",
+        "nodes": [
+          { "id": "a", "type": "action", "action": "directory.create_user" }
+        ],
+        "edges": [{ "from": "a", "to": null }]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "nodes not a non-empty array",
+      "code": "nodes_not_array",
+      "path": "/nodes",
+      "message": "graph nodes must be a non-empty array",
+      "body": { "schema_version": 1, "start": "a", "nodes": {}, "edges": [] },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "edges not an array",
+      "code": "edges_not_array",
+      "path": "/edges",
+      "message": "graph edges must be an array",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          { "id": "a", "type": "action", "action": "directory.create_user" }
+        ],
+        "edges": 5
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "node not an object",
+      "code": "node_not_object",
+      "path": "/nodes/0",
+      "message": "node 1 must be a JSON object",
+      "body": {
+        "schema_version": 1,
+        "start": "done",
+        "nodes": ["x" ],
+        "edges": []
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "node missing id",
+      "code": "node_missing_id",
+      "path": "/nodes/0/id",
+      "message": "node 1 id must be a non-empty string",
+      "body": {
+        "schema_version": 1,
+        "start": "done",
+        "nodes": [{ "type": "condition" } ],
+        "edges": []
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "duplicate node id",
+      "code": "duplicate_node_id",
+      "path": "/nodes/1",
+      "message": "duplicate node id 'a'",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          { "id": "a", "type": "action", "action": "directory.create_user" },
+          { "id": "a", "type": "action", "action": "directory.create_user" }
+        ],
+        "edges": [{ "from": "a", "to": null }]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "node unknown key",
+      "code": "node_unknown_key",
+      "path": "/nodes/0/bogus",
+      "message": "node 'a' has unknown key 'bogus'",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          { "id": "a", "type": "action", "action": "directory.create_user", "bogus": 1 }
+        ],
+        "edges": [{ "from": "a", "to": null }]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "unknown node type",
+      "code": "unknown_node_type",
+      "path": "/nodes/0/type",
+      "message": "node 'a' has unknown type 'frobnicate'; known types: action, condition, wait, set, subflow, approval, form",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          { "id": "a", "type": "frobnicate" }
+        ],
+        "edges": [{ "from": "a", "to": null }]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "node missing required field",
+      "code": "node_missing_field",
+      "path": "/nodes/0/action",
+      "message": "node 'a' of type action requires a non-empty \"action\"",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          { "id": "a", "type": "action" }
+        ],
+        "edges": [{ "from": "a", "to": null }]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "field must be an object",
+      "code": "field_not_object",
+      "path": "/nodes/0/inputs",
+      "message": "node 'a': \"inputs\" must be a JSON object",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          { "id": "a", "type": "action", "action": "directory.create_user", "inputs": [] }
+        ],
+        "edges": [{ "from": "a", "to": null }]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "timeout must be a string or null",
+      "code": "invalid_timeout",
+      "path": "/nodes/1/timeout",
+      "message": "node 'appr': timeout must be a string or null",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          { "id": "a", "type": "action", "action": "directory.create_user" },
+          { "id": "appr", "type": "approval", "assignees": "x", "timeout": 5 }
+        ],
+        "edges": [
+          { "from": "a", "to": "appr" },
+          { "from": "appr", "to": null }
+        ]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "on_fail outside the allowed set",
+      "code": "invalid_on_fail",
+      "path": "/nodes/0/on_fail",
+      "message": "node 'a': on_fail must be one of rollback, pause, continue, fail",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          {
+            "id": "a",
+            "type": "action",
+            "action": "directory.create_user",
+            "on_fail": "explode"
+          }
+        ],
+        "edges": [{ "from": "a", "to": null }]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "retry attempts not positive",
+      "code": "invalid_retry",
+      "path": "/nodes/0/retry",
+      "message": "node 'a': retry.attempts must be a positive integer",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          {
+            "id": "a",
+            "type": "action",
+            "action": "directory.create_user",
+            "retry": { "attempts": 0 }
+          }
+        ],
+        "edges": [{ "from": "a", "to": null }]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "unknown action name",
+      "code": "unknown_action",
+      "path": "/nodes/0/action",
+      "message": "node 'a' names unknown action 'directory.create_user'",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          { "id": "a", "type": "action", "action": "directory.create_user" }
+        ],
+        "edges": [{ "from": "a", "to": null }]
+      },
+      "catalog": { "actions": { "directory.list_users": {} }, "secrets": [] },
+      "worker_verdict": "accept",
+      "worker_fragment": null,
+      "worker_reason": "the worker's Graph.model_validate has no plugin manifest; the action set is owned by the API and populated when the worker registers its manifest, so this rule can only be enforced at save time"
+    },
+    {
+      "name": "secret-marked field as plain literal",
+      "code": "secret_literal",
+      "path": "/nodes/0/inputs/password",
+      "message": "node 'a': field 'password' is a secret reference; a plain literal is not allowed",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          {
+            "id": "a",
+            "type": "action",
+            "action": "directory.create_user",
+            "inputs": { "password": "hunter2" }
+          }
+        ],
+        "edges": [{ "from": "a", "to": null }]
+      },
+      "catalog": {
+        "actions": {
+          "directory.create_user": {
+            "type": "object",
+            "properties": { "password": { "type": "string", "writeOnly": true } }
+          }
+        },
+        "secrets": []
+      },
+      "worker_verdict": "accept",
+      "worker_fragment": null,
+      "worker_reason": "the worker's Graph.model_validate has no plugin manifest or secret table; a secret-marked field is resolved through the internal API at dry-run/execution, so the save-time literal check is API-only"
+    },
+    {
+      "name": "malformed expression",
+      "code": "expression_syntax",
+      "path": "/nodes/0/until",
+      "message": "node 'gate' has a malformed expression: unbalanced '{{' and '}}' delimiters",
+      "body": {
+        "schema_version": 1,
+        "start": "gate",
+        "nodes": [
+          { "id": "gate", "type": "wait", "until": "{{ form.ok" }
+        ],
+        "edges": [
+          { "from": "gate", "to": null, "when": "true" },
+          { "from": "gate", "to": null }
+        ]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "edge not an object",
+      "code": "edge_not_object",
+      "path": "/edges/0",
+      "message": "edge 1 must be a JSON object",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          { "id": "a", "type": "action", "action": "directory.create_user" }
+        ],
+        "edges": ["x", { "from": "a", "to": null }]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "edge unknown key",
+      "code": "edge_unknown_key",
+      "path": "/edges/0/bogus",
+      "message": "edge 1 has unknown key 'bogus'",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          { "id": "a", "type": "action", "action": "directory.create_user" }
+        ],
+        "edges": [
+          { "from": "a", "to": null, "bogus": 1 },
+          { "from": "a", "to": null }
+        ]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "edge when must be a string",
+      "code": "invalid_edge_when",
+      "path": "/edges/0/when",
+      "message": "edge 1: \"when\" must be a string",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          { "id": "a", "type": "action", "action": "directory.create_user" }
+        ],
+        "edges": [
+          { "from": "a", "to": null, "when": 5 },
+          { "from": "a", "to": null }
+        ]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "edge when must not be null",
+      "code": "invalid_edge_when",
+      "path": "/edges/0/when",
+      "message": "edge 1: \"when\" must be a string",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          { "id": "a", "type": "action", "action": "directory.create_user" }
+        ],
+        "edges": [
+          { "from": "a", "to": null, "when": null },
+          { "from": "a", "to": null }
+        ]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "edge source names no node",
+      "code": "unknown_edge_source",
+      "path": "/edges/0/from",
+      "message": "edge 1 names no node in \"from\"",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          { "id": "a", "type": "action", "action": "directory.create_user" }
+        ],
+        "edges": [
+          { "from": "ghost", "to": null },
+          { "from": "a", "to": null }
+        ]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "edge target names no node",
+      "code": "unknown_edge_target",
+      "path": "/edges/0/to",
+      "message": "edge 1 names no node in \"to\"",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          { "id": "a", "type": "action", "action": "directory.create_user" }
+        ],
+        "edges": [
+          { "from": "a", "to": "ghost" },
+          { "from": "a", "to": null }
+        ]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "edge missing target",
+      "code": "edge_missing_target",
+      "path": "/edges/0/to",
+      "message": "edge 1 must have a \"to\" naming a node or null",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [{ "id": "a", "type": "action", "action": "directory.create_user" }],
+        "edges": [{ "from": "a" }]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "edge target is not a node id or null",
+      "code": "invalid_edge_to",
+      "path": "/edges/0/to",
+      "message": "edge 1: \"to\" must be a node id or null",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [{ "id": "a", "type": "action", "action": "directory.create_user" }],
+        "edges": [{ "from": "a", "to": 5 }]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "null edge target terminates the run",
+      "code": null, "path": null, "message": null, "rust_verdict": "accept",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [{ "id": "a", "type": "action", "action": "directory.create_user" }],
+        "edges": [{ "from": "a", "to": null }]
+      },
+      "worker_verdict": "accept",
+      "worker_fragment": null,
+      "worker_reason": "A null target terminates the run after processing the source node."
+    },
+    {
+      "name": "unknown start",
+      "code": "unknown_start",
+      "path": "/start",
+      "message": "graph start 'ghost' names no node",
+      "body": {
+        "schema_version": 1,
+        "start": "ghost",
+        "nodes": [
+          { "id": "a", "type": "action", "action": "directory.create_user" }
+        ],
+        "edges": [{ "from": "a", "to": null }]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "closed cycle without an exit",
+      "code": "closed_cycle",
+      "path": "/nodes/0",
+      "message": "node 'a' has no path to a terminal; a cycle without an exit is refused",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [{ "id": "a", "type": "action", "action": "directory.create_user" }],
+        "edges": [{ "from": "a", "to": "a" }]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "a node with multiple default edges",
+      "code": "multiple_default_edges",
+      "path": "/nodes/0",
+      "message": "node 'a' has 2 unconditional default edges; exactly one is allowed",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          { "id": "a", "type": "action", "action": "directory.create_user" },
+          { "id": "e1", "type": "condition" },
+          { "id": "e2", "type": "condition" }
+        ],
+        "edges": [
+          { "from": "a", "to": "e1" },
+          { "from": "a", "to": "e2" }
+        ]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "unreachable node",
+      "code": "unreachable_node",
+      "path": "/nodes/1",
+      "message": "node 'orphan' is not reachable from start",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          { "id": "a", "type": "action", "action": "directory.create_user" },
+          { "id": "orphan", "type": "action", "action": "directory.create_user" }
+        ],
+        "edges": [
+          { "from": "a", "to": null },
+          { "from": "orphan", "to": null }
+        ]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "a node with only guarded edges",
+      "code": "missing_default_edge",
+      "path": "/nodes/0",
+      "message": "node 'a' has outgoing edges but no unconditional default edge",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          { "id": "a", "type": "action", "action": "directory.create_user" },
+          { "id": "b", "type": "set" }
+        ],
+        "edges": [{ "from": "a", "to": "b", "when": "form.ok" }]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "a node with no outgoing edges is a terminal",
+      "code": null, "path": null, "message": null, "rust_verdict": "accept",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [{ "id": "a", "type": "action", "action": "directory.create_user" }],
+        "edges": []
+      },
+      "worker_verdict": "accept",
+      "worker_fragment": null,
+      "worker_reason": "A node with no outgoing edges terminates after processing."
+    },
+    {
+      "name": "a condition with an expr key",
+      "code": "node_unknown_key",
+      "path": "/nodes/0/expr",
+      "message": "node 'gate' has unknown key 'expr'",
+      "body": {
+        "schema_version": 1,
+        "start": "gate",
+        "nodes": [{ "id": "gate", "type": "condition", "expr": "form.ok" }],
+        "edges": []
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "required input not supplied",
+      "code": "required_input",
+      "path": "/nodes/0/inputs/login",
+      "message": "node 'a': action 'directory.create_user' requires input 'login'",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          { "id": "a", "type": "action", "action": "directory.create_user", "inputs": {} }
+        ],
+        "edges": [{ "from": "a", "to": null }]
+      },
+      "catalog": {
+        "actions": {
+          "directory.create_user": {
+            "type": "object",
+            "required": ["login"],
+            "properties": { "login": { "type": "string" } }
+          }
+        },
+        "secrets": []
+      },
+      "worker_verdict": "accept",
+      "worker_fragment": null,
+      "worker_reason": "the worker's Graph.model_validate has no plugin manifest and no action input schemas; required inputs are resolved from the manifest the API owns, so this rule is enforced only at save time"
+    },
+    {
+      "name": "input literal does not match the schema type",
+      "code": "input_type",
+      "path": "/nodes/0/inputs/count",
+      "message": "node 'a': input 'count' must be integer",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          {
+            "id": "a",
+            "type": "action",
+            "action": "directory.create_user",
+            "inputs": { "count": "five" }
+          }
+        ],
+        "edges": [{ "from": "a", "to": null }]
+      },
+      "catalog": {
+        "actions": {
+          "directory.create_user": {
+            "type": "object",
+            "properties": { "count": { "type": "integer" } }
+          }
+        },
+        "secrets": []
+      },
+      "worker_verdict": "accept",
+      "worker_fragment": null,
+      "worker_reason": "the worker's Graph.model_validate has no plugin manifest and no action input schemas; a literal's schema type is checked against the API-owned manifest, so this rule is enforced only at save time"
+    },
+    {
+      "name": "steps reference does not name an earlier node",
+      "code": "steps_reference",
+      "path": "/nodes/1/inputs/value",
+      "message": "producer 'c' is not guaranteed at this read",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          { "id": "a", "type": "action", "action": "directory.create_user" },
+          {
+            "id": "b",
+            "type": "action",
+            "action": "directory.create_user",
+            "inputs": { "value": "{{ steps.c.output.value }}" }
+          },
+          { "id": "c", "type": "action", "action": "directory.create_user" }
+        ],
+        "edges": [
+          { "from": "a", "to": "b" },
+          { "from": "b", "to": "c" },
+          { "from": "c", "to": null }
+        ]
+      },
+      "worker_verdict": "accept",
+      "worker_fragment": null,
+      "worker_reason": "the worker's Graph.model_validate does not order steps references; the run context only carries earlier outputs, but the reference is resolved during execution, so the ordering rule is enforced at save time"
+    },
+    {
+      "name": "valid node ui accepted",
+      "code": null,
+      "path": null,
+      "message": null,
+      "rust_verdict": "accept",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          {
+            "id": "a",
+            "type": "action",
+            "action": "directory.create_user",
+            "ui": { "x": 12.5, "y": -3 }
+          },
+          { "id": "done", "type": "condition", "ui": { "x": 0, "y": 0 } }
+        ],
+        "edges": [{ "from": "a", "to": "done" }]
+      },
+      "worker_verdict": "accept",
+      "worker_fragment": null,
+      "worker_reason": "the visual position is opaque to execution: the worker carries it as an opaque NodeUi and never reads it, so it changes neither the run nor the nodes declaration order"
+    },
+    {
+      "name": "node ui is not an object",
+      "code": "invalid_ui",
+      "path": "/nodes/0/ui",
+      "message": "node 'a': \"ui\" must be a JSON object",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          { "id": "a", "type": "action", "action": "directory.create_user", "ui": 5 }
+        ],
+        "edges": [{ "from": "a", "to": null }]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "node ui missing a coordinate",
+      "code": "invalid_ui",
+      "path": "/nodes/0/ui",
+      "message": "node 'a': \"ui\" requires a finite numeric \"y\"",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          { "id": "a", "type": "action", "action": "directory.create_user", "ui": { "x": 1 } }
+        ],
+        "edges": [{ "from": "a", "to": null }]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "node ui coordinate is not a number",
+      "code": "invalid_ui",
+      "path": "/nodes/0/ui",
+      "message": "node 'a': \"ui\" requires a finite numeric \"x\"",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          {
+            "id": "a",
+            "type": "action",
+            "action": "directory.create_user",
+            "ui": { "x": "left", "y": 2 }
+          }
+        ],
+        "edges": [{ "from": "a", "to": null }]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "node ui has an unknown key",
+      "code": "invalid_ui",
+      "path": "/nodes/0/ui",
+      "message": "node 'a': \"ui\" has unknown key 'z'",
+      "body": {
+        "schema_version": 1,
+        "start": "a",
+        "nodes": [
+          {
+            "id": "a",
+            "type": "action",
+            "action": "directory.create_user",
+            "ui": { "x": 1, "y": 2, "z": 3 }
+          }
+        ],
+        "edges": [{ "from": "a", "to": null }]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "notifications literal portal rule",
+      "code": null,
+      "path": null,
+      "message": null,
+      "rust_verdict": "accept",
+      "body": {
+        "schema_version": 1,
+        "start": "done",
+        "nodes": [{ "id": "done", "type": "condition" }],
+        "edges": [],
+        "notifications": [
+          {
+            "id": "on-done",
+            "event": "run.succeeded",
+            "subject": "Готово",
+            "body": "Запуск завершён успешно",
+            "recipients": { "initiator": true, "principal_ids": [] },
+            "channels": ["portal"]
+          }
+        ]
+      },
+      "worker_verdict": "accept",
+      "worker_fragment": null,
+      "worker_reason": "Правило уведомления — метаданные тела; воркер их не исполняет."
+    },
+    {
+      "name": "notifications not an array",
+      "code": "notifications_not_array",
+      "path": "/notifications",
+      "message": "graph \"notifications\" must be an array",
+      "body": {
+        "schema_version": 1,
+        "start": "done",
+        "nodes": [{ "id": "done", "type": "condition" }],
+        "edges": [],
+        "notifications": { "id": "on-done" }
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "notification not an object",
+      "code": "notification_not_object",
+      "path": "/notifications/0",
+      "message": "notification rule 1 must be a JSON object",
+      "body": {
+        "schema_version": 1,
+        "start": "done",
+        "nodes": [{ "id": "done", "type": "condition" }],
+        "edges": [],
+        "notifications": [[]]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "notification unknown key",
+      "code": "notification_unknown_key",
+      "path": "/notifications/0/extra",
+      "message": "notification rule 1 has unknown key 'extra'",
+      "body": {
+        "schema_version": 1,
+        "start": "done",
+        "nodes": [{ "id": "done", "type": "condition" }],
+        "edges": [],
+        "notifications": [
+          {
+            "id": "on-done",
+            "event": "run.succeeded",
+            "subject": "Готово",
+            "body": "Запуск завершён",
+            "extra": 1
+          }
+        ]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "notification missing field",
+      "code": "notification_missing_field",
+      "path": "/notifications/0/subject",
+      "message": "notification rule 1 is missing required \"subject\"",
+      "body": {
+        "schema_version": 1,
+        "start": "done",
+        "nodes": [{ "id": "done", "type": "condition" }],
+        "edges": [],
+        "notifications": [{ "id": "on-done", "event": "run.succeeded", "body": "Запуск завершён" }]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "notification id blank",
+      "code": "invalid_notification_id",
+      "path": "/notifications/0/id",
+      "message": "notification rule 1 id must be a non-blank string of at most 64 characters without control characters",
+      "body": {
+        "schema_version": 1,
+        "start": "done",
+        "nodes": [{ "id": "done", "type": "condition" }],
+        "edges": [],
+        "notifications": [
+          { "id": "  ", "event": "run.succeeded", "subject": "Готово", "body": "Запуск завершён" }
+        ]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "notification duplicate id",
+      "code": "invalid_notification_id",
+      "path": "/notifications/1",
+      "message": "duplicate notification rule id 'on-done'",
+      "body": {
+        "schema_version": 1,
+        "start": "done",
+        "nodes": [{ "id": "done", "type": "condition" }],
+        "edges": [],
+        "notifications": [
+          { "id": "on-done", "event": "run.succeeded", "subject": "Готово", "body": "Запуск завершён" },
+          { "id": "on-done", "event": "run.failed", "subject": "Сбой", "body": "Запуск сорван" }
+        ]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "notification unknown event",
+      "code": "invalid_notification_event",
+      "path": "/notifications/0/event",
+      "message": "notification rule 1 event must be one of run.succeeded, run.failed, run.canceled",
+      "body": {
+        "schema_version": 1,
+        "start": "done",
+        "nodes": [{ "id": "done", "type": "condition" }],
+        "edges": [],
+        "notifications": [
+          { "id": "on-done", "event": "run.started", "subject": "Готово", "body": "Запуск завершён" }
+        ]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "notification subject has control character",
+      "code": "invalid_notification_text",
+      "path": "/notifications/0/subject",
+      "message": "notification rule 1 subject must be a non-blank string of at most 160 characters without control characters or template expressions",
+      "body": {
+        "schema_version": 1,
+        "start": "done",
+        "nodes": [{ "id": "done", "type": "condition" }],
+        "edges": [],
+        "notifications": [
+          { "id": "on-done", "event": "run.succeeded", "subject": "Плохо\n", "body": "Запуск завершён" }
+        ]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "notification body has template expression",
+      "code": "invalid_notification_text",
+      "path": "/notifications/0/body",
+      "message": "notification rule 1 body must be a string of at most 4000 characters without template expressions and no control characters other than newline or tab",
+      "body": {
+        "schema_version": 1,
+        "start": "done",
+        "nodes": [{ "id": "done", "type": "condition" }],
+        "edges": [],
+        "notifications": [
+          { "id": "on-done", "event": "run.succeeded", "subject": "Готово", "body": "{{ secret.value }}" }
+        ]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "notification recipient not a uuid",
+      "code": "invalid_notification_recipients",
+      "path": "/notifications/0/recipients",
+      "message": "notification rule 1 recipients must list unique principal UUID strings",
+      "body": {
+        "schema_version": 1,
+        "start": "done",
+        "nodes": [{ "id": "done", "type": "condition" }],
+        "edges": [],
+        "notifications": [
+          {
+            "id": "on-done",
+            "event": "run.succeeded",
+            "subject": "Готово",
+            "body": "Запуск завершён",
+            "recipients": { "principal_ids": ["not-a-uuid"] }
+          }
+        ]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "notification channel outside portal",
+      "code": "invalid_notification_channels",
+      "path": "/notifications/0/channels",
+      "message": "notification rule 1 channels must be a non-empty array of unique values from portal, smtp",
+      "body": {
+        "schema_version": 1,
+        "start": "done",
+        "nodes": [{ "id": "done", "type": "condition" }],
+        "edges": [],
+        "notifications": [
+          {
+            "id": "on-done",
+            "event": "run.succeeded",
+            "subject": "Готово",
+            "body": "Запуск завершён",
+            "channels": ["email"]
+          }
+        ]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "too many notification rules",
+      "code": "too_many_notifications",
+      "path": "/notifications",
+      "message": "graph has more than 20 notification rules",
+      "body": {
+        "schema_version": 1,
+        "start": "done",
+        "nodes": [{ "id": "done", "type": "condition" }],
+        "edges": [],
+        "notifications": [
+          { "id": "r01", "event": "run.succeeded", "subject": "Готово", "body": "Запуск завершён" },
+          { "id": "r02", "event": "run.succeeded", "subject": "Готово", "body": "Запуск завершён" },
+          { "id": "r03", "event": "run.succeeded", "subject": "Готово", "body": "Запуск завершён" },
+          { "id": "r04", "event": "run.succeeded", "subject": "Готово", "body": "Запуск завершён" },
+          { "id": "r05", "event": "run.succeeded", "subject": "Готово", "body": "Запуск завершён" },
+          { "id": "r06", "event": "run.succeeded", "subject": "Готово", "body": "Запуск завершён" },
+          { "id": "r07", "event": "run.succeeded", "subject": "Готово", "body": "Запуск завершён" },
+          { "id": "r08", "event": "run.succeeded", "subject": "Готово", "body": "Запуск завершён" },
+          { "id": "r09", "event": "run.succeeded", "subject": "Готово", "body": "Запуск завершён" },
+          { "id": "r10", "event": "run.succeeded", "subject": "Готово", "body": "Запуск завершён" },
+          { "id": "r11", "event": "run.succeeded", "subject": "Готово", "body": "Запуск завершён" },
+          { "id": "r12", "event": "run.succeeded", "subject": "Готово", "body": "Запуск завершён" },
+          { "id": "r13", "event": "run.succeeded", "subject": "Готово", "body": "Запуск завершён" },
+          { "id": "r14", "event": "run.succeeded", "subject": "Готово", "body": "Запуск завершён" },
+          { "id": "r15", "event": "run.succeeded", "subject": "Готово", "body": "Запуск завершён" },
+          { "id": "r16", "event": "run.succeeded", "subject": "Готово", "body": "Запуск завершён" },
+          { "id": "r17", "event": "run.succeeded", "subject": "Готово", "body": "Запуск завершён" },
+          { "id": "r18", "event": "run.succeeded", "subject": "Готово", "body": "Запуск завершён" },
+          { "id": "r19", "event": "run.succeeded", "subject": "Готово", "body": "Запуск завершён" },
+          { "id": "r20", "event": "run.succeeded", "subject": "Готово", "body": "Запуск завершён" },
+          { "id": "r21", "event": "run.succeeded", "subject": "Готово", "body": "Запуск завершён" }
+        ]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "notification recipients default to the initiator",
+      "code": null,
+      "path": null,
+      "message": null,
+      "rust_verdict": "accept",
+      "body": {
+        "schema_version": 1,
+        "start": "done",
+        "nodes": [{ "id": "done", "type": "condition" }],
+        "edges": [],
+        "notifications": [
+          { "id": "on-done", "event": "run.succeeded", "subject": "Готово", "body": "Запуск завершён" }
+        ]
+      },
+      "worker_verdict": "accept",
+      "worker_fragment": null,
+      "worker_reason": "Отсутствующие recipients означают initiator по умолчанию, а не пустую аудиторию."
+    },
+    {
+      "name": "notification recipients not an object",
+      "code": "invalid_notification_recipients",
+      "path": "/notifications/0/recipients",
+      "message": "notification rule 1 recipients must be an object",
+      "body": {
+        "schema_version": 1,
+        "start": "done",
+        "nodes": [{ "id": "done", "type": "condition" }],
+        "edges": [],
+        "notifications": [
+          {
+            "id": "on-done",
+            "event": "run.succeeded",
+            "subject": "Готово",
+            "body": "Запуск завершён",
+            "recipients": null
+          }
+        ]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "notification recipients without an audience",
+      "code": "invalid_notification_recipients",
+      "path": "/notifications/0/recipients",
+      "message": "notification rule 1 recipients must name at least one principal when \"initiator\" is false",
+      "body": {
+        "schema_version": 1,
+        "start": "done",
+        "nodes": [{ "id": "done", "type": "condition" }],
+        "edges": [],
+        "notifications": [
+          {
+            "id": "on-done",
+            "event": "run.succeeded",
+            "subject": "Готово",
+            "body": "Запуск завершён",
+            "recipients": { "initiator": false, "principal_ids": [] }
+          }
+        ]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "notification recipient uuid duplicated in another case",
+      "code": "invalid_notification_recipients",
+      "path": "/notifications/0/recipients",
+      "message": "notification rule 1 recipients must list unique principal UUID strings",
+      "body": {
+        "schema_version": 1,
+        "start": "done",
+        "nodes": [{ "id": "done", "type": "condition" }],
+        "edges": [],
+        "notifications": [
+          {
+            "id": "on-done",
+            "event": "run.succeeded",
+            "subject": "Готово",
+            "body": "Запуск завершён",
+            "recipients": {
+              "principal_ids": [
+                "00000000-0000-0000-0000-0000000000AA",
+                "00000000-0000-0000-0000-0000000000aa"
+              ]
+            }
+          }
+        ]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "notification smtp channel without config",
+      "code": "notification_smtp_missing",
+      "path": "/notifications/0/smtp",
+      "message": "notification rule 1 selects the smtp channel but has no \"smtp\" config",
+      "body": {
+        "schema_version": 1,
+        "start": "done",
+        "nodes": [{ "id": "done", "type": "condition" }],
+        "edges": [],
+        "notifications": [
+          {
+            "id": "on-done",
+            "event": "run.succeeded",
+            "subject": "Готово",
+            "body": "Запуск завершён",
+            "channels": ["smtp"]
+          }
+        ]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "notification smtp config without channel",
+      "code": "notification_smtp_unused",
+      "path": "/notifications/0/smtp",
+      "message": "notification rule 1 carries \"smtp\" config but does not select the smtp channel",
+      "body": {
+        "schema_version": 1,
+        "start": "done",
+        "nodes": [{ "id": "done", "type": "condition" }],
+        "edges": [],
+        "notifications": [
+          {
+            "id": "on-done",
+            "event": "run.succeeded",
+            "subject": "Готово",
+            "body": "Запуск завершён",
+            "channels": ["portal"],
+            "smtp": {
+              "source_id": "00000000-0000-0000-0000-0000000000ab",
+              "recipients": ["ops@example.com"]
+            }
+          }
+        ]
+      },
+      "worker_verdict": "reject",
+      "worker_fragment": null,
+      "worker_reason": null
+    },
+    {
+      "name": "notification smtp recipient not an address",
+      "code": "invalid_notification_smtp",
+      "path": "/notifications/0/smtp",
+      "message": "notification rule 1 smtp has an invalid domain",
+      "body": {
+        "schema_version": 1,
+        "start": "done",
+        "nodes": [{ "id": "done", "type": "condition" }],
+        "edges": [],
+        "notifications": [
+          {
+            "id": "on-done",
+            "event": "run.succeeded",
+            "subject": "Готово",
+            "body": "Запуск завершён",
+            "channels": ["smtp"],
+            "smtp": {
+              "source_id": "00000000-0000-0000-0000-0000000000ab",
+              "recipients": ["not-an-address"]
+            }
+          }
+        ]
+      },
+      "worker_verdict": "accept",
+      "worker_fragment": null,
+      "worker_reason": "Синтаксис адресов проверяет гейт сохранения API; воркер разбирает правила уведомлений как метаданные."
+    }
+  ]
+}

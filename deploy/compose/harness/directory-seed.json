@@ -1,0 +1,45 @@
+{
+  "$comment": "Единый источник фикстуры каталога для proof-harness: из него сидируется Samba AD-DC и OpenLDAP. Домен, люди, группы и OU синтетические. Необязательное поле manager у человека — логин его руководителя; каталоги обязаны отдать его реальным атрибутом manager (DN руководителя). Пароли здесь не хранятся: они приходят переменными HARNESS_DIRECTORY_USER_PASSWORD и HARNESS_DIRECTORY_SERVICE_PASSWORD. password_policy.account_lockout_threshold — порог блокировки AD по неудачным bind'ам (Samba читает его; OpenLDAP держит свой pwdMaxFailure отдельно).",
+  "realm": "urm.test",
+  "mail_domain": "urm.qa",
+  "netbios": "URM",
+  "base_ou": "URM",
+  "upn_suffixes": ["lab.urm.test"],
+  "password_policy": {
+    "complexity": true,
+    "min_length": 8,
+    "history_length": 3,
+    "account_lockout_threshold": 3
+  },
+  "organizational_units": [
+    "People",
+    "People/Engineering",
+    "People/Finance",
+    "People/People Operations",
+    "Groups",
+    "Service"
+  ],
+  "groups": [
+    {"name": "urm-all-staff", "ou": "Groups", "description": "Все сотрудники фикстуры"},
+    {"name": "urm-engineering", "ou": "Groups", "description": "Подразделение Engineering"},
+    {"name": "urm-finance", "ou": "Groups", "description": "Подразделение Finance"},
+    {"name": "urm-people-ops", "ou": "Groups", "description": "Подразделение People Operations"},
+    {"name": "urm-vpn", "ou": "Groups", "description": "Доступ к VPN — пример срочного доступа"},
+    {"name": "urm-admin", "ou": "Groups", "description": "Роль URM: администраторы"},
+    {"name": "urm-operator", "ou": "Groups", "description": "Роль URM: операторы"},
+    {"name": "urm-readonly", "ou": "Groups", "description": "Роль URM: только чтение"}
+  ],
+  "people": [
+    {"login": "ada.engine", "given_name": "Ada", "surname": "Engine", "ou": "People/Engineering", "department": "Engineering", "upn_suffix": "urm.test", "groups": ["urm-all-staff", "urm-engineering", "urm-admin"]},
+    {"login": "bram.compiler", "given_name": "Bram", "surname": "Compiler", "ou": "People/Engineering", "department": "Engineering", "upn_suffix": "lab.urm.test", "manager": "ada.engine", "groups": ["urm-all-staff", "urm-engineering", "urm-vpn"]},
+    {"login": "cleo.ledger", "given_name": "Cleo", "surname": "Ledger", "ou": "People/Finance", "department": "Finance", "upn_suffix": "urm.test", "groups": ["urm-all-staff", "urm-finance", "urm-operator"]},
+    {"login": "dmitri.balance", "given_name": "Dmitri", "surname": "Balance", "ou": "People/Finance", "department": "Finance", "upn_suffix": "lab.urm.test", "manager": "cleo.ledger", "groups": ["urm-all-staff", "urm-finance"]},
+    {"login": "eve.onboard", "given_name": "Eve", "surname": "Onboard", "ou": "People/People Operations", "department": "People Operations", "upn_suffix": "urm.test", "groups": ["urm-all-staff", "urm-people-ops", "urm-operator"]},
+    {"login": "finn.offboard", "given_name": "Finn", "surname": "Offboard", "ou": "People/People Operations", "department": "People Operations", "upn_suffix": "lab.urm.test", "groups": ["urm-all-staff", "urm-people-ops", "urm-readonly"]}
+  ],
+  "service_account": {
+    "login": "svc-urm",
+    "ou": "Service",
+    "description": "Делегированная сервисная учётка URM: полные права только внутри базовой OU"
+  }
+}

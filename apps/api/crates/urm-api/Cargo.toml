@@ -1,0 +1,95 @@
+[package]
+name = "urm-api"
+version = "0.0.1"
+description = "URM account lifecycle portal HTTP API."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "urm_api"
+path = "src/lib.rs"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "urm-api"
+path = "src/main.rs"
+
+[dependencies]
+aes-gcm = { version = "0.11.1", features = ["aes", "alloc", "getrandom"] }
+argon2 = { version = "0.6.0", features = ["zeroize"] }
+async-trait = "0.1.92"
+axum = "0.8.9"
+base64 = "0.23.1"
+cookie = { version = "0.18.2", default-features = false, features = ["key-expansion"] }
+governor = "0.10.4"
+hickory-resolver = "0.26.3"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+jsonschema = { version = "0.60.2", default-features = false }
+# Parser/AST only, never a second evaluator. Machinery has no semver guarantee:
+# upgrades of this exact pin require the shared Jinja AST parity fixtures.
+minijinja = { version = "=3.0.5", default-features = false, features = ["unstable_machinery", "unicode", "macros", "multi_template"] }
+# Python 3.13's unicode-escape uses Unicode 15.1 names/aliases. Keep this
+# exact data version in parser-only literal decoding; upgrades require parity.
+unicode_names2 = { version = "=1.2.2", default-features = false }
+openidconnect = "4.1.0"
+# OTLP traces and metrics over the plain-HTTP collector in the cluster; the
+# worker owns its own exporters. The blocking client is required: the SDK's
+# batch processor and periodic metric reader export from their own plain
+# threads, where the async reqwest client panics without a Tokio reactor.
+opentelemetry = { version = "0.33.1", features = ["trace", "metrics"] }
+opentelemetry_sdk = { version = "0.33.1", features = ["rt-tokio"] }
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["trace", "metrics", "http-proto", "reqwest-blocking-client"] }
+# `rustls-no-provider`: the process installs the ring provider once (lib.rs
+# `install_tls_provider`) so the error reporter and the OTLP exporters share the
+# rustls + ring stack SQLx and the OIDC client already use. Plain `rustls`
+# would force aws-lc into the release image, whose builder has no CMake.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+sentry = { version = "0.49.6", default-features = false }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+# Bearer API tokens are stored as a SHA-256 digest (migrations/0001_init.sql).
+sha2 = "0.10"
+sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-native-roots", "postgres", "migrate", "macros", "time", "uuid"] }
+subtle = "2.6.1"
+time = { version = "0.3.55", features = ["formatting", "parsing", "serde"] }
+tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-stream = { version = "0.1.19", default-features = false, features = ["sync"] }
+tower = { version = "0.5.3", default-features = false }
+tower-http = { version = "0.7.1", features = ["catch-panic", "fs"] }
+tower-sessions = { version = "0.15.0", default-features = false, features = ["axum-core", "signed"] }
+tracing = "0.1.44"
+tracing-opentelemetry = "0.34.0"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
+utoipa = { version = "6.0.0", features = ["time", "uuid"] }
+uuid = { version = "1.29.0", features = ["v4", "serde"] }
+zeroize = "1.9.1"
+
+[[bin]]
+name = "export-openapi"
+path = "src/bin/export_openapi.rs"
+
+[dev-dependencies]
+http-body-util = "0.1.5"
+opentelemetry_sdk = { version = "0.33.1", features = ["testing"] }
+# Test-only HTTPS fixture: a generated CA and a local TLS listener. Both stay
+# off the product dependency graph.
+rcgen = { version = "0.14.10", default-features = false, features = ["ring"] }
+tempfile = "3.27.0"
+time = { version = "0.3.55", features = ["macros"] }
+tokio = { version = "1.54.1", features = ["io-util"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["logging", "tls12", "ring"] }
+tower = { version = "0.5.3", features = ["util"] }
+url = "2.5.8"
+
+[package.metadata.cargo-machete]
+# `cookie` is never imported by name (`Key`/`SameSite` are used via the
+# `tower_sessions::cookie` re-export): this direct dependency exists only to
+# turn on its `key-expansion` feature — required by `Key::generate` /
+# `Key::derive_from` (auth/config.rs) — through Cargo feature unification,
+# since neither tower-sessions nor tower-cookies enables it themselves.
+ignored = ["cookie"]

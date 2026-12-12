@@ -1,0 +1,9 @@
+node_modules/
+dist/
+coverage/
+package-lock.json
+*.tsbuildinfo
+playwright-report/
+test-results/
+# Recreated by @tanstack/router-plugin during every build, using its own printer.
+src/routeTree.gen.ts

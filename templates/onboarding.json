@@ -1,0 +1,288 @@
+{
+  "schema_version": 1,
+  "launch_form": {
+    "kind": "inline",
+    "schema": {
+      "type": "object",
+      "title": "Приём на работу",
+      "x-urm-order": [
+        "directory_source",
+        "given_name",
+        "surname",
+        "login",
+        "mail_domain",
+        "mail",
+        "create_mailbox",
+        "initial_password",
+        "group_id",
+        "expires_at",
+        "mail_source",
+        "notify_email",
+        "notify_source",
+        "notify_body"
+      ],
+      "required": [
+        "directory_source",
+        "given_name",
+        "surname",
+        "login",
+        "mail_domain",
+        "mail",
+        "create_mailbox",
+        "initial_password",
+        "group_id",
+        "mail_source",
+        "notify_source"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "directory_source": {
+          "type": "string",
+          "title": "Источник каталога",
+          "description": "Каталог, в котором создаётся учётная запись.",
+          "x-urm-source-kind": "directory.*"
+        },
+        "login": {
+          "type": "string",
+          "title": "Логин",
+          "description": "Подставляется из имени и фамилии; можно изменить вручную.",
+          "x-urm-compute": "{{ given_name | translit | first | lower }}.{{ surname | translit | lower }}"
+        },
+        "given_name": { "type": "string", "title": "Имя" },
+        "surname": { "type": "string", "title": "Фамилия" },
+        "mail_domain": {
+          "type": "string",
+          "title": "Домен почты"
+        },
+        "mail": {
+          "type": "string",
+          "title": "Адрес почты",
+          "format": "email",
+          "description": "Подставляется из логина и домена почты; можно изменить вручную.",
+          "x-urm-compute": "{{ login }}@{{ mail_domain }}"
+        },
+        "create_mailbox": {
+          "type": "boolean",
+          "title": "Создать новый почтовый ящик",
+          "default": true
+        },
+        "initial_password": {
+          "type": "string",
+          "title": "Начальный пароль",
+          "description": "Для включённой учётной записи AD требуется непустой пароль.",
+          "format": "password",
+          "writeOnly": true
+        },
+        "group_id": {
+          "type": "string",
+          "format": "urm-group-id",
+          "title": "Группа доступа",
+          "description": "Выберите группу в настроенном каталоге.",
+          "x-urm-single": true
+        },
+        "expires_at": {
+          "type": "string",
+          "title": "Срок доступа"
+        },
+        "mail_source": {
+          "type": "string",
+          "title": "Источник почты",
+          "description": "Почтовый источник, в котором создаётся ящик.",
+          "x-urm-source-kind": "mail.*"
+        },
+        "notify_source": {
+          "type": "string",
+          "title": "Источник уведомлений",
+          "description": "Источник, через который уходит сообщение.",
+          "x-urm-source-kind": "notify.*",
+          "x-urm-required-if": {
+            "field": "notify_email",
+            "operator": "!=",
+            "literal": ""
+          }
+        },
+        "notify_email": {
+          "type": "string",
+          "title": "Ящик для уведомления",
+          "description": "Один или несколько адресов через запятую. Пустое поле отменяет отправку.",
+          "default": ""
+        },
+        "notify_body": {
+          "type": "string",
+          "title": "Текст уведомления",
+          "description": "Шаблон подставляется из имени, логина и почты; можно изменить.",
+          "default": "",
+          "x-urm-multiline": true,
+          "x-urm-compute": "Здравствуйте, {{ given_name }} {{ surname }}!\n\nДля вас создана учётная запись.\nЛогин: {{ login }}\nПочта: {{ mail }}\n\nПароль сообщите сотруднику отдельно."
+        }
+      }
+    }
+  },
+  "start": "confirm_identity",
+  "launch_checks": [
+    { "id": "login_taken", "field": "login", "kind": "account_login" },
+    { "id": "mail_taken", "field": "mail", "kind": "account_mail" }
+  ],
+  "nodes": [
+    {
+      "id": "confirm_identity",
+      "ui": { "x": -320, "y": 0 },
+      "name": "Подтвердить логин и почту",
+      "type": "form",
+      "form": {
+        "kind": "inline",
+        "schema": {
+          "type": "object",
+          "title": "Подтверждение учётной записи",
+          "required": ["login", "given_name", "surname", "mail"],
+          "additionalProperties": false,
+          "properties": {
+            "login": { "type": "string", "title": "Логин" },
+            "given_name": { "type": "string", "title": "Имя" },
+            "surname": { "type": "string", "title": "Фамилия" },
+            "mail": {
+              "type": "string",
+              "title": "Адрес почты",
+              "format": "email"
+            }
+          }
+        }
+      },
+      "prefill": {
+        "login": "{{ form.login }}",
+        "given_name": "{{ form.given_name }}",
+        "surname": "{{ form.surname }}",
+        "mail": "{{ form.mail }}"
+      },
+      "checks": [
+        {
+          "id": "directory_identity",
+          "action": "directory.check_user_create",
+          "inputs": {
+            "source": "{{ form.directory_source }}",
+            "login": "{{ answer.login }}",
+            "given_name": "{{ answer.given_name }}",
+            "surname": "{{ answer.surname }}",
+            "mail": "{{ answer.mail }}"
+          }
+        },
+        {
+          "id": "mailbox_address",
+          "action": "mail.check_mailbox_create",
+          "when": "form.create_mailbox == true",
+          "inputs": {
+            "source": "{{ form.mail_source }}",
+            "address": "{{ answer.mail }}"
+          }
+        }
+      ]
+    },
+    {
+      "id": "plan_create_account",
+      "ui": { "x": 0, "y": 0 },
+      "name": "Подготовить создание учётной записи",
+      "type": "action",
+      "action": "resource.plan",
+      "inputs": {
+        "target": {"kind": "collection", "ref": {"source_id": "{{ form.directory_source }}", "resource_type": "user"}},
+        "operation": "create", "required_guarantee": "create", "version": null,
+        "values": {
+          "login_names": {"kind": "string_list", "value": ["{{ steps.confirm_identity.output.login }}"]},
+          "given_names": {"kind": "string_list", "value": ["{{ steps.confirm_identity.output.given_name }}"]},
+          "surnames": {"kind": "string_list", "value": ["{{ steps.confirm_identity.output.surname }}"]},
+          "mail_addresses": {"kind": "string_list", "value": ["{{ steps.confirm_identity.output.mail }}"]}
+        },
+        "secret_refs": {"password": "{{ form.initial_password }}"}
+      },
+      "retry": {"attempts": 1},
+      "on_fail": "fail"
+    },
+    {
+      "id": "create_account", "ui": {"x": 0, "y": 0}, "name": "Создать учётную запись",
+      "type": "action", "action": "resource.execute",
+      "inputs": {"operation_id": "{{ steps.plan_create_account.output.operation_id }}"},
+      "retry": {"attempts": 1}, "on_fail": "fail"
+    },
+    {
+      "id": "resolve_account",
+      "ui": { "x": 320, "y": 0 },
+      "name": "Синхронизировать созданную учётную запись",
+      "type": "action",
+      "action": "access.resolve_account",
+      "inputs": {
+        "selector": {
+          "kind": "external",
+          "source_id": "{{ steps.create_account.output.ref.source_id }}",
+          "external_id": "{{ steps.create_account.output.ref.external_id }}"
+        }
+      },
+      "on_fail": "fail"
+    },
+    {
+      "id": "grant_access",
+      "ui": { "x": 640, "y": 0 },
+      "name": "Выдать доступ в группу",
+      "type": "action",
+      "action": "access.grant",
+      "inputs": {
+        "person_id": "{{ steps.resolve_account.output.person_id }}",
+        "account_id": "{{ steps.resolve_account.output.account_id }}",
+        "group_id": "{{ form.group_id }}",
+        "expires_at": "{{ form.expires_at }}",
+        "notice_policy": { "stages": [] }
+      },
+      "on_fail": "fail"
+    },
+    {
+      "id": "create_mailbox",
+      "ui": { "x": 960, "y": 0 },
+      "name": "Создать почтовый ящик",
+      "type": "action",
+      "action": "mail.create_mailbox",
+      "inputs": {
+        "source": "{{ form.mail_source }}",
+        "address": "{{ steps.confirm_identity.output.mail }}",
+        "password": "{{ form.initial_password }}"
+      },
+      "on_fail": "rollback"
+    },
+    {
+      "id": "send_credentials",
+      "ui": { "x": 1280, "y": 0 },
+      "name": "Отправить уведомление",
+      "type": "action",
+      "action": "notify.send_message",
+      "inputs": {
+        "source": "{{ form.notify_source }}",
+        "to": "{{ form.notify_email }}",
+        "subject": "Доступ к учётной записи",
+        "body": "{{ form.notify_body }}"
+      },
+      "on_fail": "rollback"
+    }
+  ],
+  "edges": [
+    { "from": "confirm_identity", "to": "plan_create_account" },
+    { "from": "plan_create_account", "to": "create_account" },
+    { "from": "create_account", "to": "resolve_account" },
+    { "from": "resolve_account", "to": "grant_access" },
+    {
+      "from": "grant_access",
+      "to": "create_mailbox",
+      "when": "form.create_mailbox == true"
+    },
+    {
+      "from": "grant_access",
+      "to": "send_credentials",
+      "when": "form.notify_email is defined and form.notify_email != ''"
+    },
+    { "from": "grant_access", "to": null },
+    {
+      "from": "create_mailbox",
+      "to": "send_credentials",
+      "when": "form.notify_email is defined and form.notify_email != ''"
+    },
+    { "from": "create_mailbox", "to": null },
+    { "from": "send_credentials", "to": null }
+  ]
+}

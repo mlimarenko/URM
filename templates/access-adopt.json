@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "launch_form": {
+    "kind": "inline",
+    "schema": {
+      "type": "object",
+      "title": "Взять доступ под управление",
+      "required": ["person_id", "account_id", "group_id", "accept_management"],
+      "x-urm-order": [
+        "person_id",
+        "account_id",
+        "group_id",
+        "expires_at",
+        "accept_management"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "person_id": {
+          "type": "string",
+          "title": "Сотрудник",
+          "format": "urm-person-id"
+        },
+        "account_id": {
+          "type": "string",
+          "format": "urm-account-id",
+          "title": "Учётная запись"
+        },
+        "group_id": {
+          "type": "string",
+          "format": "urm-group-id",
+          "title": "Группа доступа"
+        },
+        "expires_at": {
+          "type": "string",
+          "title": "Срок доступа"
+        },
+        "accept_management": {
+          "type": "boolean",
+          "title": "Разрешаю будущий отзыв этого членства"
+        }
+      }
+    }
+  },
+  "start": "adopt_access",
+  "nodes": [
+    {
+      "id": "adopt_access",
+      "name": "Взять доступ под управление",
+      "type": "action",
+      "action": "access.adopt",
+      "inputs": {
+        "person_id": "{{ form.person_id }}",
+        "account_id": "{{ form.account_id }}",
+        "group_id": "{{ form.group_id }}",
+        "expires_at": "{{ form.expires_at }}",
+        "notice_policy": { "stages": [] },
+        "accept_management": "{{ form.accept_management }}"
+      }
+    }
+  ],
+  "edges": [{ "from": "adopt_access", "to": null }]
+}

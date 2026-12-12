@@ -1,0 +1,26 @@
+[project]
+name = "urm-directory-ldap"
+version = "1.0.0"
+license = "MIT"
+description = "Провайдер directory.ldap: диалекты AD/OpenLDAP как данные, LDAPS/StartTLS, чтение людей и групп"
+requires-python = ">=3.13,<3.14"
+# urm_worker не объявлен зависимостью: пакет ставится путём из apps/worker/pyproject.toml
+# и всегда исполняется в том же venv, где urm_worker уже есть как сам проект
+# (тот же приём, что у urm-example-plugin).
+dependencies = ["ldap3>=2.9.1", "pydantic>=2.14.2", "pyspnego==0.12.4"]
+
+[project.optional-dependencies]
+# Kerberos on Linux needs the pyspnego gssapi/krb5 build (libkrb5-dev at build
+# time, libgssapi-krb5-2 at runtime). The product image installs this extra;
+# plain `uv sync` keeps the codec/transport importable without it.
+kerberos = ["pyspnego[kerberos]==0.12.4"]
+
+[project.entry-points."urm.plugins"]
+directory-ldap = "urm_directory_ldap.plugin"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/urm_directory_ldap"]

@@ -1,0 +1,308 @@
+@import 'tailwindcss' source(none);
+@import 'tw-animate-css';
+@import '@piping-space/ui/styles.css';
+@source "../src";
+
+@custom-variant dark (&:is(.dark *));
+
+@font-face {
+  font-family: 'Medeo Sans';
+  src: url('/fonts/medeo/MedeoSansVariable.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Medeo Sans';
+  src: url('/fonts/medeo/MedeoSansVariable-Italic.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Medeo Mono';
+  src: url('/fonts/medeo/MedeoMonoVariable.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Medeo Mono';
+  src: url('/fonts/medeo/MedeoMonoVariable-Italic.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: italic;
+  font-display: swap;
+}
+
+@layer base {
+  :where(
+      button,
+      a[href],
+      summary,
+      select,
+      label[for],
+      label:has(input[type='checkbox']:enabled, input[type='radio']:enabled),
+      [role='button'],
+      [role='link'],
+      [role='checkbox'],
+      [role='switch'],
+      [role='tab'],
+      [role='menuitem'],
+      [role='menuitemcheckbox'],
+      [role='menuitemradio'],
+      [role='option'],
+      [role='combobox'],
+      input[type='checkbox'],
+      input[type='radio'],
+      input[type='button'],
+      input[type='submit'],
+      input[type='reset']
+    ):not(:disabled):not([aria-disabled='true']) {
+    cursor: pointer;
+  }
+  :where(:disabled, [aria-disabled='true']) {
+    cursor: not-allowed;
+  }
+}
+
+:root,
+.light {
+  --radius: 0.625rem;
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.97 0 0);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.556 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
+  --destructive-foreground: oklch(0.985 0 0);
+
+  /* Status semantic tokens with readable contrast */
+  --ok: oklch(0.48 0.16 150);
+  --warn: oklch(0.52 0.14 75);
+  --danger: oklch(0.55 0.22 25);
+  --unknown: oklch(0.48 0.03 260);
+
+  --scrim: oklch(0.1 0 0 / 0.5);
+
+  --border: oklch(0.922 0 0);
+  --input: oklch(0.922 0 0);
+
+  --sidebar: oklch(0.985 0 0);
+  --sidebar-foreground: oklch(0.145 0 0);
+  --sidebar-border: oklch(0.922 0 0);
+}
+
+.dark {
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.985 0 0);
+  --card: oklch(0.205 0 0);
+  --card-foreground: oklch(0.985 0 0);
+  --popover: oklch(0.205 0 0);
+  --popover-foreground: oklch(0.985 0 0);
+  --primary: oklch(0.922 0 0);
+  --primary-foreground: oklch(0.205 0 0);
+  --secondary: oklch(0.269 0 0);
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: oklch(0.269 0 0);
+  --muted-foreground: oklch(0.708 0 0);
+  --destructive: oklch(0.704 0.191 22.216);
+  --destructive-foreground: oklch(0.205 0 0);
+
+  --ok: oklch(0.72 0.15 150);
+  --warn: oklch(0.8 0.16 80);
+  --danger: oklch(0.704 0.191 22.216);
+  --unknown: oklch(0.68 0.03 260);
+
+  --scrim: oklch(0 0 0 / 0.7);
+
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+
+  --sidebar: oklch(0.205 0 0);
+  --sidebar-foreground: oklch(0.985 0 0);
+  --sidebar-border: oklch(1 0 0 / 10%);
+}
+
+/* sRGB mixing keeps neutral OKLCH hue coordinates from shifting the brand hue. */
+:root,
+.light,
+.dark {
+  --accent: color-mix(in srgb, var(--primary) 6%, var(--background));
+  --accent-foreground: var(--foreground);
+  --ring: var(--primary);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: color-mix(in srgb, var(--primary) 6%, var(--sidebar));
+  /* An API-valid primary can lose text contrast against its own tint. */
+  --sidebar-accent-foreground: var(--sidebar-foreground);
+  --sidebar-ring: var(--ring);
+}
+
+@theme inline {
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+  --radius-3xl: calc(var(--radius) + 12px);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-danger: var(--danger);
+  --color-unknown: var(--unknown);
+  --color-scrim: var(--scrim);
+
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+
+  --font-sans: 'Medeo Sans', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'Medeo Mono', ui-monospace, monospace;
+  --text-xs: 0.8125rem;
+  --text-xs--line-height: 1.25rem;
+  --text-sm: 0.9375rem;
+  --text-sm--line-height: 1.375rem;
+  --text-base: 1rem;
+  --text-base--line-height: 1.5rem;
+  --text-lg: 1.125rem;
+  --text-lg--line-height: 1.625rem;
+  --text-xl: 1.5rem;
+  --text-xl--line-height: 2rem;
+  --text-2xl: 1.5rem;
+  --text-2xl--line-height: 2rem;
+  --text-3xl: 1.75rem;
+  --text-3xl--line-height: 2.25rem;
+}
+
+@layer base {
+  * {
+    border-color: var(--color-border);
+    outline-color: color-mix(in oklch, var(--ring) 50%, transparent);
+  }
+
+  *:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 1px;
+  }
+
+  @media (forced-colors: active) {
+    *:focus-visible {
+      outline-color: Highlight;
+    }
+  }
+
+  html {
+    color-scheme: light;
+  }
+
+  html.dark {
+    color-scheme: dark;
+  }
+
+  body {
+    background-color: var(--color-background);
+    color: var(--color-foreground);
+    font-family: var(--font-sans);
+    font-synthesis-weight: none;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  ::selection {
+    background-color: color-mix(in oklch, var(--primary) 20%, transparent);
+  }
+
+  .tabular,
+  table {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+input[type='number'] {
+  appearance: textfield;
+}
+
+input[type='number']::-webkit-inner-spin-button,
+input[type='number']::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
+select:not([multiple], [aria-hidden='true']):is(:not([size]), [size='1']) {
+  appearance: none;
+  padding-inline-end: 1.875rem;
+  background-image:
+    linear-gradient(45deg, transparent 38%, var(--muted-foreground) 40% 60%, transparent 62%),
+    linear-gradient(135deg, transparent 38%, var(--muted-foreground) 40% 60%, transparent 62%);
+  background-position:
+    right 0.875rem center,
+    right 0.5625rem center;
+  background-repeat: no-repeat;
+  background-size: 0.3125rem 0.3125rem;
+}
+
+@media (forced-colors: active) {
+  select:not([multiple], [aria-hidden='true']):is(:not([size]), [size='1']) {
+    appearance: auto;
+    background-image: none;
+  }
+}
+
+@utility scrollbar-thin {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.scrollbar-thin::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.scrollbar-thin::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 9999px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

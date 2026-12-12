@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "launch_form": {"kind": "inline", "schema": {
+    "type": "object", "title": "Two handoffs", "additionalProperties": false,
+    "properties": {
+      "name": {"type": "string", "title": "Name"},
+      "count": {"type": "integer", "title": "Count"},
+      "enabled": {"type": "boolean", "title": "Enabled"},
+      "tags": {"type": "array", "uniqueItems": true, "title": "Tags", "items": {"type": "string"}}
+    },
+    "required": ["name", "count", "enabled", "tags"]
+  }},
+  "start": "first",
+  "nodes": [
+    {"id": "first", "type": "subflow", "template": "typed-handoff-child", "inputs": {"name": "{{ form.name }}", "count": "{{ form.count }}", "enabled": "{{ form.enabled }}", "tags": "{{ form.tags }}"}},
+    {"id": "second", "type": "subflow", "template": "typed-handoff-child", "inputs": {"name": "{{ steps.first.output.name }}", "count": "{{ steps.first.output.count }}", "enabled": "{{ steps.first.output.enabled }}", "tags": "{{ steps.first.output.tags }}"}}
+  ],
+  "edges": [{"from": "first", "to": "second"}, {"from": "second", "to": null}],
+  "outputs": {"name": "{{ steps.second.output.name }}", "count": "{{ steps.second.output.count }}", "enabled": "{{ steps.second.output.enabled }}", "tags": "{{ steps.second.output.tags }}"},
+  "outputs_schema": {
+    "type": "object", "title": "Handoff result", "additionalProperties": false,
+    "properties": {
+      "name": {"type": "string", "title": "Name"},
+      "count": {"type": "integer", "title": "Count"},
+      "enabled": {"type": "boolean", "title": "Enabled"},
+      "tags": {"type": "array", "uniqueItems": true, "title": "Tags", "items": {"type": "string"}}
+    },
+    "required": ["name", "count", "enabled", "tags"]
+  }
+}

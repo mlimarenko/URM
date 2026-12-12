@@ -1,0 +1,190 @@
+{
+  "schema_version": 1,
+  "launch_form": {
+    "kind": "inline",
+    "schema": {
+      "type": "object",
+      "title": "Увольнение сотрудника",
+      "x-urm-order": [
+        "person",
+        "account",
+        "source",
+        "destination",
+        "destination_name",
+        "mail_source",
+        "mail"
+      ],
+      "required": [
+        "person",
+        "account",
+        "source",
+        "destination",
+        "destination_name",
+        "mail_source",
+        "mail"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "person": {
+          "type": "string",
+          "title": "Сотрудник",
+          "format": "urm-person-id"
+        },
+        "account": {
+          "type": "string",
+          "title": "Учётная запись",
+          "format": "urm-account-id"
+        },
+        "source": {
+          "type": "string",
+          "title": "Источник каталога",
+          "description": "Настроенный каталог, в котором заведена учётная запись и её новое подразделение.",
+          "x-urm-source-kind": "directory.ldap"
+        },
+        "destination": {
+          "type": "string",
+          "title": "Подразделение",
+          "description": "Варианты выберите в редакторе до публикации: подразделения организации с неизменяемыми ID и подписями."
+        },
+        "destination_name": {
+          "type": "string",
+          "title": "Новое имя в RDN",
+          "description": "Значение настроенного именующего атрибута после переноса. Если логин не меняется, повторите текущее значение.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "mail_source": {
+          "type": "string",
+          "title": "Источник почты",
+          "description": "Настроенный почтовый источник, в котором отключается ящик.",
+          "x-urm-source-kind": "mail.*"
+        },
+        "mail": { "type": "string", "title": "Адрес почты", "format": "email" }
+      }
+    }
+  },
+  "start": "resolve",
+  "nodes": [
+    {
+      "id": "resolve",
+      "name": "Сверить сотрудника и учётную запись",
+      "type": "action",
+      "action": "access.resolve_account",
+      "inputs": {
+        "selector": {
+          "kind": "registry",
+          "account_id": "{{ form.account }}",
+          "person_id": "{{ form.person }}",
+          "source_id": "{{ form.source }}"
+        }
+      },
+      "on_fail": "fail"
+    },
+    {
+      "id": "revoke_access",
+      "name": "Отозвать управляемые доступы",
+      "type": "action",
+      "action": "access.revoke",
+      "inputs": {
+        "person_id": "{{ steps.resolve.output.person_id }}",
+        "scope": "person"
+      },
+      "retry": { "attempts": 1 },
+      "on_fail": "fail"
+    },
+    {
+      "id": "plan_disable",
+      "name": "Подготовить отключение учётной записи",
+      "type": "action",
+      "action": "resource.plan",
+      "inputs": {
+        "target": {
+          "kind": "object",
+          "ref": {
+            "source_id": "{{ steps.resolve.output.source_id }}",
+            "resource_type": "user",
+            "external_id": "{{ steps.resolve.output.external_id }}"
+          }
+        },
+        "operation": "disable",
+        "required_guarantee": "backend_atomic",
+        "version": { "kind": "observe" },
+        "values": { "enabled": { "kind": "boolean", "value": false } },
+        "secret_refs": {}
+      },
+      "retry": { "attempts": 1 },
+      "on_fail": "fail"
+    },
+    {
+      "id": "execute_disable",
+      "name": "Отключить учётную запись",
+      "type": "action",
+      "action": "resource.execute",
+      "inputs": { "operation_id": "{{ steps.plan_disable.output.operation_id }}" },
+      "retry": { "attempts": 1 },
+      "on_fail": "fail"
+    },
+    {
+      "id": "plan_move",
+      "name": "Подготовить перенос в подразделение",
+      "type": "action",
+      "action": "resource.plan",
+      "inputs": {
+        "target": {
+          "kind": "object",
+          "ref": {
+            "source_id": "{{ steps.resolve.output.source_id }}",
+            "resource_type": "user",
+            "external_id": "{{ steps.resolve.output.external_id }}"
+          }
+        },
+        "operation": "move",
+        "required_guarantee": "backend_atomic",
+        "version": { "kind": "observe" },
+        "values": {},
+        "secret_refs": {},
+        "destination": {
+          "parent": {
+            "source_id": "{{ steps.resolve.output.source_id }}",
+            "resource_type": "ou",
+            "external_id": "{{ form.destination }}"
+          },
+          "name": "{{ form.destination_name }}"
+        }
+      },
+      "retry": { "attempts": 1 },
+      "on_fail": "fail"
+    },
+    {
+      "id": "execute_move",
+      "name": "Перенести учётную запись",
+      "type": "action",
+      "action": "resource.execute",
+      "inputs": { "operation_id": "{{ steps.plan_move.output.operation_id }}" },
+      "retry": { "attempts": 1 },
+      "on_fail": "fail"
+    },
+    {
+      "id": "disable_mailbox",
+      "name": "Отключить ящик",
+      "type": "action",
+      "action": "mail.set_enabled",
+      "inputs": {
+        "source": "{{ form.mail_source }}",
+        "address": "{{ form.mail }}",
+        "enabled": false
+      },
+      "retry": { "attempts": 1 },
+      "on_fail": "fail"
+    }
+  ],
+  "edges": [
+    { "from": "resolve", "to": "revoke_access" },
+    { "from": "revoke_access", "to": "plan_disable" },
+    { "from": "plan_disable", "to": "execute_disable" },
+    { "from": "execute_disable", "to": "plan_move" },
+    { "from": "plan_move", "to": "execute_move" },
+    { "from": "execute_move", "to": "disable_mailbox" },
+    { "from": "disable_mailbox", "to": null }
+  ]
+}

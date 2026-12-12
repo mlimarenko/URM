@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "launch_form": {
+    "kind": "inline",
+    "schema": {
+      "type": "object",
+      "title": "Прямая роль в организации Yandex Cloud",
+      "required": ["yandex_cloud_source", "subject_type", "subject_id", "role_id", "operation"],
+      "x-urm-order": ["yandex_cloud_source", "subject_type", "subject_id", "role_id", "operation"],
+      "additionalProperties": false,
+      "properties": {
+        "yandex_cloud_source": {"type": "string", "title": "Имя источника access.yandex_cloud"},
+        "subject_type": {"type": "string", "title": "Тип существующего участника", "enum": ["userAccount"]},
+        "subject_id": {"type": "string", "title": "Стабильный ID нефедеративного пользователя", "minLength": 1, "maxLength": 50},
+        "role_id": {"type": "string", "title": "ID роли (обязателен и для отзыва)", "minLength": 1, "maxLength": 64},
+        "operation": {"type": "string", "title": "Действие (отзыв — отдельный запуск)", "enum": ["grant", "revoke"]}
+      }
+    }
+  },
+  "start": "choose_operation",
+  "nodes": [
+    {"id": "choose_operation", "name": "Выбрать действие", "type": "condition"},
+    {"id": "grant_role", "name": "Выдать прямую роль", "type": "action", "action": "yandex_cloud.grant_role", "inputs": {"source": "{{ form.yandex_cloud_source }}", "subject_type": "{{ form.subject_type }}", "subject_id": "{{ form.subject_id }}", "role_id": "{{ form.role_id }}"}},
+    {"id": "revoke_role", "name": "Отозвать только прямую роль", "type": "action", "action": "yandex_cloud.revoke_role", "inputs": {"source": "{{ form.yandex_cloud_source }}", "subject_type": "{{ form.subject_type }}", "subject_id": "{{ form.subject_id }}", "role_id": "{{ form.role_id }}"}}
+  ],
+  "edges": [
+    {"from": "choose_operation", "to": "revoke_role", "when": "form.operation == 'revoke'"},
+    {"from": "choose_operation", "to": "grant_role"},
+    {"from": "grant_role", "to": null},
+    {"from": "revoke_role", "to": null}
+  ]
+}

@@ -1,0 +1,43 @@
+import type { BrandingInput } from '@/api';
+import type { MessageKey } from '@/i18n/messages';
+
+export type BrandingColors = Pick<BrandingInput, 'light_primary' | 'dark_primary'>;
+
+// Presets are recipes for the existing API fields, not a second saved theme.
+export const brandingPresets = [
+  { id: 'graphite', label: 'brandingGraphite', light_primary: '#171717', dark_primary: '#ededed' },
+  { id: 'ocean', label: 'brandingOcean', light_primary: '#0369a1', dark_primary: '#7dd3fc' },
+  { id: 'forest', label: 'brandingForest', light_primary: '#047857', dark_primary: '#6ee7b7' },
+  { id: 'plum', label: 'brandingPlum', light_primary: '#7e22ce', dark_primary: '#d8b4fe' },
+  { id: 'sunset', label: 'brandingSunset', light_primary: '#9a3412', dark_primary: '#fdba74' },
+  { id: 'rose', label: 'brandingRose', light_primary: '#be185d', dark_primary: '#f9a8d4' },
+] as const satisfies readonly (BrandingColors & { id: string; label: MessageKey })[];
+
+export function selectedBrandingPreset(colors: BrandingColors) {
+  return brandingPresets.find(
+    (preset) =>
+      preset.light_primary === colors.light_primary.toLowerCase() &&
+      preset.dark_primary === colors.dark_primary.toLowerCase(),
+  );
+}
+
+export function isBrandColor(value: string): boolean {
+  return /^#[0-9a-f]{6}$/i.test(value);
+}
+
+/** Preview only; the API still validates contrast and owns saved foregrounds. */
+export function brandColorForeground(color: string): string | undefined {
+  if (!isBrandColor(color)) return undefined;
+  const luminance = (
+    [
+      [1, 0.2126],
+      [3, 0.7152],
+      [5, 0.0722],
+    ] as const
+  ).reduce((sum, [offset, weight]) => {
+    const value = Number.parseInt(color.slice(offset, offset + 2), 16) / 255;
+    const linear = value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    return sum + linear * weight;
+  }, 0);
+  return luminance > 0.179 ? '#000000' : '#ffffff';
+}

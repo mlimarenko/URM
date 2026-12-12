@@ -1,0 +1,186 @@
+{
+  "schema_version": 1,
+  "launch_form": {
+    "kind": "inline",
+    "schema": {
+      "type": "object",
+      "title": "Keycloak: роль realm",
+      "x-urm-order": ["source", "username", "role_name", "operation"],
+      "required": ["source", "username", "role_name", "operation"],
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "type": "string",
+          "title": "Источник Keycloak",
+          "description": "Настроенный источник Keycloak.",
+          "x-urm-source-kind": "idp.keycloak"
+        },
+        "username": {
+          "type": "string",
+          "title": "Логин",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "role_name": {
+          "type": "string",
+          "title": "Имя роли",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "operation": {
+          "type": "string",
+          "title": "Операция",
+          "enum": ["grant", "revoke"],
+          "x-urm-enum-labels": ["Выдать", "Отозвать"],
+          "default": "grant"
+        }
+      }
+    }
+  },
+  "start": "find_user",
+  "nodes": [
+    {
+      "id": "find_user",
+      "ui": {
+        "x": 0,
+        "y": 0
+      },
+      "name": "Найти пользователя",
+      "type": "action",
+      "action": "keycloak.find_user",
+      "inputs": {
+        "source": "{{ form.source }}",
+        "username": "{{ form.username }}"
+      },
+      "on_fail": "fail"
+    },
+    {
+      "id": "confirm",
+      "ui": {
+        "x": 320,
+        "y": 0
+      },
+      "name": "Подтвердить действие",
+      "type": "form",
+      "form": {
+        "kind": "inline",
+        "schema": {
+          "type": "object",
+          "title": "Подтверждение",
+          "x-urm-order": [
+            "username",
+            "user_id",
+            "role_name",
+            "operation",
+            "confirm"
+          ],
+          "required": ["confirm"],
+          "additionalProperties": false,
+          "properties": {
+            "username": {
+              "type": "string",
+              "title": "Логин",
+              "readOnly": true
+            },
+            "user_id": {
+              "type": "string",
+              "title": "ID пользователя",
+              "readOnly": true
+            },
+            "role_name": {
+              "type": "string",
+              "title": "Имя роли",
+              "readOnly": true
+            },
+            "operation": {
+              "type": "string",
+              "title": "Операция",
+              "readOnly": true,
+              "enum": ["grant", "revoke"],
+              "x-urm-enum-labels": ["Выдать", "Отозвать"]
+            },
+            "confirm": {
+              "type": "boolean",
+              "title": "Подтверждаю",
+              "description": "Изменить роль realm пользователя.",
+              "default": false
+            }
+          }
+        }
+      },
+      "prefill": {
+        "username": "{{ steps.find_user.output.username }}",
+        "user_id": "{{ steps.find_user.output.user_id }}",
+        "role_name": "{{ form.role_name }}",
+        "operation": "{{ form.operation }}"
+      },
+      "timeout": "PT1H"
+    },
+    {
+      "id": "grant_role",
+      "ui": {
+        "x": 640,
+        "y": -120
+      },
+      "name": "Выдать роль",
+      "type": "action",
+      "action": "keycloak.grant_realm_role",
+      "inputs": {
+        "source": "{{ form.source }}",
+        "user_id": "{{ steps.find_user.output.user_id }}",
+        "role_name": "{{ form.role_name }}"
+      },
+      "retry": {
+        "attempts": 1
+      },
+      "on_fail": "fail"
+    },
+    {
+      "id": "revoke_role",
+      "ui": {
+        "x": 640,
+        "y": 120
+      },
+      "name": "Отозвать роль",
+      "type": "action",
+      "action": "keycloak.revoke_realm_role",
+      "inputs": {
+        "source": "{{ form.source }}",
+        "user_id": "{{ steps.find_user.output.user_id }}",
+        "role_name": "{{ form.role_name }}"
+      },
+      "retry": {
+        "attempts": 1
+      },
+      "on_fail": "fail"
+    }
+  ],
+  "edges": [
+    {
+      "from": "find_user",
+      "to": "confirm"
+    },
+    {
+      "from": "confirm",
+      "to": "grant_role",
+      "when": "steps.confirm.output.confirm == true and form.operation == 'grant'"
+    },
+    {
+      "from": "confirm",
+      "to": "revoke_role",
+      "when": "steps.confirm.output.confirm == true and form.operation == 'revoke'"
+    },
+    {
+      "from": "confirm",
+      "to": null
+    },
+    {
+      "from": "grant_role",
+      "to": null
+    },
+    {
+      "from": "revoke_role",
+      "to": null
+    }
+  ]
+}

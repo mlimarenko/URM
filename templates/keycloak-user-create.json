@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "launch_form": {
+    "kind": "inline",
+    "schema": {
+      "type": "object",
+      "title": "Keycloak: создать пользователя",
+      "x-urm-order": [
+        "source",
+        "username",
+        "email",
+        "first_name",
+        "last_name",
+        "enabled"
+      ],
+      "required": ["source", "username", "email", "first_name", "last_name", "enabled"],
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "type": "string",
+          "title": "Источник Keycloak",
+          "description": "Настроенный источник Keycloak.",
+          "x-urm-source-kind": "idp.keycloak"
+        },
+        "username": {
+          "type": "string",
+          "title": "Логин",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "email": {
+          "type": "string",
+          "title": "Почта",
+          "format": "email"
+        },
+        "first_name": {
+          "type": "string",
+          "title": "Имя",
+          "minLength": 1
+        },
+        "last_name": {
+          "type": "string",
+          "title": "Фамилия",
+          "minLength": 1
+        },
+        "enabled": {
+          "type": "boolean",
+          "title": "Включить учётную запись"
+        }
+      }
+    }
+  },
+  "start": "plan_create",
+  "nodes": [
+    {
+      "id": "plan_create",
+      "ui": {
+        "x": 0,
+        "y": 0
+      },
+      "name": "Подготовить создание",
+      "type": "action",
+      "action": "resource.plan",
+      "inputs": {
+        "target": {"kind": "collection", "ref": {"source_id": "{{ form.source }}", "resource_type": "user"}},
+        "operation": "create", "required_guarantee": "create",
+        "values": {
+          "username": {"kind": "string", "value": "{{ form.username }}"},
+          "email": {"kind": "string", "value": "{{ form.email }}"},
+          "first_name": {"kind": "string", "value": "{{ form.first_name }}"},
+          "last_name": {"kind": "string", "value": "{{ form.last_name }}"},
+          "enabled": {"kind": "boolean", "value": "{{ form.enabled }}"}
+        },
+        "secret_refs": {}, "version": null
+      },
+      "retry": {
+        "attempts": 1
+      },
+      "on_fail": "fail"
+    },
+    {
+      "id": "create_user", "ui": {"x": 320, "y": 0}, "name": "Создать пользователя",
+      "type": "action", "action": "resource.execute",
+      "inputs": {"operation_id": "{{ steps.plan_create.output.operation_id }}"},
+      "retry": {"attempts": 1}, "on_fail": "fail"
+    }
+  ],
+  "edges": [
+    {
+      "from": "plan_create", "to": "create_user"
+    },
+    {
+      "from": "create_user",
+      "to": null
+    }
+  ]
+}

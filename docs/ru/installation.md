@@ -1,0 +1,109 @@
+[Документация](README.md) · [English](../en/installation.md)
+
+# Установка и обновление
+
+## Локальное знакомство
+
+Нужны Git, Docker Engine с Compose v2, Python 3 и Make. Команды ниже выполняются
+в Bash или zsh из корня репозитория. Compose собирает API вместе со SPA и
+отдельный worker; установка Rust, Node.js и uv на хост для сборки этих образов
+не нужна.
+
+```bash
+git clone https://github.com/mlimarenko/URM.git
+cd URM
+make compose-env
+export URM_LOCAL_ADMIN_USERNAME=operator
+printf 'Пароль локального администратора (16–256 байт): '; IFS= read -rs URM_LOCAL_ADMIN_PASSWORD; printf '\n'
+export URM_LOCAL_ADMIN_PASSWORD
+docker compose --env-file deploy/compose/.env -f deploy/compose/docker-compose.yml build api worker
+make harness-up
+docker compose --env-file deploy/compose/.env -f deploy/compose/docker-compose.yml --profile harness up -d --wait api worker
+```
+
+Откройте `http://localhost:8080` и выберите локальный вход с только что
+настроенными учетными данными администратора. Ввод пароля не отображается.
+Сохраняйте обе переменные окружения при пересоздании контейнера API:
+их изменение или удаление меняет конфигурацию локального администратора.
+Профиль `harness` содержит тестовые каталоги,
+Keycloak, почту и синтетические учетные записи. Их состав задан в
+[`directory-seed.json`](../../deploy/compose/harness/directory-seed.json) и
+[`realm-urm.json`](../../deploy/compose/harness/keycloak/realm-urm.json).
+Это изолированный демонстрационный стенд, не готовая конфигурация организации.
+Samba AD в нем не заменяет проверку коннектора на Windows Server AD.
+
+Issuer OIDC демонстрационного стенда по умолчанию использует внутреннее
+Docker-имя `keycloak`. Локальный вход выше не требует этого имени в браузере
+хоста. Чтобы проверить SSO в браузере, настройте issuer, доступный под одной
+идентичностью и браузеру, и API: одного внутреннего имени сервиса недостаточно.
+
+`make compose-env` создает `deploy/compose/.env` с правами `0600`. Генератор
+отказывается заменять существующий файл или symlink. Сохраните конфигурацию
+в защищенной резервной копии: она содержит ключ шифрования секретов.
+Для другого пути используйте `URM_COMPOSE_ENV_FILE=/absolute/private/urm.env`
+во всех командах Make и тот же путь в `docker compose --env-file`.
+
+## Установка организации
+
+Не подключайте демонстрационные каталоги к рабочим процессам. Без профиля
+`harness` Compose запускает Postgres, Temporal, API и worker. Настройте
+свой IdP и параметры в приватном файле окружения:
+
+| Переменная | Назначение |
+| --- | --- |
+| `URM_OIDC_ISSUER` | Доступный API и браузеру issuer OIDC |
+| `URM_OIDC_CLIENT_ID`, `URM_OIDC_CLIENT_SECRET` | Зарегистрированный клиент |
+| `URM_OIDC_REDIRECT_URI` | Внешний URL с `/api/auth/callback` |
+| `URM_BOOTSTRAP_ADMIN_GROUP` | Проверенная группа первоначального администратора |
+| `URM_SESSION_COOKIE_SECURE` | `true`, если браузер работает через HTTPS |
+| `URM_API_IMAGE`, `URM_WORKER_IMAGE` | Согласованная пара образов, желательно по digest |
+| `API_HOST_PORT` | Публикуемый порт API, по умолчанию `8080` |
+
+Остальные ключи перечислены в
+[`.env.example`](../../deploy/compose/.env.example). Не заменяйте сгенерированный
+файл этим списком пустых значений. API поддерживает также явно настроенного
+локального администратора (`URM_LOCAL_ADMIN_USERNAME`,
+`URM_LOCAL_ADMIN_PASSWORD`); Compose передает эти переменные окружения в API.
+Он не является паролем по умолчанию. Основной Compose настроен на OIDC.
+
+```bash
+docker compose --env-file deploy/compose/.env -f deploy/compose/docker-compose.yml --profile ops up -d --wait
+curl --fail http://localhost:8080/readyz
+curl --fail http://localhost:8080/version
+```
+
+Профиль `ops` добавляет Temporal UI. Ограничьте доступ к административным
+портам, разместите API за HTTPS и не публикуйте внутренний HTTP API worker.
+Проверьте опубликованные порты Compose: демонстрационные значения не являются
+сетевой политикой для рабочей установки.
+
+После входа создайте секреты и источники, проверьте подключение и запустите
+синхронизацию. Запись во внешнюю систему требует отдельных capabilities,
+настройки источника и полномочий оператора. См.
+[провайдеры](providers.md), [доступы](access.md) и [безопасность](security.md).
+
+## Обновление и восстановление
+
+1. Сохраните согласованную резервную копию Postgres, данных Temporal и ключей
+   установки. Проверьте восстановление на отдельном стенде.
+2. Изучите изменения версии и проверьте миграции на копии данных. API применяет
+   встроенные SQLx migrations перед началом прослушивания. Не редактируйте
+   примененные миграции или их checksum.
+3. Для несовместимого обновления остановите прием операций и разберите
+   незавершенные внешние записи, компенсации и неизвестные результаты.
+   Остановка worker не останавливает расписания Temporal.
+4. Обновите API и worker согласованной парой. Сохраните прежний ключ
+   `URM_MASTER_KEY_V1` и остальные действующие версии ключей.
+5. Проверьте `/readyz`, `/version`, вход, расшифровку секретов, источники,
+   ожидающие запуски и обязательства отзыва доступа.
+
+Старый образ с новой схемой БД не является проверенным откатом. Восстановление
+должно сохранять execution pins, ownership назначений и историю внешних
+эффектов. Не сбрасывайте неизвестный результат и не повторяйте запись вслепую.
+
+`make harness-down` сохраняет тома. `make harness-reset` удаляет тома выбранного
+локального Compose-проекта и пересоздает тестовые данные; это не команда
+обновления или восстановления действующего URM.
+
+Подробности профилей и тестового контура:
+[`deploy/compose/README.md`](../../deploy/compose/README.md).

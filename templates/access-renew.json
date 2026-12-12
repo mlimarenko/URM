@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "launch_form": {
+    "kind": "inline",
+    "schema": {
+      "type": "object",
+      "title": "Продление срока доступа",
+      "required": ["person_id", "grant_id", "expires_at"],
+      "x-urm-order": ["person_id", "grant_id", "expires_at"],
+      "additionalProperties": false,
+      "properties": {
+        "person_id": {
+          "type": "string",
+          "title": "Сотрудник",
+          "format": "urm-person-id"
+        },
+        "grant_id": {
+          "type": "string",
+          "title": "Назначение доступа"
+        },
+        "expires_at": {
+          "type": "string",
+          "title": "Новый срок доступа"
+        }
+      }
+    }
+  },
+  "start": "renew_access",
+  "nodes": [
+    {
+      "id": "renew_access",
+      "name": "Продлить срок доступа",
+      "type": "action",
+      "action": "access.renew",
+      "inputs": {
+        "person_id": "{{ form.person_id }}",
+        "grant_id": "{{ form.grant_id }}",
+        "expires_at": "{{ form.expires_at }}",
+        "notice_policy": { "stages": [] }
+      }
+    }
+  ],
+  "edges": [{ "from": "renew_access", "to": null }]
+}

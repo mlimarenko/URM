@@ -1,0 +1,18 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": [
+    "index.html",
+    "src/main.tsx",
+    "src/vite-env.d.ts",
+    "playwright.config.ts",
+    "scripts/generate-openapi.ts",
+    "e2e/**/*.spec.ts",
+    "e2e/oidc-fixtures/**/*.mjs",
+  ],
+  "project": ["src/**/*.{ts,tsx}", "e2e/**/*.{ts,mjs}", "scripts/**/*.ts", "*.{ts,js}"],
+  // Static imports in OpenAPI generator + Tailwind CSS @import are not visible to Knip's TS graph.
+  "ignoreDependencies": ["openapi-typescript", "tailwindcss", "tw-animate-css"],
+  "paths": {
+    "@/*": ["src/*"],
+  },
+}

@@ -1,0 +1,16 @@
+.venv/
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+.coverage
+coverage.xml
+tests/
+# urm-example-plugin — dev-зависимость: не устанавливается в образ
+# (--no-dev), но uv sync --locked всё равно читает её манифест — см. Dockerfile.
+!tests/fixtures/
+!tests/fixtures/example_plugin/
+!tests/fixtures/example_plugin/pyproject.toml
+.git

@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "launch_form": {
+    "kind": "inline",
+    "schema": {
+      "type": "object",
+      "title": "Выдача доступа",
+      "required": ["person_id", "account_id", "group_id"],
+      "x-urm-order": ["person_id", "account_id", "group_id", "expires_at"],
+      "additionalProperties": false,
+      "properties": {
+        "person_id": {
+          "type": "string",
+          "title": "Сотрудник",
+          "format": "urm-person-id"
+        },
+        "account_id": {
+          "type": "string",
+          "format": "urm-account-id",
+          "title": "Учётная запись"
+        },
+        "group_id": {
+          "type": "string",
+          "format": "urm-group-id",
+          "title": "Группа доступа"
+        },
+        "expires_at": {
+          "type": "string",
+          "title": "Срок доступа"
+        }
+      }
+    }
+  },
+  "start": "grant_access",
+  "nodes": [
+    {
+      "id": "grant_access",
+      "name": "Выдать доступ в группу",
+      "type": "action",
+      "action": "access.grant",
+      "inputs": {
+        "person_id": "{{ form.person_id }}",
+        "account_id": "{{ form.account_id }}",
+        "group_id": "{{ form.group_id }}",
+        "expires_at": "{{ form.expires_at }}",
+        "notice_policy": { "stages": [] }
+      }
+    }
+  ],
+  "edges": [{ "from": "grant_access", "to": null }]
+}

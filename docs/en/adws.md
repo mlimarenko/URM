@@ -1,0 +1,76 @@
+[Docs](README.md) · [Русский](../ru/adws.md)
+
+# ADWS and directory writes
+
+`directory.ldap` uses LDAP for directory reads and most writes. Managed creation
+of AD users, groups and organizational units uses Windows ADWS, not LDAP Add.
+Membership is owned by the access lifecycle, not ADWS.
+
+## ADWS setup
+
+Configure the LDAP source with `adws_host`, the canonical DNS name of the domain
+controller, and `adws_username`, the Kerberos client principal. `adws_service`
+defaults to `host`; the SPN is `<adws_service>/<adws_host>`. `adws_port` defaults
+to 9389. Optional `adws_connect_host` and `adws_connect_port` change the socket
+destination for forwarding, not the endpoint URI, SPN or Kerberos identity.
+The Windows Integrated endpoint is
+`net.tcp://<adws_host>:<adws_port>/ActiveDirectoryWebServices/Windows/ResourceFactory`.
+
+Configure KDC discovery in the worker environment using external `KRB5_CONFIG`
+when needed; the plugin does not configure a KDC. The bind password comes from
+the source's `bind_password_ref`. The runtime image includes the Kerberos
+bindings; mutual authentication, integrity and confidentiality are required.
+NTLM and ambient credentials are not accepted.
+
+The bind identity must be able to read the parent container and its
+`objectGUID`, and have the necessary directory permissions. Resource permissions,
+scope grants and source write settings also apply. For AD user creation,
+`user_create_enabled` must be explicit: `true` requires an initial password;
+`false` creates a disabled user and permits omitting it. The initial password is
+a separate secret reference, not the bind password.
+
+Create sends one ADWS request and accepts only the correlated response with a
+GUID identity. Missing endpoint configuration or failed preflight prevents the
+effect. A lost or invalid response after sending can yield `effect_unknown`;
+inspect the directory before taking further action, rather than blindly retrying.
+The codec bounds messages to 1 MiB, 20,000 records, depth 128 and strings of
+64 KiB; unknown or malformed records are rejected.
+
+The transport uses the `application/negotiate` preamble, an MS-NNS handshake
+with a five-byte header and sealed frames with a four-byte little-endian length.
+The handshake is limited to eight steps and 64 KiB per token; frames are limited
+to 4 MiB and the socket timeout is 15 seconds. Payloads must be sealed.
+Create uses SOAP 1.2, WS-Transfer `Create` and MS-WSTIM `AddRequest`; the
+`CreateResponse` must relate to the request `MessageID` and contain
+`ResourceCreated/ad:objectReferenceProperty` in GUID form. There is no LDAP
+fallback after an uncertain result.
+
+The local codec reads `MultiByteInt31` as up to five little-endian seven-bit
+groups, bounded by `0x7FFFFFFF`. Its MC-NBFSE string table is scoped to one
+message: session dictionary IDs are odd and static IDs even. Unknown dictionary
+IDs, comments, arrays, unbalanced elements, trailing or truncated bytes and
+foreign envelopes fail closed. The encoder uses literal names and attributes;
+it does not mutate a process-wide dictionary.
+
+## Write guarantees
+
+AD profile updates use observed preconditions: the current identity and values
+are checked, but this is not an atomic compare-and-swap against external writers.
+AD state, password, rename, move and delete use explicitly observed operations
+and require `allow_observed_writes` on the source. They read the immutable
+identity and exact version before the effect and read back afterward. The plan
+reports `external_writer_race`: another writer can change the object between
+check and effect. This is not `backend_atomic`.
+
+OpenLDAP membership writes are unsupported by policy, including apparent
+no-ops; group creation is also unsupported because required initial membership
+belongs to the access lifecycle. Deletion of `groupOfNames` groups is unsupported
+and is not advertised: the empty-group guard conflicts with the schema's
+required `member` attribute. The guard is not relaxed to permit deletion.
+OpenLDAP state operations require the target's `pwdPolicySubentry` and a readable
+policy with `pwdLockout=TRUE`; otherwise state is unavailable and the operations
+are unsupported.
+
+Directory writes require the corresponding source configuration and external
+permissions. An advertised descriptor alone does not prove a particular source
+or operation is usable.

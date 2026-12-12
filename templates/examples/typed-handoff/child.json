@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "launch_form": {"kind": "inline", "schema": {
+    "type": "object", "title": "Handoff input", "additionalProperties": false,
+    "properties": {
+      "name": {"type": "string", "title": "Name"},
+      "count": {"type": "integer", "title": "Count"},
+      "enabled": {"type": "boolean", "title": "Enabled"},
+      "tags": {"type": "array", "uniqueItems": true, "title": "Tags", "items": {"type": "string"}}
+    },
+    "required": ["name", "count", "enabled", "tags"]
+  }},
+  "start": "copy",
+  "nodes": [{"id": "copy", "type": "set", "values": {"name": "{{ form.name }}"}}],
+  "edges": [{"from": "copy", "to": null}],
+  "outputs": {"name": "{{ form.name }}", "count": "{{ form.count }}", "enabled": "{{ form.enabled }}", "tags": "{{ form.tags }}"},
+  "outputs_schema": {
+    "type": "object", "title": "Handoff output", "additionalProperties": false,
+    "properties": {
+      "name": {"type": "string", "title": "Name"},
+      "count": {"type": "integer", "title": "Count"},
+      "enabled": {"type": "boolean", "title": "Enabled"},
+      "tags": {"type": "array", "uniqueItems": true, "title": "Tags", "items": {"type": "string"}}
+    },
+    "required": ["name", "count", "enabled", "tags"]
+  }
+}

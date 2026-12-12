@@ -1,0 +1,491 @@
+{
+  "$defs": {
+    "ExactVersion": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "exact",
+          "title": "Kind",
+          "type": "string"
+        },
+        "version": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "version"
+      ],
+      "title": "ExactVersion",
+      "type": "object"
+    },
+    "ObserveVersion": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "observe",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "ObserveVersion",
+      "type": "object"
+    },
+    "ResourceCollectionRef": {
+      "additionalProperties": false,
+      "properties": {
+        "source_id": {
+          "format": "uuid",
+          "title": "Source Id",
+          "type": "string"
+        },
+        "resource_type": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-z][a-z0-9_.-]*$",
+          "title": "Resource Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_id",
+        "resource_type"
+      ],
+      "title": "ResourceCollectionRef",
+      "type": "object"
+    },
+    "ResourceCollectionTarget": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "collection",
+          "title": "Kind",
+          "type": "string"
+        },
+        "ref": {
+          "$ref": "#/$defs/ResourceCollectionRef"
+        }
+      },
+      "required": [
+        "kind",
+        "ref"
+      ],
+      "title": "ResourceCollectionTarget",
+      "type": "object"
+    },
+    "ResourceDestination": {
+      "additionalProperties": false,
+      "description": "Container identity for a move; a DN, path or plugin-local key is not one.",
+      "properties": {
+        "parent": {
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "name": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "parent",
+        "name"
+      ],
+      "title": "ResourceDestination",
+      "type": "object"
+    },
+    "ResourceIntentBoolean": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "boolean",
+          "title": "Kind",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "title": "ResourceIntentBoolean",
+      "type": "object"
+    },
+    "ResourceIntentDatetime": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "datetime",
+          "title": "Kind",
+          "type": "string"
+        },
+        "value": {
+          "format": "date-time",
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "title": "ResourceIntentDatetime",
+      "type": "object"
+    },
+    "ResourceIntentInteger": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "integer",
+          "title": "Kind",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "title": "ResourceIntentInteger",
+      "type": "object"
+    },
+    "ResourceIntentNull": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "null",
+          "title": "Kind",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "null"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "title": "ResourceIntentNull",
+      "type": "object"
+    },
+    "ResourceIntentNumber": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "number",
+          "title": "Kind",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "number"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "title": "ResourceIntentNumber",
+      "type": "object"
+    },
+    "ResourceIntentReference": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "reference",
+          "title": "Kind",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/ResourceRef"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "title": "ResourceIntentReference",
+      "type": "object"
+    },
+    "ResourceIntentReferenceList": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "reference_list",
+          "title": "Kind",
+          "type": "string"
+        },
+        "value": {
+          "items": {
+            "$ref": "#/$defs/ResourceRef"
+          },
+          "title": "Value",
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "title": "ResourceIntentReferenceList",
+      "type": "object"
+    },
+    "ResourceIntentString": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "string",
+          "title": "Kind",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "title": "ResourceIntentString",
+      "type": "object"
+    },
+    "ResourceIntentStringList": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "string_list",
+          "title": "Kind",
+          "type": "string"
+        },
+        "value": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Value",
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "title": "ResourceIntentStringList",
+      "type": "object"
+    },
+    "ResourceObjectTarget": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "object",
+          "title": "Kind",
+          "type": "string"
+        },
+        "ref": {
+          "$ref": "#/$defs/ResourceRef"
+        }
+      },
+      "required": [
+        "kind",
+        "ref"
+      ],
+      "title": "ResourceObjectTarget",
+      "type": "object"
+    },
+    "ResourceRef": {
+      "additionalProperties": false,
+      "properties": {
+        "source_id": {
+          "format": "uuid",
+          "title": "Source Id",
+          "type": "string"
+        },
+        "resource_type": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-z][a-z0-9_.-]*$",
+          "title": "Resource Type",
+          "type": "string"
+        },
+        "external_id": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "title": "External Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_id",
+        "resource_type",
+        "external_id"
+      ],
+      "title": "ResourceRef",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "target": {
+      "discriminator": {
+        "mapping": {
+          "collection": "#/$defs/ResourceCollectionTarget",
+          "object": "#/$defs/ResourceObjectTarget"
+        },
+        "propertyName": "kind"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ResourceObjectTarget"
+        },
+        {
+          "$ref": "#/$defs/ResourceCollectionTarget"
+        }
+      ],
+      "title": "Target"
+    },
+    "operation": {
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[a-z][a-z0-9_.-]*$",
+      "title": "Operation",
+      "type": "string"
+    },
+    "required_guarantee": {
+      "enum": [
+        "backend_atomic",
+        "observed_precondition",
+        "create",
+        "read_only",
+        "access_owner"
+      ],
+      "title": "Required Guarantee",
+      "type": "string"
+    },
+    "values": {
+      "patternProperties": {
+        "^[a-z][a-z0-9_.-]*$": {
+          "discriminator": {
+            "mapping": {
+              "boolean": "#/$defs/ResourceIntentBoolean",
+              "datetime": "#/$defs/ResourceIntentDatetime",
+              "integer": "#/$defs/ResourceIntentInteger",
+              "null": "#/$defs/ResourceIntentNull",
+              "number": "#/$defs/ResourceIntentNumber",
+              "reference": "#/$defs/ResourceIntentReference",
+              "reference_list": "#/$defs/ResourceIntentReferenceList",
+              "string": "#/$defs/ResourceIntentString",
+              "string_list": "#/$defs/ResourceIntentStringList"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ResourceIntentString"
+            },
+            {
+              "$ref": "#/$defs/ResourceIntentInteger"
+            },
+            {
+              "$ref": "#/$defs/ResourceIntentNumber"
+            },
+            {
+              "$ref": "#/$defs/ResourceIntentBoolean"
+            },
+            {
+              "$ref": "#/$defs/ResourceIntentDatetime"
+            },
+            {
+              "$ref": "#/$defs/ResourceIntentStringList"
+            },
+            {
+              "$ref": "#/$defs/ResourceIntentReference"
+            },
+            {
+              "$ref": "#/$defs/ResourceIntentReferenceList"
+            },
+            {
+              "$ref": "#/$defs/ResourceIntentNull"
+            }
+          ]
+        }
+      },
+      "propertyNames": {
+        "maxLength": 128,
+        "minLength": 1
+      },
+      "title": "Values",
+      "type": "object"
+    },
+    "secret_refs": {
+      "patternProperties": {
+        "^[a-z][a-z0-9_.-]*$": {
+          "format": "urm-secret-ref",
+          "type": "string"
+        }
+      },
+      "propertyNames": {
+        "maxLength": 128,
+        "minLength": 1
+      },
+      "title": "Secret Refs",
+      "type": "object"
+    },
+    "version": {
+      "anyOf": [
+        {
+          "discriminator": {
+            "mapping": {
+              "exact": "#/$defs/ExactVersion",
+              "observe": "#/$defs/ObserveVersion"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ObserveVersion"
+            },
+            {
+              "$ref": "#/$defs/ExactVersion"
+            }
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Version"
+    },
+    "destination": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ResourceDestination"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "target",
+    "operation",
+    "required_guarantee"
+  ],
+  "title": "ResourceOperationIntent",
+  "type": "object"
+}

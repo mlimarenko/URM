@@ -1,0 +1,17 @@
+[project]
+name = "urm-access-miro"
+version = "1.0.0"
+license = "MIT"
+description = "Miro Enterprise team memberships over REST v2"
+requires-python = ">=3.13,<3.14"
+dependencies = ["httpx>=0.28.1", "pydantic>=2.14.2"]
+
+[project.entry-points."urm.plugins"]
+access-miro = "urm_access_miro.plugin"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/urm_access_miro"]

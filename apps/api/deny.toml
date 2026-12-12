@@ -1,0 +1,96 @@
+[graph]
+all-features = true
+no-default-features = false
+
+[advisories]
+version = 2
+db-urls = ["https://github.com/rustsec/advisory-db"]
+# cargo-deny hard-denies vulnerability advisories by default unless an advisory
+# is explicitly ignored below; the `vulnerability` key was removed by cargo-deny
+# and is rejected by the validator.
+yanked = "deny"
+# Unmaintained and unsound advisories are modelled as scope selectors; enabling
+# all scopes surfaces informational advisories as warnings.
+unmaintained = "all"
+unsound = "all"
+ignore = [
+    # RUSTSEC-2023-0071 (Marvin Attack): a timing side-channel in `rsa`'s
+    # PKCS#1 v1.5 *decryption*, reachable only by an attacker who can time an
+    # oracle holding the private key. urm-api (via openidconnect 4.0.1) only
+    # verifies ID-token signatures against the issuer's public JWKS — a
+    # public-key operation — and never holds or exercises an RSA private key.
+    # No fix is available upstream (RustCrypto/RSA#626); remove this line the
+    # moment openidconnect/rsa ships one — unused-ignored-advisory below
+    # enforces that.
+    "RUSTSEC-2023-0071",
+]
+unused-ignored-advisory = "deny"
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+workspace-default-features = "allow"
+external-default-features = "allow"
+allow-workspace = true
+deny = [
+    { crate = "native-tls", reason = "Backend TLS must stay on the rustls stack." },
+    { crate = "openssl", reason = "Backend TLS must stay on the rustls stack." },
+    { crate = "openssl-sys", reason = "Backend TLS must stay on the rustls stack." },
+    { crate = "openssl-src", reason = "Backend TLS must stay on the rustls stack." },
+    { crate = "serde_yml", reason = "YAML support must not use the unsound serde_yml crate." },
+    { crate = "yaml-rust", reason = "YAML support must stay on the maintained YAML stack." },
+]
+skip = []
+skip-tree = []
+
+[licenses]
+version = 2
+# GPL and AGPL family licenses are denied by omission from this allow-list.
+allow = [
+    "MIT",
+    # jsonschema's local-reference resolver depends on borrow-or-share under
+    # MIT-0, the no-attribution variant of the already permitted MIT license.
+    "MIT-0",
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "BSD-2-Clause",
+    "ISC",
+    "Unicode-3.0",
+    # unicode_names2 =1.2.2 supplies Unicode 15.1 names for Python 3.13 parity.
+    # Its permissive data license requires the shipped third-party notice.
+    "Unicode-DFS-2016",
+    "Zlib",
+    "MPL-2.0",
+    "CC0-1.0",
+    # webpki-roots (Mozilla's CA bundle, pulled in transitively via
+    # reqwest/hyper-rustls for the OIDC HTTP client) ships its data
+    # under CDLA-Permissive-2.0 — permissive, no copyleft/derivative-disclosure
+    # requirement, same category as the rest of this list.
+    "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.93
+unused-allowed-license = "allow"
+unused-license-exception = "deny"
+include-dev = true
+include-build = true
+# Собственные крейты объявляют Apache-2.0, которая уже в
+# allow-списке выше, поэтому исключений не требуется. Файл LICENSE приезжает
+# вместе с публикацией.
+exceptions = []
+
+[licenses.private]
+ignore = false
+registries = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
+
+[sources.allow-org]
+github = []
+gitlab = []
+bitbucket = []

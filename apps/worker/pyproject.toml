@@ -1,0 +1,161 @@
+[project]
+name = "urm-worker"
+version = "0.0.1"
+license = "MIT"
+description = "URM workflow worker: graph interpreter and connector activities"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "httpx>=0.28.1",
+    "jinja2>=3.1.6",
+    "jsonschema>=4.26.0",
+    "opentelemetry-api>=1.45.2",
+    "opentelemetry-exporter-otlp-proto-http>=1.45.2",
+    "opentelemetry-instrumentation-httpx>=0.66b2",
+    "opentelemetry-sdk>=1.45.2",
+    "pydantic>=2.14.2",
+    "pydantic-core>=2.50.2",
+    "pydantic-settings>=2.16.2",
+    "temporalio>=1.35.0",
+    "urm-directory-ldap",
+    "urm-mail-stalwart",
+    "urm-notify-smtp",
+    "urm-access",
+    "urm-access-github",
+    "urm-access-miro",
+    "urm-access-google-workspace",
+    "urm-idp-keycloak",
+    "urm-access-yandex-cloud",
+    "urm-resource-operations",
+]
+
+[project.optional-dependencies]
+# Runtime image only: Linux Kerberos bindings for the ADWS transport.
+kerberos = ["urm-directory-ldap[kerberos]"]
+
+[project.scripts]
+urm-worker = "urm_worker.cli:run"
+
+[dependency-groups]
+dev = [
+    "deptry>=0.25.1",
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.4.1.post1",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.3",
+    "types-ldap3>=2.9.13.20260827",
+    "types-jsonschema>=4.26.0.20261006",
+    "urm-e2e-plugin",
+    "urm-example-plugin",
+    "urm-inventory-netbox",
+    "vulture>=2.16",
+    "pyyaml>=6.0.3",
+    "types-pyyaml>=6.0.12.20261103",
+    "cryptography>=50.0.2",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/urm_worker"]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+# vulture_whitelist.py не исполняется и не является исходным кодом: это
+# манифест ложных обращений для vulture (см. его собственную документацию).
+extend-exclude = [".venv", "vulture_whitelist.py"]
+
+[tool.ruff.lint]
+select = [
+    "ANN", # flake8-annotations
+    "ARG", # flake8-unused-arguments
+    "B",   # flake8-bugbear
+    "C4",  # flake8-comprehensions
+    "E",   # pycodestyle errors
+    "F",   # pyflakes
+    "I",   # isort
+    "N",   # pep8-naming
+    "PL",  # pylint
+    "PT",  # flake8-pytest-style
+    "RUF", # ruff-specific
+    "SIM", # flake8-simplify
+    "UP",  # pyupgrade
+    "W",   # pycodestyle warnings
+]
+# Документация и сообщения в проекте на русском: правила про «неоднозначные»
+# кириллические символы дают только шум.
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+exclude = ['^\.venv/', '^vulture_whitelist\.py$']
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "strict"
+asyncio_default_fixture_loop_scope = "session"
+markers = [
+    "contract: контрактные тесты провайдеров против живого proof-harness (make harness-up); вне обычного прогона",
+]
+addopts = "-m 'not contract'"
+
+[tool.coverage.run]
+branch = true
+# Покрытие едет артефактом из джобы тестов в джобу анализа, у которых свои
+# каталоги сборки: абсолютный путь в `<source>` делает отчёт нечитаемым.
+# Относительные имена привязывают отчёт к дереву исходников, а не к раннеру.
+relative_files = true
+omit = [
+    ".venv/*",
+    "*/site-packages/*",
+    "tests/*",
+]
+
+[tool.coverage.report]
+show_missing = true
+
+[tool.deptry]
+# src-layout: без этого deptry принимает импорты пакетом самого себя за
+# использование транзитивной зависимости (DEP003).
+known_first_party = ["urm_worker"]
+# plugins/ — отдельные устанавливаемые дистрибутивы со своими pyproject.toml
+# (entry point urm.plugins): их зависимости (ldap3, email-validator) объявлены
+# там, а не здесь, поэтому deptry не должен сканировать их исходники как часть
+# проекта apps/worker (тот же принцип, что у vulture — см. Makefile,
+# `vulture src`, не `plugins/`).
+extend_exclude = ["plugins/"]
+
+[tool.deptry.per_rule_ignores]
+# Дистрибутивы плагинов с entry point urm.plugins загружаются динамически
+# через importlib.metadata в load_manifest(), поэтому в src/ urm_worker никогда
+# не будет прямого `import urm_directory_ldap`/`urm_mail_stalwart`/
+# `urm_notify_smtp` — это не забытая зависимость, а сама суть точки расширения
+# (см. urm-example-plugin, та же форма, но dev-группа).
+DEP002 = ["urm-directory-ldap", "urm-mail-stalwart", "urm-notify-smtp", "urm-access", "urm-access-github", "urm-access-miro", "urm-access-google-workspace", "urm-idp-keycloak", "urm-access-yandex-cloud", "urm-resource-operations"]
+
+[tool.uv.sources]
+urm-e2e-plugin = { path = "tests/fixtures/e2e_plugin", editable = true }
+urm-example-plugin = { path = "tests/fixtures/example_plugin", editable = true }
+# Пример частного провайдера ставится только dev-группой: это настоящий
+# устанавливаемый дистрибутив с entry point `urm.plugins`, а не тест-фикстура,
+# но в продуктовый набор (dependencies, `uv sync --no-dev`) он не входит.
+urm-inventory-netbox = { path = "plugins/urm-inventory-netbox", editable = true }
+urm-directory-ldap = { path = "plugins/urm-directory-ldap", editable = true }
+urm-mail-stalwart = { path = "plugins/urm-mail-stalwart", editable = true }
+urm-notify-smtp = { path = "plugins/urm-notify-smtp", editable = true }
+urm-access = { path = "plugins/urm-access", editable = true }
+urm-access-github = { path = "plugins/urm-access-github", editable = true }
+urm-access-miro = { path = "plugins/urm-access-miro", editable = true }
+urm-access-google-workspace = { path = "plugins/urm-access-google-workspace", editable = true }
+urm-idp-keycloak = { path = "plugins/urm-idp-keycloak", editable = true }
+urm-access-yandex-cloud = { path = "plugins/urm-access-yandex-cloud", editable = true }
+urm-resource-operations = { workspace = true, editable = true }
+
+[tool.uv.workspace]
+members = [
+    "plugins/urm-resource-operations",
+]

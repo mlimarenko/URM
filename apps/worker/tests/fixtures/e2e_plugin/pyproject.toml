@@ -1,0 +1,19 @@
+[project]
+name = "urm-e2e-plugin"
+version = "0.1.0"
+description = "Тестовая фикстура e2e: управляемое медленное действие, не публикуется"
+requires-python = ">=3.13,<3.14"
+# urm_worker не объявлен зависимостью: этот пакет ставится editable-путём
+# только как dev-зависимость apps/worker (см. его pyproject.toml) и всегда
+# исполняется в том же venv, где urm_worker уже есть как сам проект.
+dependencies = ["pydantic>=2.14.2"]
+
+[project.entry-points."urm.plugins"]
+e2e = "e2e_plugin.plugin"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/e2e_plugin"]

@@ -1,0 +1,907 @@
+{
+  "cases": [
+    {
+      "name":"boolean-false-visible-secret-target",
+      "valid":true,
+      "schema":{
+        "type":"object","title":"False controller","additionalProperties":false,"required":["target"],
+        "properties":{
+          "gate":{"type":"boolean","title":"Gate","default":false},
+          "target":{"type":"string","title":"Target","x-urm-visible-if":{"field":"gate","operator":"!=","literal":false}},
+          "password":{"type":"string","title":"Password","format":"password","x-urm-visible-if":{"field":"gate","operator":"==","literal":false}}
+        }
+      },
+      "answers":[
+        {"input":{},"accepted":{"gate":false},"visible":["gate","password"]},
+        {"input":{"target":"hidden"},"error":true},
+        {"input":{"gate":true,"target":"supplied"},"accepted":{"gate":true,"target":"supplied"},"visible":["gate","target"]}
+      ]
+    },
+    {
+      "name": "operators-defaults-reversed-order-hidden-chain-secret-target",
+      "schema": {
+        "type": "object",
+        "title": "Visibility",
+        "properties": {
+          "gate": {
+            "type": "boolean",
+            "title": "boolean",
+            "default": true
+          },
+          "text": {
+            "type": "string",
+            "title": "string",
+            "default": "ops",
+            "enum": [
+              "ops",
+              "dev"
+            ]
+          },
+          "count": {
+            "type": "integer",
+            "title": "integer",
+            "default": 2
+          },
+          "ratio": {
+            "type": "number",
+            "title": "number",
+            "default": 1.5
+          },
+          "teams": {
+            "type": "array",
+            "title": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "ops",
+                "dev"
+              ]
+            },
+            "uniqueItems": true,
+            "default": [
+              "ops"
+            ]
+          },
+          "eq": {
+            "type": "string",
+            "title": "string",
+            "default": "eq",
+            "x-urm-visible-if": {
+              "field": "text",
+              "operator": "==",
+              "literal": "ops"
+            }
+          },
+          "neq": {
+            "type": "string",
+            "title": "string",
+            "default": "neq",
+            "x-urm-visible-if": {
+              "field": "text",
+              "operator": "!=",
+              "literal": "dev"
+            }
+          },
+          "boolEq": {
+            "type": "string",
+            "title": "string",
+            "default": "boolEq",
+            "x-urm-visible-if": {
+              "field": "gate",
+              "operator": "==",
+              "literal": true
+            }
+          },
+          "boolNeq": {
+            "type": "string",
+            "title": "string",
+            "default": "boolNeq",
+            "x-urm-visible-if": {
+              "field": "gate",
+              "operator": "!=",
+              "literal": false
+            }
+          },
+          "gt": {
+            "type": "string",
+            "title": "string",
+            "default": "gt",
+            "x-urm-visible-if": {
+              "field": "count",
+              "operator": ">",
+              "literal": 1
+            }
+          },
+          "gte": {
+            "type": "string",
+            "title": "string",
+            "default": "gte",
+            "x-urm-visible-if": {
+              "field": "count",
+              "operator": ">=",
+              "literal": 2
+            }
+          },
+          "lt": {
+            "type": "string",
+            "title": "string",
+            "default": "lt",
+            "x-urm-visible-if": {
+              "field": "ratio",
+              "operator": "<",
+              "literal": 2
+            }
+          },
+          "lte": {
+            "type": "string",
+            "title": "string",
+            "default": "lte",
+            "x-urm-visible-if": {
+              "field": "ratio",
+              "operator": "<=",
+              "literal": 1.5
+            }
+          },
+          "numEq": {
+            "type": "string",
+            "title": "string",
+            "default": "numEq",
+            "x-urm-visible-if": {
+              "field": "ratio",
+              "operator": "==",
+              "literal": 1.5
+            }
+          },
+          "numNeq": {
+            "type": "string",
+            "title": "string",
+            "default": "numNeq",
+            "x-urm-visible-if": {
+              "field": "count",
+              "operator": "!=",
+              "literal": 3
+            }
+          },
+          "member": {
+            "type": "string",
+            "title": "string",
+            "default": "member",
+            "x-urm-visible-if": {
+              "field": "teams",
+              "operator": "in",
+              "literal": "ops"
+            }
+          },
+          "notMember": {
+            "type": "string",
+            "title": "string",
+            "default": "notMember",
+            "x-urm-visible-if": {
+              "field": "teams",
+              "operator": "not in",
+              "literal": "dev"
+            }
+          },
+          "hidden": {
+            "type": "boolean",
+            "title": "boolean",
+            "default": true,
+            "x-urm-visible-if": {
+              "field": "gate",
+              "operator": "==",
+              "literal": false
+            }
+          },
+          "chain": {
+            "type": "string",
+            "title": "string",
+            "default": "chain",
+            "x-urm-visible-if": {
+              "field": "hidden",
+              "operator": "!=",
+              "literal": false
+            }
+          },
+          "password": {
+            "type": "string",
+            "title": "string",
+            "format": "password",
+            "x-urm-visible-if": {
+              "field": "gate",
+              "operator": "==",
+              "literal": false
+            }
+          }
+        },
+        "required": [
+          "hidden",
+          "chain",
+          "password"
+        ],
+        "additionalProperties": false,
+        "x-urm-order": [
+          "password",
+          "chain",
+          "hidden",
+          "notMember",
+          "member",
+          "numNeq",
+          "numEq",
+          "lte",
+          "lt",
+          "gte",
+          "gt",
+          "boolNeq",
+          "boolEq",
+          "neq",
+          "eq",
+          "teams",
+          "ratio",
+          "count",
+          "text",
+          "gate"
+        ]
+      },
+      "valid": true,
+      "answers": [
+        {
+          "input": {"text":"dev","count":0,"ratio":3,"teams":[]},
+          "accepted": {"gate":true,"text":"dev","count":0,"ratio":3,"teams":[],"boolEq":"boolEq","boolNeq":"boolNeq","numNeq":"numNeq","notMember":"notMember"},
+          "visible": ["gate","text","count","ratio","teams","boolEq","boolNeq","numNeq","notMember"]
+        },
+        {
+          "input": {},
+          "accepted": {
+            "gate": true,
+            "text": "ops",
+            "count": 2,
+            "ratio": 1.5,
+            "teams": [
+              "ops"
+            ],
+            "eq": "eq",
+            "neq": "neq",
+            "boolEq": "boolEq",
+            "boolNeq": "boolNeq",
+            "gt": "gt",
+            "gte": "gte",
+            "lt": "lt",
+            "lte": "lte",
+            "numEq": "numEq",
+            "numNeq": "numNeq",
+            "member": "member",
+            "notMember": "notMember"
+          },
+          "visible": [
+            "gate",
+            "text",
+            "count",
+            "ratio",
+            "teams",
+            "eq",
+            "neq",
+            "boolEq",
+            "boolNeq",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "numEq",
+            "numNeq",
+            "member",
+            "notMember"
+          ]
+        },
+        {
+          "input": {
+            "hidden": true
+          },
+          "error": true
+        },
+        {
+          "input": {
+            "chain": "chain"
+          },
+          "error": true
+        },
+        {
+          "input": {
+            "password": "secret://opaque"
+          },
+          "error": true
+        },
+        {
+          "input": {
+            "count": 9007199254740992
+          },
+          "error": true
+        }
+      ]
+    },
+    {
+      "name": "absent-inequality",
+      "schema": {
+        "type": "object",
+        "title": "Visibility",
+        "properties": {
+          "control": {
+            "type": "string",
+            "title": "string"
+          },
+          "target": {
+            "type": "string",
+            "title": "string",
+            "default": "never",
+            "x-urm-visible-if": {
+              "field": "control",
+              "operator": "!=",
+              "literal": "x"
+            }
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "additionalProperties": false
+      },
+      "valid": true,
+      "answers": [
+        {
+          "input": {},
+          "accepted": {},
+          "visible": [
+            "control"
+          ]
+        },
+        {
+          "input": {
+            "target": "no"
+          },
+          "error": true
+        }
+      ]
+    },
+    {
+      "name": "absent-not-in",
+      "schema": {
+        "type": "object",
+        "title": "Visibility",
+        "properties": {
+          "control": {
+            "type": "array",
+            "title": "array",
+            "items": {
+              "type": "string"
+            },
+            "uniqueItems": true
+          },
+          "target": {
+            "type": "string",
+            "title": "string",
+            "default": "never",
+            "x-urm-visible-if": {
+              "field": "control",
+              "operator": "not in",
+              "literal": "x"
+            }
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "additionalProperties": false
+      },
+      "valid": true,
+      "answers": [
+        {
+          "input": {},
+          "accepted": {},
+          "visible": [
+            "control"
+          ]
+        },
+        {
+          "input": {
+            "target": "no"
+          },
+          "error": true
+        }
+      ]
+    },
+    {
+      "name": "self-cycle",
+      "schema": {
+        "type": "object",
+        "title": "Visibility",
+        "properties": {
+          "a": {
+            "type": "boolean",
+            "title": "boolean",
+            "x-urm-visible-if": {
+              "field": "a",
+              "operator": "==",
+              "literal": true
+            }
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "valid": false,
+      "violations": [
+        {
+          "code": "visibility_cycle",
+          "path": "/properties/a/x-urm-visible-if/field"
+        }
+      ]
+    },
+    {
+      "name": "two-field-cycle",
+      "schema": {
+        "type": "object",
+        "title": "Visibility",
+        "properties": {
+          "a": {
+            "type": "boolean",
+            "title": "boolean",
+            "x-urm-visible-if": {
+              "field": "b",
+              "operator": "==",
+              "literal": true
+            }
+          },
+          "b": {
+            "type": "boolean",
+            "title": "boolean",
+            "x-urm-visible-if": {
+              "field": "a",
+              "operator": "==",
+              "literal": true
+            }
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "valid": false,
+      "violations": [
+        {
+          "code": "visibility_cycle",
+          "path": "/properties/a/x-urm-visible-if/field"
+        }
+      ]
+    },
+    {
+      "name": "unknown-controller",
+      "schema": {
+        "type": "object",
+        "title": "Visibility",
+        "properties": {
+          "a": {
+            "type": "string",
+            "title": "string",
+            "x-urm-visible-if": {
+              "field": "missing",
+              "operator": "==",
+              "literal": "x"
+            }
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "valid": false,
+      "violations": [
+        {
+          "code": "visibility_reference",
+          "path": "/properties/a/x-urm-visible-if/field"
+        }
+      ]
+    },
+    {
+      "name": "secret-controller",
+      "schema": {
+        "type": "object",
+        "title": "Visibility",
+        "properties": {
+          "a": {
+            "type": "string",
+            "title": "string",
+            "format": "password"
+          },
+          "b": {
+            "type": "string",
+            "title": "string",
+            "x-urm-visible-if": {
+              "field": "a",
+              "operator": "==",
+              "literal": "x"
+            }
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "valid": false,
+      "violations": [
+        {
+          "code": "visibility_secret_reference",
+          "path": "/properties/b/x-urm-visible-if/field"
+        }
+      ]
+    },
+    {
+      "name": "unsafe-literal",
+      "schema": {
+        "type": "object",
+        "title": "Visibility",
+        "properties": {
+          "a": {
+            "type": "integer",
+            "title": "integer"
+          },
+          "b": {
+            "type": "string",
+            "title": "string",
+            "x-urm-visible-if": {
+              "field": "a",
+              "operator": "==",
+              "literal": 9007199254740992
+            }
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "valid": false,
+      "violations": [
+        {
+          "code": "visibility_numeric_range",
+          "path": "/properties/b/x-urm-visible-if/literal"
+        }
+      ]
+    },
+    {
+      "name": "unsafe-controller-default",
+      "schema": {
+        "type": "object",
+        "title": "Visibility",
+        "properties": {
+          "a": {
+            "type": "integer",
+            "title": "integer",
+            "default": 9007199254740992
+          },
+          "b": {
+            "type": "string",
+            "title": "string",
+            "x-urm-visible-if": {
+              "field": "a",
+              "operator": "==",
+              "literal": 1
+            }
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "valid": false,
+      "violations": [
+        {
+          "code": "visibility_numeric_range",
+          "path": "/properties/a/default"
+        }
+      ]
+    },
+    {
+      "name": "invalid-shape",
+      "schema": {
+        "type": "object",
+        "title": "Visibility",
+        "properties": {
+          "a": {
+            "type": "string",
+            "title": "string",
+            "x-urm-visible-if": null
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "valid": false,
+      "violations": [
+        {
+          "code": "visibility_invalid",
+          "path": "/properties/a/x-urm-visible-if"
+        }
+      ]
+    },
+    {
+      "name": "unknown-predicate-key",
+      "schema": {
+        "type": "object",
+        "title": "Visibility",
+        "properties": {
+          "a": {
+            "type": "boolean",
+            "title": "boolean"
+          },
+          "b": {
+            "type": "string",
+            "title": "string",
+            "x-urm-visible-if": {
+              "field": "a",
+              "operator": "==",
+              "literal": true,
+              "extra": 1
+            }
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "valid": false,
+      "violations": [
+        {
+          "code": "unknown_keyword",
+          "path": "/properties/b/x-urm-visible-if/extra"
+        }
+      ]
+    },
+    {
+      "name": "invalid-operator",
+      "schema": {
+        "type": "object",
+        "title": "Visibility",
+        "properties": {
+          "a": {
+            "type": "boolean",
+            "title": "boolean"
+          },
+          "b": {
+            "type": "string",
+            "title": "string",
+            "x-urm-visible-if": {
+              "field": "a",
+              "operator": ">",
+              "literal": true
+            }
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "valid": false,
+      "violations": [
+        {
+          "code": "visibility_operator",
+          "path": "/properties/b/x-urm-visible-if/operator"
+        }
+      ]
+    },
+    {
+      "name": "invalid-literal",
+      "schema": {
+        "type": "object",
+        "title": "Visibility",
+        "properties": {
+          "a": {
+            "type": "boolean",
+            "title": "boolean"
+          },
+          "b": {
+            "type": "string",
+            "title": "string",
+            "x-urm-visible-if": {
+              "field": "a",
+              "operator": "==",
+              "literal": 0
+            }
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "valid": false,
+      "violations": [
+        {
+          "code": "visibility_literal",
+          "path": "/properties/b/x-urm-visible-if/literal"
+        }
+      ]
+    },
+    {
+      "name": "secret-literal",
+      "schema": {
+        "type": "object",
+        "title": "Visibility",
+        "properties": {
+          "a": {
+            "type": "string",
+            "title": "string"
+          },
+          "b": {
+            "type": "string",
+            "title": "string",
+            "x-urm-visible-if": {
+              "field": "a",
+              "operator": "==",
+              "literal": "secret://ref"
+            }
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "valid": false,
+      "violations": [
+        {
+          "code": "visibility_literal",
+          "path": "/properties/b/x-urm-visible-if/literal"
+        }
+      ]
+    },
+    {
+      "name": "historical-without-keyword",
+      "schema": {
+        "type": "object",
+        "title": "Visibility",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "boolean",
+            "default": false
+          },
+          "count": {
+            "type": "integer",
+            "title": "integer",
+            "default": 0
+          }
+        },
+        "required": [
+          "enabled",
+          "count"
+        ],
+        "additionalProperties": false
+      },
+      "valid": true,
+      "answers": [
+        {
+          "input": {},
+          "accepted": {
+            "enabled": false,
+            "count": 0
+          },
+          "visible": [
+            "enabled",
+            "count"
+          ]
+        },
+        {
+          "input": {
+            "count": 2
+          },
+          "accepted": {
+            "enabled": false,
+            "count": 2
+          },
+          "visible": [
+            "enabled",
+            "count"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "large-finite-number-literal-allowed",
+      "schema": {
+        "type": "object",
+        "title": "Visibility",
+        "properties": {
+          "ratio": {
+            "type": "number",
+            "title": "number"
+          },
+          "detail": {
+            "type": "string",
+            "title": "string",
+            "x-urm-visible-if": {
+              "field": "ratio",
+              "operator": ">",
+              "literal": 1e300
+            }
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "valid": true,
+      "answers": [
+        {
+          "input": {
+            "ratio": 2e300
+          },
+          "accepted": {
+            "ratio": 2e300
+          },
+          "visible": [
+            "ratio",
+            "detail"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "number-controller-rounds-integer-token-to-binary64",
+      "schema": {
+        "type": "object",
+        "title": "Visibility",
+        "properties": {
+          "n": {
+            "type": "number",
+            "title": "number"
+          },
+          "target": {
+            "type": "string",
+            "title": "string",
+            "default": "visible",
+            "x-urm-visible-if": {
+              "field": "n",
+              "operator": "==",
+              "literal": 9007199254740992
+            }
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "valid": true,
+      "answers": [
+        {
+          "input": {
+            "n": 9007199254740993
+          },
+          "accepted": {
+            "n": 9007199254740993,
+            "target": "visible"
+          },
+          "visible": [
+            "n",
+            "target"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "reserved-dunder-controller",
+      "schema": {
+        "type": "object",
+        "title": "Visibility",
+        "properties": {
+          "__class__": {
+            "type": "boolean",
+            "title": "boolean"
+          },
+          "b": {
+            "type": "string",
+            "title": "string",
+            "x-urm-visible-if": {
+              "field": "__class__",
+              "operator": "==",
+              "literal": true
+            }
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "valid": false,
+      "violations": [
+        {
+          "code": "visibility_reference",
+          "path": "/properties/b/x-urm-visible-if/field"
+        }
+      ]
+    }
+  ]
+}

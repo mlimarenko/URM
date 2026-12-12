@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "launch_form": {
+    "kind": "inline",
+    "schema": {
+      "type": "object",
+      "title": "Отзыв доступа",
+      "required": ["person_id", "grant_id"],
+      "x-urm-order": ["person_id", "grant_id"],
+      "additionalProperties": false,
+      "properties": {
+        "person_id": {
+          "type": "string",
+          "title": "Сотрудник",
+          "format": "urm-person-id"
+        },
+        "grant_id": {
+          "type": "string",
+          "title": "Назначение доступа"
+        }
+      }
+    }
+  },
+  "start": "revoke_groups",
+  "nodes": [
+    {
+      "id": "revoke_groups",
+      "name": "Отозвать доступ",
+      "type": "action",
+      "action": "access.revoke",
+      "inputs": {
+        "person_id": "{{ form.person_id }}",
+        "scope": "grant",
+        "grant_id": "{{ form.grant_id }}"
+      }
+    }
+  ],
+  "edges": [{ "from": "revoke_groups", "to": null }]
+}

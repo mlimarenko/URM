@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "launch_form": {
+    "kind": "inline",
+    "schema": {
+      "type": "object",
+      "title": "Снять наблюдаемое членство",
+      "required": ["person_id", "account_id", "group_id", "accept_management"],
+      "x-urm-order": ["person_id", "account_id", "group_id", "accept_management"],
+      "additionalProperties": false,
+      "properties": {
+        "person_id": {"type": "string", "title": "Сотрудник", "format": "urm-person-id"},
+        "account_id": {"type": "string", "title": "Учётная запись", "format": "urm-account-id"},
+        "group_id": {"type": "string", "title": "Группа доступа", "format": "urm-group-id"},
+        "accept_management": {"type": "boolean", "title": "Подтверждаю управление и снятие этого членства"}
+      }
+    }
+  },
+  "start": "adopt_access",
+  "nodes": [
+    {
+      "id": "adopt_access", "name": "Принять членство под управление", "type": "action",
+      "action": "access.adopt", "retry": {"attempts": 1}, "on_fail": "fail",
+      "inputs": {
+        "person_id": "{{ form.person_id }}", "account_id": "{{ form.account_id }}",
+        "group_id": "{{ form.group_id }}", "expires_at": null, "notice_policy": {"stages": []},
+        "accept_management": "{{ form.accept_management }}"
+      }
+    },
+    {
+      "id": "revoke_access", "name": "Отозвать принятое членство", "type": "action",
+      "action": "access.revoke", "retry": {"attempts": 1}, "on_fail": "fail",
+      "inputs": {"person_id": "{{ form.person_id }}", "scope": "grant", "grant_id": "{{ steps.adopt_access.output.grant.id }}"}
+    }
+  ],
+  "edges": [{"from": "adopt_access", "to": "revoke_access"}, {"from": "revoke_access", "to": null}]
+}

@@ -1,0 +1,163 @@
+{
+  "schema_version": 1,
+  "launch_form": {
+    "kind": "inline",
+    "schema": {
+      "type": "object",
+      "title": "Keycloak: включить или выключить пользователя",
+      "x-urm-order": ["source", "username", "enabled"],
+      "required": ["source", "username", "enabled"],
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "type": "string",
+          "title": "Источник Keycloak",
+          "description": "Настроенный источник Keycloak.",
+          "x-urm-source-kind": "idp.keycloak"
+        },
+        "username": {
+          "type": "string",
+          "title": "Логин",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "enabled": {
+          "type": "boolean",
+          "title": "Включить учётную запись",
+          "default": false
+        }
+      }
+    }
+  },
+  "start": "find_user",
+  "nodes": [
+    {
+      "id": "find_user",
+      "ui": {
+        "x": 0,
+        "y": 0
+      },
+      "name": "Найти пользователя",
+      "type": "action",
+      "action": "keycloak.find_user",
+      "inputs": {
+        "source": "{{ form.source }}",
+        "username": "{{ form.username }}"
+      },
+      "on_fail": "fail"
+    },
+    {
+      "id": "confirm",
+      "ui": {
+        "x": 320,
+        "y": 0
+      },
+      "name": "Подтвердить действие",
+      "type": "form",
+      "form": {
+        "kind": "inline",
+        "schema": {
+          "type": "object",
+          "title": "Подтверждение",
+          "x-urm-order": ["username", "user_id", "enabled", "confirm"],
+          "required": ["confirm"],
+          "additionalProperties": false,
+          "properties": {
+            "username": {
+              "type": "string",
+              "title": "Логин",
+              "readOnly": true
+            },
+            "user_id": {
+              "type": "string",
+              "title": "ID пользователя",
+              "readOnly": true
+            },
+            "enabled": {
+              "type": "boolean",
+              "title": "Включить учётную запись",
+              "readOnly": true
+            },
+            "confirm": {
+              "type": "boolean",
+              "title": "Подтверждаю",
+              "description": "Изменить состояние учётной записи. При выключении сессии будут завершены.",
+              "default": false
+            }
+          }
+        }
+      },
+      "prefill": {
+        "username": "{{ steps.find_user.output.username }}",
+        "user_id": "{{ steps.find_user.output.user_id }}",
+        "enabled": "{{ form.enabled }}"
+      },
+      "timeout": "PT1H"
+    },
+    {
+      "id": "set_enabled",
+      "ui": {
+        "x": 640,
+        "y": 0
+      },
+      "name": "Изменить состояние",
+      "type": "action",
+      "action": "keycloak.set_user_enabled",
+      "inputs": {
+        "source": "{{ form.source }}",
+        "user_id": "{{ steps.find_user.output.user_id }}",
+        "enabled": "{{ form.enabled }}"
+      },
+      "retry": {
+        "attempts": 1
+      },
+      "on_fail": "fail"
+    },
+    {
+      "id": "logout_sessions",
+      "ui": {
+        "x": 960,
+        "y": 0
+      },
+      "name": "Завершить сессии",
+      "type": "action",
+      "action": "keycloak.logout_sessions",
+      "inputs": {
+        "source": "{{ form.source }}",
+        "user_id": "{{ steps.find_user.output.user_id }}"
+      },
+      "retry": {
+        "attempts": 1
+      },
+      "on_fail": "fail"
+    }
+  ],
+  "edges": [
+    {
+      "from": "find_user",
+      "to": "confirm"
+    },
+    {
+      "from": "confirm",
+      "to": "set_enabled",
+      "when": "steps.confirm.output.confirm == true"
+    },
+    {
+      "from": "confirm",
+      "to": null
+    },
+    {
+      "from": "set_enabled",
+      "to": "logout_sessions",
+      "when": "form.enabled == false"
+    },
+    {
+      "from": "set_enabled",
+      "to": null
+    },
+    {
+      "from": "logout_sessions",
+      "to": null
+    }
+  ]
+}

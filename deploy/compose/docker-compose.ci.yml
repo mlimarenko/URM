@@ -1,0 +1,5 @@
+# CI producer owns the API build; the harness worker still needs dev actions.
+services:
+  api:
+    build: !reset null
+    image: ${API_IMAGE_DIGEST_REF:?API build digest is required}

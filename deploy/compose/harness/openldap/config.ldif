@@ -1,0 +1,89 @@
+# cn=config OpenLDAP-стенда. Загружается slapadd при первом старте контейнера
+# (entrypoint.sh подставляет @BASE_DN@, @ROOT_PW@, @SVC_DN@, @BASE_OU_DN@,
+# @TLS_DIR@). Смысл: LDAPS на самоподписанном CA, простой bind только по
+# защищённому каналу, ppolicy с политикой по умолчанию, memberOf у людей,
+# сервисная учётка с правом записи только внутри базовой OU.
+dn: cn=config
+objectClass: olcGlobal
+cn: config
+olcLogLevel: none
+olcTLSCACertificateFile: @TLS_DIR@/ca.pem
+olcTLSCertificateFile: @TLS_DIR@/cert.pem
+olcTLSCertificateKeyFile: @TLS_DIR@/key.pem
+# Простой bind требует SSF >= 128 (LDAPS); ldapi:// объявляется доверенным,
+# чтобы сидирование с локального сокета не шло в обход TLS-требования.
+olcSecurity: simple_bind=128
+olcLocalSSF: 256
+
+dn: cn=module{0},cn=config
+objectClass: olcModuleList
+cn: module{0}
+olcModulePath: /usr/lib/ldap
+olcModuleLoad: back_mdb.la
+olcModuleLoad: ppolicy.la
+olcModuleLoad: memberof.la
+olcModuleLoad: refint.la
+
+dn: cn=schema,cn=config
+objectClass: olcSchemaConfig
+cn: schema
+
+include: file:///etc/ldap/schema/core.ldif
+include: file:///etc/ldap/schema/cosine.ldif
+include: file:///etc/ldap/schema/inetorgperson.ldif
+include: file:///etc/ldap/schema/nis.ldif
+
+dn: olcDatabase={-1}frontend,cn=config
+objectClass: olcDatabaseConfig
+objectClass: olcFrontendConfig
+olcDatabase: {-1}frontend
+olcPasswordHash: {SSHA}
+
+dn: olcDatabase={0}config,cn=config
+objectClass: olcDatabaseConfig
+olcDatabase: {0}config
+olcAccess: {0}to * by dn.exact=gidNumber=0+uidNumber=0,cn=peercred,cn=external,cn=auth manage by * none
+
+dn: olcDatabase={1}mdb,cn=config
+objectClass: olcDatabaseConfig
+objectClass: olcMdbConfig
+olcDatabase: {1}mdb
+olcDbDirectory: /var/lib/ldap
+olcSuffix: @BASE_DN@
+olcRootDN: cn=admin,@BASE_DN@
+olcRootPW: @ROOT_PW@
+olcDbMaxSize: 268435456
+olcDbIndex: objectClass eq
+olcDbIndex: uid eq
+olcDbIndex: cn eq
+olcDbIndex: member eq
+olcDbIndex: entryUUID eq
+olcDbIndex: entryCSN eq
+# Пароли: свой — сам, bind — любой, сервисная учётка — внутри базовой OU.
+olcAccess: {0}to dn.subtree="@BASE_OU_DN@" attrs=userPassword by self write by anonymous auth by dn.exact="@SVC_DN@" write by * none
+olcAccess: {1}to attrs=userPassword by self write by anonymous auth by * none
+# Делегирование «на базовую OU»: полная запись только под ней.
+olcAccess: {2}to dn.subtree="@BASE_OU_DN@" by dn.exact="@SVC_DN@" write by users read
+olcAccess: {3}to * by users read
+
+dn: olcOverlay={0}memberof,olcDatabase={1}mdb,cn=config
+objectClass: olcOverlayConfig
+objectClass: olcMemberOf
+olcOverlay: {0}memberof
+olcMemberOfRefInt: TRUE
+olcMemberOfGroupOC: groupOfNames
+olcMemberOfMemberAD: member
+olcMemberOfMemberOfAD: memberOf
+
+dn: olcOverlay={1}refint,olcDatabase={1}mdb,cn=config
+objectClass: olcOverlayConfig
+objectClass: olcRefintConfig
+olcOverlay: {1}refint
+olcRefintAttribute: member
+
+dn: olcOverlay={2}ppolicy,olcDatabase={1}mdb,cn=config
+objectClass: olcOverlayConfig
+objectClass: olcPPolicyConfig
+olcOverlay: {2}ppolicy
+olcPPolicyDefault: cn=default,ou=Policies,@BASE_DN@
+olcPPolicyHashCleartext: TRUE

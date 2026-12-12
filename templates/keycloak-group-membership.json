@@ -1,0 +1,186 @@
+{
+  "schema_version": 1,
+  "launch_form": {
+    "kind": "inline",
+    "schema": {
+      "type": "object",
+      "title": "Keycloak: членство в группе",
+      "x-urm-order": ["source", "username", "keycloak_group_id", "operation"],
+      "required": ["source", "username", "keycloak_group_id", "operation"],
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "type": "string",
+          "title": "Источник Keycloak",
+          "description": "Настроенный источник Keycloak.",
+          "x-urm-source-kind": "idp.keycloak"
+        },
+        "username": {
+          "type": "string",
+          "title": "Логин",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "keycloak_group_id": {
+          "type": "string",
+          "title": "ID группы",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "operation": {
+          "type": "string",
+          "title": "Операция",
+          "enum": ["grant", "revoke"],
+          "x-urm-enum-labels": ["Выдать", "Отозвать"],
+          "default": "grant"
+        }
+      }
+    }
+  },
+  "start": "find_user",
+  "nodes": [
+    {
+      "id": "find_user",
+      "ui": {
+        "x": 0,
+        "y": 0
+      },
+      "name": "Найти пользователя",
+      "type": "action",
+      "action": "keycloak.find_user",
+      "inputs": {
+        "source": "{{ form.source }}",
+        "username": "{{ form.username }}"
+      },
+      "on_fail": "fail"
+    },
+    {
+      "id": "confirm",
+      "ui": {
+        "x": 320,
+        "y": 0
+      },
+      "name": "Подтвердить действие",
+      "type": "form",
+      "form": {
+        "kind": "inline",
+        "schema": {
+          "type": "object",
+          "title": "Подтверждение",
+          "x-urm-order": [
+            "username",
+            "user_id",
+            "group_id",
+            "operation",
+            "confirm"
+          ],
+          "required": ["confirm"],
+          "additionalProperties": false,
+          "properties": {
+            "username": {
+              "type": "string",
+              "title": "Логин",
+              "readOnly": true
+            },
+            "user_id": {
+              "type": "string",
+              "title": "ID пользователя",
+              "readOnly": true
+            },
+            "group_id": {
+              "type": "string",
+              "title": "ID группы",
+              "readOnly": true
+            },
+            "operation": {
+              "type": "string",
+              "title": "Операция",
+              "readOnly": true,
+              "enum": ["grant", "revoke"],
+              "x-urm-enum-labels": ["Выдать", "Отозвать"]
+            },
+            "confirm": {
+              "type": "boolean",
+              "title": "Подтверждаю",
+              "description": "Изменить членство пользователя в группе.",
+              "default": false
+            }
+          }
+        }
+      },
+      "prefill": {
+        "username": "{{ steps.find_user.output.username }}",
+        "user_id": "{{ steps.find_user.output.user_id }}",
+        "group_id": "{{ form.keycloak_group_id }}",
+        "operation": "{{ form.operation }}"
+      },
+      "timeout": "PT1H"
+    },
+    {
+      "id": "join_group",
+      "ui": {
+        "x": 640,
+        "y": -120
+      },
+      "name": "Добавить в группу",
+      "type": "action",
+      "action": "keycloak.join_group",
+      "inputs": {
+        "source": "{{ form.source }}",
+        "user_id": "{{ steps.find_user.output.user_id }}",
+        "group_id": "{{ form.keycloak_group_id }}"
+      },
+      "retry": {
+        "attempts": 1
+      },
+      "on_fail": "fail"
+    },
+    {
+      "id": "leave_group",
+      "ui": {
+        "x": 640,
+        "y": 120
+      },
+      "name": "Убрать из группы",
+      "type": "action",
+      "action": "keycloak.leave_group",
+      "inputs": {
+        "source": "{{ form.source }}",
+        "user_id": "{{ steps.find_user.output.user_id }}",
+        "group_id": "{{ form.keycloak_group_id }}"
+      },
+      "retry": {
+        "attempts": 1
+      },
+      "on_fail": "fail"
+    }
+  ],
+  "edges": [
+    {
+      "from": "find_user",
+      "to": "confirm"
+    },
+    {
+      "from": "confirm",
+      "to": "join_group",
+      "when": "steps.confirm.output.confirm == true and form.operation == 'grant'"
+    },
+    {
+      "from": "confirm",
+      "to": "leave_group",
+      "when": "steps.confirm.output.confirm == true and form.operation == 'revoke'"
+    },
+    {
+      "from": "confirm",
+      "to": null
+    },
+    {
+      "from": "join_group",
+      "to": null
+    },
+    {
+      "from": "leave_group",
+      "to": null
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+[project]
+name = "urm-inventory-netbox"
+version = "1.0.0"
+license = "MIT"
+description = "NetBox inventory provider example with opt-in device creation"
+requires-python = ">=3.13,<3.14"
+dependencies = ["httpx>=0.28", "pydantic>=2.12.5"]
+
+[project.entry-points."urm.plugins"]
+inventory-netbox = "urm_inventory_netbox"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/urm_inventory_netbox"]

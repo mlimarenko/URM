@@ -1,0 +1,22 @@
+# Build context is the repo root (Dockerfiles COPY across apps/api and
+# apps/web). Keep this in sync with .gitignore's build-artifact section.
+target/
+node_modules/
+dist/
+coverage/
+.venv/
+__pycache__/
+*.py[cod]
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+coverage.xml
+*.tsbuildinfo
+.vite/
+*.log
+.git/
+templates/clients/
+**/.env
+**/.env.*
+!**/.env.example

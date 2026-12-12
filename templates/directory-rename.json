@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "launch_form": {"kind": "inline", "schema": {
+    "type": "object", "title": "Каталог: переименовать учётную запись",
+    "required": ["source", "external_id", "name"],
+    "x-urm-order": ["source", "external_id", "name"], "additionalProperties": false,
+    "properties": {
+      "source": {"type": "string", "title": "Источник каталога", "x-urm-source-kind": "directory.ldap"},
+      "external_id": {"type": "string", "title": "Неизменяемый ID пользователя", "minLength": 1},
+      "name": {"type": "string", "title": "Новое имя в RDN", "minLength": 1, "maxLength": 64, "description": "Значение настроенного именующего атрибута в текущем подразделении. Это не DN и не перемещение учётной записи."}
+    }
+  }},
+  "start": "confirm",
+  "nodes": [
+    {"id": "confirm", "name": "Подтвердить переименование", "type": "form", "form": {"kind": "inline", "schema": {"type": "object", "title": "Переименовать учётную запись?", "required": ["confirm"], "additionalProperties": false, "properties": {"confirm": {"type": "boolean", "title": "Подтверждаю переименование выбранной учётной записи"}}}}},
+    {"id": "plan_rename", "name": "Подготовить переименование", "type": "action", "action": "resource.plan", "inputs": {"target": {"kind": "object", "ref": {"source_id": "{{ form.source }}", "resource_type": "user", "external_id": "{{ form.external_id }}"}}, "operation": "rename", "required_guarantee": "backend_atomic", "version": {"kind": "observe"}, "values": {"name": {"kind": "string", "value": "{{ form.name }}"}}, "secret_refs": {}}, "retry": {"attempts": 1}, "on_fail": "fail"},
+    {"id": "execute_rename", "name": "Переименовать учётную запись", "type": "action", "action": "resource.execute", "inputs": {"operation_id": "{{ steps.plan_rename.output.operation_id }}"}, "retry": {"attempts": 1}, "on_fail": "fail"}
+  ],
+  "edges": [
+    {"from": "confirm", "to": "plan_rename", "when": "steps.confirm.output.confirm == true"},
+    {"from": "confirm", "to": null},
+    {"from": "plan_rename", "to": "execute_rename"},
+    {"from": "execute_rename", "to": null}
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "launch_form": {
+    "kind": "inline",
+    "schema": {
+      "type": "object",
+      "title": "Прямое членство в группе Google Workspace",
+      "required": ["google_workspace_source", "group_id", "member_id", "role", "operation"],
+      "x-urm-order": ["google_workspace_source", "group_id", "member_id", "role", "operation"],
+      "additionalProperties": false,
+      "properties": {
+        "google_workspace_source": {
+          "type": "string",
+          "title": "Источник Google Workspace",
+          "description": "Настроенный источник доступа Google Workspace (тип access.google_workspace).",
+          "x-urm-source-kind": "access.google_workspace"
+        },
+        "group_id": {"type": "string", "title": "Стабильный ID группы Google Workspace", "minLength": 1, "maxLength": 128},
+        "member_id": {"type": "string", "title": "Стабильный ID существующего пользователя домена", "minLength": 1, "maxLength": 128},
+        "role": {"type": "string", "title": "Роль в группе", "enum": ["OWNER", "MANAGER", "MEMBER"]},
+        "operation": {"type": "string", "title": "Действие (отзыв — отдельный запуск)", "enum": ["grant", "revoke"]}
+      }
+    }
+  },
+  "start": "choose_operation",
+  "nodes": [
+    {"id": "choose_operation", "name": "Выбрать действие", "type": "condition"},
+    {
+      "id": "grant_membership", "name": "Выдать прямое членство в группе", "type": "action",
+      "action": "google_workspace.grant_group_membership",
+      "inputs": {"source": "{{ form.google_workspace_source }}", "group_id": "{{ form.group_id }}", "member_id": "{{ form.member_id }}", "role": "{{ form.role }}"}
+    },
+    {
+      "id": "revoke_membership", "name": "Отозвать прямое членство в группе", "type": "action",
+      "action": "google_workspace.revoke_group_membership",
+      "inputs": {"source": "{{ form.google_workspace_source }}", "group_id": "{{ form.group_id }}", "member_id": "{{ form.member_id }}"}
+    }
+  ],
+  "edges": [
+    {"from": "choose_operation", "to": "revoke_membership", "when": "form.operation == 'revoke'"},
+    {"from": "choose_operation", "to": "grant_membership"},
+    {"from": "grant_membership", "to": null},
+    {"from": "revoke_membership", "to": null}
+  ]
+}

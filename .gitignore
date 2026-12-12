@@ -1,0 +1,36 @@
+# Сборочные артефакты и рантайм в git не входят.
+target/
+node_modules
+.token-optimizer/
+dist/
+coverage/
+.venv/
+__pycache__/
+*.py[cod]
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+coverage.xml
+*.tsbuildinfo
+.vite/
+.tanstack/
+*.log
+
+# Локальное окружение: в репозитории живёт только .env.example с именами ключей.
+.env
+.env.*
+!.env.example
+
+# Отчёты make harness-verify (сравнение каталогов стенда).
+deploy/compose/harness/.report/
+.ci/
+
+# Бинарь Temporal test server, скачанный SDK для тестов воркера (кэш CI).
+apps/worker/.cache/
+
+# Отчёты и артефакты Playwright (make e2e / джоба e2e).
+.playwright-mcp/
+apps/web/playwright-report/
+apps/web/test-results/
+.playwright-mcp/

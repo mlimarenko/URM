@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "launch_form": {
+    "kind": "inline",
+    "schema": {
+      "type": "object",
+      "title": "Членство в команде Miro Enterprise",
+      "required": ["miro_source", "team_id", "member_id", "role", "operation"],
+      "x-urm-order": ["miro_source", "team_id", "member_id", "role", "operation"],
+      "additionalProperties": false,
+      "properties": {
+        "miro_source": {
+          "type": "string",
+          "title": "Источник Miro",
+          "description": "Настроенный источник доступа Miro (тип access.miro).",
+          "x-urm-source-kind": "access.miro"
+        },
+        "team_id": {"type": "string", "title": "ID команды Miro"},
+        "member_id": {"type": "string", "title": "ID существующего пользователя организации Miro"},
+        "role": {"type": "string", "title": "Роль в команде", "enum": ["member", "admin"]},
+        "operation": {"type": "string", "title": "Действие (отзыв — отдельный запуск)", "enum": ["grant", "revoke"]}
+      }
+    }
+  },
+  "start": "choose_operation",
+  "nodes": [
+    {"id": "choose_operation", "name": "Выбрать действие", "type": "condition"},
+    {
+      "id": "grant_membership", "name": "Выдать членство в команде Miro", "type": "action",
+      "action": "miro.grant_team_membership",
+      "inputs": {"source": "{{ form.miro_source }}", "team_id": "{{ form.team_id }}", "member_id": "{{ form.member_id }}", "role": "{{ form.role }}"}
+    },
+    {
+      "id": "revoke_membership", "name": "Отозвать членство в команде Miro", "type": "action",
+      "action": "miro.revoke_team_membership",
+      "inputs": {"source": "{{ form.miro_source }}", "team_id": "{{ form.team_id }}", "member_id": "{{ form.member_id }}"}
+    }
+  ],
+  "edges": [
+    {"from": "choose_operation", "to": "revoke_membership", "when": "form.operation == 'revoke'"},
+    {"from": "choose_operation", "to": "grant_membership"},
+    {"from": "grant_membership", "to": null},
+    {"from": "revoke_membership", "to": null}
+  ]
+}

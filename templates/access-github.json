@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "launch_form": {
+    "kind": "inline",
+    "schema": {
+      "type": "object",
+      "title": "Членство в организации GitHub",
+      "required": ["github_source", "organization", "username", "role", "operation"],
+      "x-urm-order": ["github_source", "organization", "username", "role", "operation"],
+      "additionalProperties": false,
+      "properties": {
+        "github_source": {
+          "type": "string",
+          "title": "Источник GitHub",
+          "description": "Настроенный источник доступа GitHub (тип access.github).",
+          "x-urm-source-kind": "access.github"
+        },
+        "organization": {"type": "string", "title": "Организация GitHub"},
+        "username": {"type": "string", "title": "Логин GitHub"},
+        "role": {"type": "string", "title": "Роль", "enum": ["member", "admin"]},
+        "operation": {"type": "string", "title": "Действие (отзыв — отдельный запуск)", "enum": ["grant", "revoke"]}
+      }
+    }
+  },
+  "start": "choose_operation",
+  "nodes": [
+    {"id": "choose_operation", "name": "Выбрать действие", "type": "condition"},
+    {
+      "id": "grant_membership", "name": "Выдать членство GitHub", "type": "action",
+      "action": "github.grant_membership",
+      "inputs": {
+        "source": "{{ form.github_source }}",
+        "organization": "{{ form.organization }}",
+        "username": "{{ form.username }}",
+        "role": "{{ form.role }}"
+      }
+    },
+    {
+      "id": "revoke_membership", "name": "Отозвать членство GitHub", "type": "action",
+      "action": "github.revoke_membership",
+      "inputs": {
+        "source": "{{ form.github_source }}",
+        "organization": "{{ form.organization }}",
+        "username": "{{ form.username }}"
+      }
+    }
+  ],
+  "edges": [
+    {"from": "choose_operation", "to": "revoke_membership", "when": "form.operation == 'revoke'"},
+    {"from": "choose_operation", "to": "grant_membership"},
+    {"from": "grant_membership", "to": null},
+    {"from": "revoke_membership", "to": null}
+  ]
+}

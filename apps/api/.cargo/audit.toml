@@ -1,0 +1,8 @@
+# cargo-audit's own config (separate tool from cargo-deny, which reads
+# ../deny.toml — the two ignore lists are not shared). Same advisory, same
+# justification as deny.toml's [advisories].ignore: see that file for why
+# RUSTSEC-2023-0071 does not apply to urm-api's usage of `rsa` (via
+# openidconnect 4.0.1, public-key JWKS signature verification only, never a
+# private-key decrypt).
+[advisories]
+ignore = ["RUSTSEC-2023-0071"]
