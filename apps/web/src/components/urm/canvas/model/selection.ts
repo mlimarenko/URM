@@ -1,12 +1,5 @@
 import type { ProcessBody } from '@/api';
-import {
-  NODE_HEIGHT,
-  NODE_WIDTH,
-  emptySelection,
-  type Point,
-  type Rect,
-  type Selection,
-} from './types';
+import { emptySelection, type Rect, type Selection } from './types';
 
 /** Replace the selection with one node. */
 export function selectNode(_selection: Selection, id: string): Selection {
@@ -68,19 +61,19 @@ export function deleteSelection(body: ProcessBody, selection: Selection): Proces
  * Node ids whose box intersects the marquee rectangle. A reversed marquee
  * (negative width/height) is normalised first.
  */
-export function nodesInRect(positions: Readonly<Record<string, Point>>, rect: Rect): string[] {
+export function nodesInRect(boxes: Readonly<Record<string, Rect>>, rect: Rect): string[] {
   const left = Math.min(rect.x, rect.x + rect.width);
   const right = Math.max(rect.x, rect.x + rect.width);
   const top = Math.min(rect.y, rect.y + rect.height);
   const bottom = Math.max(rect.y, rect.y + rect.height);
 
-  return Object.entries(positions)
+  return Object.entries(boxes)
     .filter(
       ([, point]) =>
         point.x <= right &&
-        point.x + NODE_WIDTH >= left &&
+        point.x + point.width >= left &&
         point.y <= bottom &&
-        point.y + NODE_HEIGHT >= top,
+        point.y + point.height >= top,
     )
     .map(([id]) => id);
 }

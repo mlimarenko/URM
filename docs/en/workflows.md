@@ -72,6 +72,11 @@ unknown type or an unknown key on a node is refused.
 | `subflow` | `template`, `inputs` | `template` |
 | `approval` | `assignees`, `timeout` | `assignees` |
 | `form` | `form`, `timeout`, `prefill`, `checks` | `form` |
+| `parallel` | — | — |
+| `join` | `wait_for` (`"all"`, default `"all"`) | — |
+
+- `parallel` fans out all outgoing branches concurrently as child Temporal tasks and `join` waits for incoming branches to synchronize before continuing.
+- When an `action` step with `on_fail: rollback` fails, its `prior_outputs` are passed to its compensating action so partial changes can revert reliably.
 
 - `ui` is a visual position `{"x": 120, "y": 40}` with exactly the finite
   numeric keys `x` and `y`. It never affects execution or the order of `nodes`.

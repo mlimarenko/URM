@@ -842,8 +842,11 @@ async fn cleanup_needs_permission_a_finished_run_and_exact_confirmation() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_ne!(page["cleaned_at"], Value::Null, "cleaned_at records the cleanup");
-    assert!(page["items"].as_array().expect("items").is_empty());
+    assert!(page["cleaned_at"] != Value::Null, "cleaned_at records the cleanup");
+    assert!(
+        page["items"].as_array().expect("items").is_empty(),
+        "cleaned items array should be empty"
+    );
 
     let response = raw_get(
         &router,

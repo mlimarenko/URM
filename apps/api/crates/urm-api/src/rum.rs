@@ -296,11 +296,11 @@ fn record(batch: &RumBatch) {
     for event in &batch.events {
         let metric = event.metric.map_or("", RumMetric::as_str);
         let rating = event.rating.map_or("", RumRating::as_str);
-        let value = event.value.as_ref().map(ToString::to_string).unwrap_or_default();
-        let status = event.status.as_ref().map(ToString::to_string).unwrap_or_default();
-        let line = event.line.as_ref().map(ToString::to_string).unwrap_or_default();
-        let column = event.column.as_ref().map(ToString::to_string).unwrap_or_default();
-        let occurred_at = event.occurred_at.as_ref().map(ToString::to_string).unwrap_or_default();
+        let value = event.value.as_ref().map_or_default(ToString::to_string);
+        let status = event.status.as_ref().map_or_default(ToString::to_string);
+        let line = event.line.as_ref().map_or_default(ToString::to_string);
+        let column = event.column.as_ref().map_or_default(ToString::to_string);
+        let occurred_at = event.occurred_at.as_ref().map_or_default(ToString::to_string);
         let span = tracing::info_span!(
             "browser.rum",
             event = %event.name.as_str(),

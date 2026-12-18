@@ -161,10 +161,10 @@ function attributeLabel(key: string, t: ReturnType<typeof useText>): string {
   }
 }
 
-function formatAttributeValue(val: unknown): string {
+function formatAttributeValue(val: unknown, t: ReturnType<typeof useText>): string {
   if (val === null || val === undefined) return '—';
   if (Array.isArray(val)) return val.join(', ');
-  if (typeof val === 'boolean') return val ? 'Да' : 'Нет';
+  if (typeof val === 'boolean') return t(val ? 'yes' : 'no');
   if (typeof val === 'number') return String(val);
   if (typeof val === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(val)) {
     const date = new Date(val);
@@ -276,13 +276,13 @@ function AccountsPanel({
                           <dd className="mt-0.5 text-xs font-mono text-foreground [overflow-wrap:anywhere]">
                             {key === 'mail' || key === 'email' ? (
                               <a
-                                href={`mailto:${formatAttributeValue(val)}`}
+                                href={`mailto:${formatAttributeValue(val, t)}`}
                                 className="text-primary hover:underline"
                               >
-                                {formatAttributeValue(val)}
+                                {formatAttributeValue(val, t)}
                               </a>
                             ) : (
-                              formatAttributeValue(val)
+                              formatAttributeValue(val, t)
                             )}
                           </dd>
                         </div>

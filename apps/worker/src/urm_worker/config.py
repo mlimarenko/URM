@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, AnyHttpUrl, Field, ValidationError
@@ -81,6 +82,16 @@ class WorkerConfig(BaseSettings):
         description="Адрес health-эндпоинтов воркера",
     )
     log_level: LogLevel = Field(default="info")
+    api_timeout_seconds: float = Field(default=30.0, gt=0.0)
+    api_ca_file: Path | None = Field(default=None)
+    plugin_dir: Path = Field(default=Path("/opt/urm/plugins"))
+    max_concurrent_activities: int = Field(default=50, ge=1)
+    max_concurrent_workflow_tasks: int = Field(default=50, ge=1)
+    max_concurrent_actions: int = Field(default=25, ge=1)
+    temporal_tls: bool = Field(default=False)
+    temporal_tls_ca_file: Path | None = Field(default=None)
+    temporal_tls_cert_file: Path | None = Field(default=None)
+    temporal_tls_key_file: Path | None = Field(default=None)
 
     @property
     def health_endpoint(self) -> tuple[str, int]:

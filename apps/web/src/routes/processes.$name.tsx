@@ -76,7 +76,7 @@ function ProcessActions({
 }>) {
   const t = useText();
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
       {!published ? (
         <Button variant="outline" disabled={!canPublish || pending} onClick={onPublish}>
           <Send className="size-3.5" /> {t('processPublish')}
@@ -676,7 +676,7 @@ function ProcessPage() {
           </Button>
         </div>
       ) : null}
-      <Panel>
+      <Panel className="max-sm:border-0 max-sm:p-0">
         <ProcessGraphContent
           data={data}
           compatible={policy.compatible}

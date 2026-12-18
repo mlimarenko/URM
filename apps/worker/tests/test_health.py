@@ -26,12 +26,24 @@ def _get(port: int, path: str) -> tuple[int, bytes]:
         return int(response.status), response.read()
 
 
-@pytest.mark.parametrize("path", ["/healthz", "/readyz"])
-def test_health_paths_return_ok(server: HealthServer, path: str) -> None:
-    status, body = _get(server.port, path)
-
+def test_healthz_returns_ok_and_readyz_tracks_readiness(server: HealthServer) -> None:
+    status, body = _get(server.port, "/healthz")
     assert status == HTTPStatus.OK
     assert json.loads(body) == {"status": "ok"}
+
+    with pytest.raises(urllib.error.HTTPError) as starting:
+        _get(server.port, "/readyz")
+    assert starting.value.code == HTTPStatus.SERVICE_UNAVAILABLE
+
+    server.set_ready(True)
+    ready_status, ready_body = _get(server.port, "/readyz")
+    assert ready_status == HTTPStatus.OK
+    assert json.loads(ready_body) == {"status": "ok"}
+
+    server.set_ready(False)
+    with pytest.raises(urllib.error.HTTPError) as stopping:
+        _get(server.port, "/readyz")
+    assert stopping.value.code == HTTPStatus.SERVICE_UNAVAILABLE
 
 
 def test_unknown_path_returns_not_found(server: HealthServer) -> None:

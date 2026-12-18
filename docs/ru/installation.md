@@ -4,10 +4,18 @@
 
 ## Локальное знакомство
 
-Нужны Git, Docker Engine с Compose v2, Python 3 и Make. Команды ниже выполняются
-в Bash или zsh из корня репозитория. Compose собирает API вместе со SPA и
-отдельный worker; установка Rust, Node.js и uv на хост для сборки этих образов
-не нужна.
+Нужны Git, Docker Engine с Compose v2 и Python 3. Из корня репозитория можно
+запустить единый установщик:
+
+```sh
+sh install.sh --auth local
+# или с внешним OIDC / PKCE:
+sh install.sh --auth oidc --oidc-issuer https://idp.example.com/realms/main --oidc-client-id urm --public-url https://urm.example.com
+# или полный стенд harness (Keycloak, Samba AD, OpenLDAP, Stalwart, Mailpit):
+sh install.sh --auth harness
+```
+
+Либо поднять стек вручную через Docker Compose:
 
 ```bash
 git clone https://github.com/mlimarenko/URM.git
@@ -52,19 +60,24 @@ Docker-имя `keycloak`. Локальный вход выше не требуе
 | Переменная | Назначение |
 | --- | --- |
 | `URM_OIDC_ISSUER` | Доступный API и браузеру issuer OIDC |
-| `URM_OIDC_CLIENT_ID`, `URM_OIDC_CLIENT_SECRET` | Зарегистрированный клиент |
+| `URM_OIDC_CLIENT_ID`, `URM_OIDC_CLIENT_SECRET` | Зарегистрированный клиент (секрет можно опустить для PKCE) |
 | `URM_OIDC_REDIRECT_URI` | Внешний URL с `/api/auth/callback` |
+| `URM_OIDC_SCOPES`, `URM_OIDC_GROUPS_CLAIM`, `URM_OIDC_DISPLAY_NAME_CLAIM` | Пользовательские scopes и вложенные JSON-пути claims |
 | `URM_BOOTSTRAP_ADMIN_GROUP` | Проверенная группа первоначального администратора |
+| `URM_TRUSTED_PROXY_CIDRS` | Доверенные IP/CIDR прокси для `X-Forwarded-For`/`X-Forwarded-Proto` |
+| `URM_API_DB_MAX_CONNECTIONS` | Размер пула соединений Postgres (`1..=200`, по умолчанию `10`) |
+| `URM_WORKER_WORKFLOW_CONCURRENCY`, `..._ACTIVITY_CONCURRENCY`, `..._SYNC_CONCURRENCY` | Конкурентность очередей Temporal/sync у worker |
+| `URM_WORKER_TEMPORAL_TLS_CA`, `..._CERT`, `..._KEY` | Опциональные PEM-пути TLS/mTLS для Temporal gRPC |
 | `URM_SESSION_COOKIE_SECURE` | `true`, если браузер работает через HTTPS |
-| `URM_API_IMAGE`, `URM_WORKER_IMAGE` | Согласованная пара образов, желательно по digest |
+| `URM_API_IMAGE`, `URM_WORKER_IMAGE` | Согласованная пара образов |
 | `API_HOST_PORT` | Публикуемый порт API, по умолчанию `8080` |
 
 Остальные ключи перечислены в
 [`.env.example`](../../deploy/compose/.env.example). Не заменяйте сгенерированный
-файл этим списком пустых значений. API поддерживает также явно настроенного
-локального администратора (`URM_LOCAL_ADMIN_USERNAME`,
-`URM_LOCAL_ADMIN_PASSWORD`); Compose передает эти переменные окружения в API.
-Он не является паролем по умолчанию. Основной Compose настроен на OIDC.
+файл этим списком пустых значений. Compose передаёт пустые значения OIDC как
+отсутствующие, поэтому режимы локального администратора
+(`URM_LOCAL_ADMIN_USERNAME`/`URM_LOCAL_ADMIN_PASSWORD`), внешнего OIDC/PKCE и
+`--profile harness` работают без правки `docker-compose.yml`.
 
 ```bash
 docker compose --env-file deploy/compose/.env -f deploy/compose/docker-compose.yml --profile ops up -d --wait

@@ -220,7 +220,8 @@ export interface Template {
   execution_manifest: Components['schemas']['TemplateDetail']['execution_manifest'];
 }
 
-type NodeType = 'action' | 'condition' | 'wait' | 'set' | 'subflow' | 'approval' | 'form';
+type NodeType =
+  'action' | 'condition' | 'wait' | 'set' | 'subflow' | 'approval' | 'form' | 'parallel' | 'join';
 
 export interface ProcessNode {
   id: string;
@@ -239,6 +240,7 @@ export interface ProcessNode {
   prefill?: RunVariables;
   checks?: FormCheckDeclaration[];
   timeout?: string;
+  wait_for?: 'all';
   ui?: { x: number; y: number };
 }
 

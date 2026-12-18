@@ -31,6 +31,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -55,6 +56,8 @@ from urm_worker.graph import (
     Edge,
     FormNode,
     Graph,
+    JoinNode,
+    ParallelNode,
     RetrySpec,
     SetNode,
     SubflowNode,
@@ -79,6 +82,7 @@ from urm_worker.template_contract import (
     COMPLETE_RUN_DECISION_ACTIVITY,
     COMPLETE_RUN_FORM_ACTIVITY,
     DECISION_POLL_INTERVAL,
+    DECISION_SIGNAL_FALLBACK_INTERVAL,
     EXECUTE_ACTION_ACTIVITY,
     FINISH_TEMPLATE_RUN_ACTIVITY,
     GET_RUN_DECISION_ACTIVITY,
@@ -122,6 +126,8 @@ with workflow.unsafe.imports_passed_through():
 
 #: Повторы телеметрии (отчёт о запуске и шаге) безвредны — activity идемпотентны.
 _RETRY_POLICY = RetryPolicy(maximum_attempts=3)
+_REPORT_RETRY_POLICY = _RETRY_POLICY
+MAX_GRAPH_STEPS = 1000
 
 #: Повторы компенсации: ``undo`` идемпотентно по каноническому токену фазы
 #: ``compensation`` (тот же узла ``node_id``, другая фаза), поэтому недоступный
@@ -197,7 +203,7 @@ async def _report_run(report: RunReport) -> None:
             REPORT_RUN_ACTIVITY,
             report,
             start_to_close_timeout=ACTIVITY_TIMEOUT,
-            retry_policy=_RETRY_POLICY,
+            retry_policy=_REPORT_RETRY_POLICY,
         )
     except CancelledError:
         raise
@@ -217,7 +223,7 @@ async def _finish_run(finish: FinishTemplateRun) -> None:
             FINISH_TEMPLATE_RUN_ACTIVITY,
             finish,
             start_to_close_timeout=ACTIVITY_TIMEOUT,
-            retry_policy=_RETRY_POLICY,
+            retry_policy=_REPORT_RETRY_POLICY,
         )
     except CancelledError:
         raise
@@ -466,9 +472,9 @@ async def _advance_node(  # noqa: PLR0913 — сигнатуру задаёт к
     )
 
 
-#: Один сделанный шаг, который понадобится для компенсации: узел, действие и
-#: уже вычисленные входы. Хранится в порядке исполнения — откат идёт обратно.
-_CompletedStep = tuple[str, str, dict[str, Any], int]
+#: Один сделанный шаг, который понадобится для компенсации: узел, действие,
+#: уже вычисленные входы, выходы прямого шага и номер визита.
+_CompletedStep = tuple[str, str, dict[str, Any], dict[str, Any], int]
 
 
 class _TerminalError(Exception):
@@ -486,12 +492,14 @@ class _TerminalError(Exception):
         error: str | None = None,
         *,
         already_terminal: bool = False,
+        needs_compensation: bool = False,
     ) -> None:
         super().__init__(error or status)
         self.status = status
         self.trace = trace
         self.error = error
         self.already_terminal = already_terminal
+        self.needs_compensation = needs_compensation
 
 
 async def _compensate(
@@ -512,7 +520,7 @@ async def _compensate(
 
     Компенсация использует идентичность узла и отдельную фазу журнала.
     """
-    for node_id, action_name, inputs, occurrence in reversed(completed):
+    for node_id, action_name, inputs, prior_outputs, occurrence in reversed(completed):
         try:
             action_request = ExecuteActionInput(
                 node_id=node_id,
@@ -523,6 +531,7 @@ async def _compensate(
                 name=request.snapshot.graph.node(node_id).name,
                 max_attempts=_COMPENSATION_RETRY_POLICY.maximum_attempts,
                 pin=action_pin(request.snapshot.execution_manifest, action_name),
+                prior_outputs=prior_outputs,
             )
             result = await workflow.execute_activity(
                 COMPENSATE_ACTION_ACTIVITY,
@@ -640,6 +649,7 @@ class _Walk:
     #: Номер визита узла ``subflow``: тот же принцип, но ключ — материализация
     #: закреплённого ребёнка, поэтому повтор визита не переиспользует его.
     subflow_occurrences: dict[str, int] = field(default_factory=dict)
+    compensate_on_exit: bool = True
 
 
 def _validate_child_inputs(pin: SubflowPin, inputs: Mapping[str, Any]) -> dict[str, FormValue]:
@@ -712,6 +722,24 @@ class RunTemplate:
         self._active_node_cancel_sent = False
         self._form_hints: dict[str, int] = {}
         self._pending_form: str | None = None
+        self._decision_hints: dict[str, int] = {}
+        self._pending_decision: str | None = None
+        self._branch_tasks: set[asyncio.Task[Any]] = set()
+
+    @workflow.signal
+    async def decision_changed(self, hint: dict[str, Any]) -> None:
+        """A revision is a wakeup hint, never a decision outcome."""
+        if set(hint) != {"wait_id", "revision"}:
+            return
+        wait_id, revision = hint["wait_id"], hint["revision"]
+        if (
+            not isinstance(wait_id, str)
+            or type(revision) is not int
+            or revision < 1
+            or (self._pending_decision is not None and wait_id != self._pending_decision)
+        ):
+            return
+        self._decision_hints[wait_id] = max(self._decision_hints.get(wait_id, 0), revision)
 
     @workflow.signal
     async def form_changed(self, hint: dict[str, Any]) -> None:
@@ -741,6 +769,9 @@ class RunTemplate:
             # A repeated signal must not interrupt that wait a second time.
             self._active_node_cancel_sent = True
             self._active_node.cancel()
+        for task in list(self._branch_tasks):
+            if not task.done():
+                task.cancel()
 
     async def _pause(self, node: ActionNode, walk: _Walk) -> str:
         """Дождаться durable-решения о приостановленном прогоне.
@@ -830,37 +861,93 @@ class RunTemplate:
             message = f"ожидание решения '{wait_id}': API вернул другое ожидание"
             raise RuntimeError(message)
 
+    @staticmethod
+    def _decision_wait_timeout(state: dict[str, Any]) -> timedelta:
+        """Compute bounded fallback wait respecting any API decision deadline."""
+        deadline_raw = state.get("deadline_at") or state.get("expires_at")
+        if not isinstance(deadline_raw, str):
+            return DECISION_SIGNAL_FALLBACK_INTERVAL
+        with suppress(ValueError):
+            deadline = datetime.fromisoformat(deadline_raw)
+            if deadline.tzinfo is None:
+                deadline = deadline.replace(tzinfo=UTC)
+            remaining = deadline - workflow.now()
+            if remaining <= timedelta(seconds=1):
+                return timedelta(seconds=1)
+            return min(remaining, DECISION_SIGNAL_FALLBACK_INTERVAL)
+        return DECISION_SIGNAL_FALLBACK_INTERVAL
+
+    async def _wait_for_decision_wake(
+        self,
+        wait_id: str,
+        observed_hint: int,
+        state: dict[str, Any],
+        *,
+        signal_aware: bool,
+    ) -> dict[str, Any]:
+        """Sleep up to fallback timeout or wakeup signal, then refresh API state."""
+        with suppress(TimeoutError):
+            if signal_aware:
+
+                def _decision_woken(observed: int = observed_hint) -> bool:
+                    return self._cancel_requested or self._decision_hints.get(wait_id, 0) > observed
+
+                await workflow.wait_condition(
+                    _decision_woken,
+                    timeout=self._decision_wait_timeout(state),
+                )
+            else:
+                # The timer only wakes the authoritative read below.
+                await workflow.wait_condition(
+                    lambda: self._cancel_requested, timeout=DECISION_POLL_INTERVAL
+                )
+        if self._cancel_requested:
+            return state
+        return await self._fetch_decision(wait_id)
+
     async def _await_decision(self, state: dict[str, Any]) -> dict[str, Any]:
         """Довести ожидание до терминального состояния.
 
         Возвращает состояние ``completed`` (действие потреблено), ``canceled``
         (сигнал или отмена прогона) либо ``expired`` (дедлайн API). ``waiting`` и
-        ``decided`` не возвращаются: решение читается у API, таймер лишь будит
-        опрос, поэтому граф не продолжается на необработанном ожидании.
+        ``decided`` не возвращаются: решение читается у API, сигнал
+        ``decision_changed`` будит ожидание сразу, а таймер служит страховкой.
         """
         wait_id: str = state["wait_id"]
         provenance = self._decision_provenance(state)
-        while True:
-            if self._cancel_requested:
-                return await self._abandon_decision(state)
-            status = state["status"]
-            if status in {"decided", "completed"}:
-                state = await self._complete_decision(state)
-                self._verify_decision(state, wait_id, provenance)
-                if state["status"] in {"completed", "canceled", "expired"}:
+        signal_aware = workflow.patched("urm-decision-signal-v1")
+        observed_hint = 0
+        if signal_aware:
+            self._pending_decision = wait_id
+            self._decision_hints = {wait_id: self._decision_hints.get(wait_id, 0)}
+            revision = state.get("revision")
+            observed_hint = revision if isinstance(revision, int) else 0
+        try:
+            while True:
+                if self._cancel_requested:
+                    return await self._abandon_decision(state)
+                status = state["status"]
+                if status in {"decided", "completed"}:
+                    state = await self._complete_decision(state)
+                    self._verify_decision(state, wait_id, provenance)
+                    if state["status"] in {"completed", "canceled", "expired"}:
+                        return state
+                elif status in {"canceled", "expired"}:
                     return state
-            elif status in {"canceled", "expired"}:
-                return state
-            elif status != "waiting":
-                message = f"ожидание решения '{wait_id}': состояние {status!r}"
-                raise RuntimeError(message)
-            with suppress(TimeoutError):
-                # The timer only wakes the authoritative read below.
-                await workflow.wait_condition(
-                    lambda: self._cancel_requested, timeout=DECISION_POLL_INTERVAL
+                elif status != "waiting":
+                    message = f"ожидание решения '{wait_id}': состояние {status!r}"
+                    raise RuntimeError(message)
+                state = await self._wait_for_decision_wake(
+                    wait_id, observed_hint, state, signal_aware=signal_aware
                 )
-            state = await self._fetch_decision(wait_id)
-            self._verify_decision(state, wait_id, provenance)
+                self._verify_decision(state, wait_id, provenance)
+                rev = state.get("revision")
+                if signal_aware and isinstance(rev, int):
+                    observed_hint = max(observed_hint, rev)
+        finally:
+            if signal_aware:
+                self._pending_decision = None
+                self._decision_hints.pop(wait_id, None)
 
     async def _complete_decision(self, state: dict[str, Any]) -> dict[str, Any]:
         """Подтвердить потребление решения; повтор возвращает сохранённый итог.
@@ -984,7 +1071,11 @@ class RunTemplate:
         # в условии) не должна оставлять прогон в вечном ``running``: она
         # завершает его терминальным ``failed``, как и падение действия.
         try:
+            steps_executed = 0
             while True:
+                if steps_executed >= MAX_GRAPH_STEPS:
+                    raise RuntimeError(f"превышен предел шагов графа ({MAX_GRAPH_STEPS})")
+                steps_executed += 1
                 if not await self._walk_node(walk):
                     break
         except _TerminalError as terminal:
@@ -1066,27 +1157,37 @@ class RunTemplate:
         if self._cancel_requested:
             await self._cancel_walk(walk)
         node = walk.graph.node(walk.node_id)
-        if isinstance(node, ApprovalNode):
-            next_node = await self._approval_node(node, walk)
-            return self._advance(walk, next_node)
-        if isinstance(node, ActionNode):
-            next_node = await self._action_node(node, walk)
-            return self._advance(walk, next_node)
-        if isinstance(node, FormNode):
-            next_node = await self._form_node(node, walk)
-            return self._advance(walk, next_node)
-        if isinstance(node, SubflowNode):
-            next_node = await self._subflow_node(node, walk)
-            return self._advance(walk, next_node)
-        try:
-            step_trace, next_node = await self._await_node(
-                _advance_node(node, walk.graph, walk.engine, walk.context, sleep=workflow.sleep)
+        next_node: str | None
+        if isinstance(node, ParallelNode):
+            next_node = await self._parallel_node(node, walk)
+        elif isinstance(node, JoinNode):
+            walk.trace.append(
+                StepTrace(
+                    node_id=node.id,
+                    node_type=node.type,
+                    status="succeeded",
+                    detail="параллельные ветки сошлись",
+                )
             )
-        except asyncio.CancelledError:
-            if not self._cancel_requested:
-                raise
-            await self._cancel_walk(walk)
-        walk.trace.append(step_trace)
+            next_node = _next_node_id(walk.graph, node.id, walk.engine, walk.context)
+        elif isinstance(node, ApprovalNode):
+            next_node = await self._approval_node(node, walk)
+        elif isinstance(node, ActionNode):
+            next_node = await self._action_node(node, walk)
+        elif isinstance(node, FormNode):
+            next_node = await self._form_node(node, walk)
+        elif isinstance(node, SubflowNode):
+            next_node = await self._subflow_node(node, walk)
+        else:
+            try:
+                step_trace, next_node = await self._await_node(
+                    _advance_node(node, walk.graph, walk.engine, walk.context, sleep=workflow.sleep)
+                )
+            except asyncio.CancelledError:
+                if not self._cancel_requested:
+                    raise
+                await self._cancel_walk(walk)
+            walk.trace.append(step_trace)
         return self._advance(walk, next_node)
 
     @staticmethod
@@ -1108,8 +1209,131 @@ class RunTemplate:
 
     async def _cancel_walk(self, walk: _Walk, detail: str = _CANCEL_MESSAGE) -> NoReturn:
         self._cancel_requested = False
-        await _compensate(walk.completed, walk.trace, walk.request)
-        raise _TerminalError("canceled", walk.trace, detail)
+        if walk.compensate_on_exit:
+            await _compensate(walk.completed, walk.trace, walk.request)
+        raise _TerminalError(
+            "canceled", walk.trace, detail, needs_compensation=not walk.compensate_on_exit
+        )
+
+    async def _parallel_node(self, node: ParallelNode, walk: _Walk) -> str | None:
+        """Выполнить исходящие ветки ``parallel`` конкурентно и объединить состояние у ``join``."""
+        branches = walk.graph.outgoing(node.id)
+        walk.trace.append(
+            StepTrace(
+                node_id=node.id,
+                node_type=node.type,
+                status="succeeded",
+                detail=f"разветвление: {len(branches)} ветки",
+            )
+        )
+        branch_walks: list[_Walk] = []
+        tasks: list[asyncio.Task[str | None]] = []
+        for edge in branches:
+            assert edge.to is not None
+            child_walk = _Walk(
+                request=walk.request,
+                graph=walk.graph,
+                engine=walk.engine,
+                context=copy.deepcopy(walk.context),
+                trace=[],
+                completed=[],
+                node_id=edge.to,
+                run_id=walk.run_id,
+                attempt_offsets=dict(walk.attempt_offsets),
+                action_occurrences=dict(walk.action_occurrences),
+                decision_occurrences=dict(walk.decision_occurrences),
+                subflow_occurrences=dict(walk.subflow_occurrences),
+                compensate_on_exit=False,
+            )
+            branch_walks.append(child_walk)
+            task = asyncio.create_task(self._run_parallel_branch(child_walk))
+            tasks.append(task)
+            self._branch_tasks.add(task)
+
+        try:
+            joins = await self._gather_branches(tasks, branch_walks, walk)
+        finally:
+            for task in tasks:
+                self._branch_tasks.discard(task)
+
+        self._merge_branch_walks(walk, branch_walks)
+        join_targets = {target for target in joins if target is not None}
+        if not join_targets:
+            return None
+        if len(join_targets) > 1:
+            raise RuntimeError(f"parallel '{node.id}': ветки сошлись в разных join")
+        return next(iter(join_targets))
+
+    async def _run_parallel_branch(self, walk: _Walk) -> str | None:
+        steps_executed = 0
+        while True:
+            if steps_executed >= MAX_GRAPH_STEPS:
+                raise RuntimeError(f"превышен предел шагов графа ({MAX_GRAPH_STEPS})")
+            steps_executed += 1
+            current = walk.graph.node(walk.node_id)
+            if isinstance(current, JoinNode):
+                return current.id
+            if not await self._walk_node(walk):
+                return None
+
+    async def _gather_branches(
+        self,
+        tasks: list[asyncio.Task[str | None]],
+        branch_walks: list[_Walk],
+        parent_walk: _Walk,
+    ) -> list[str | None]:
+        pending = list(tasks)
+        first_error: BaseException | None = None
+        while pending:
+            done, pending = await workflow.wait(pending, return_when=asyncio.FIRST_EXCEPTION)
+            for finished in done:
+                exc = finished.exception()
+                if exc is not None and first_error is None:
+                    first_error = exc
+            if first_error is not None and pending:
+                for task in pending:
+                    task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+                break
+        if first_error is not None:
+            self._merge_branch_walks(parent_walk, branch_walks)
+            if isinstance(first_error, _TerminalError):
+                if first_error.needs_compensation:
+                    await _compensate(parent_walk.completed, parent_walk.trace, parent_walk.request)
+                raise _TerminalError(
+                    first_error.status,
+                    parent_walk.trace,
+                    first_error.error,
+                    already_terminal=first_error.already_terminal,
+                ) from first_error
+            if isinstance(first_error, CancelledError):
+                raise first_error
+            raise first_error
+        return [task.result() for task in tasks]
+
+    @staticmethod
+    def _merge_branch_walks(parent: _Walk, children: list[_Walk]) -> None:
+        parent_vars = parent.context.get("vars")
+        parent_steps = parent.context.get("steps")
+        for child in children:
+            parent.trace.extend(child.trace)
+            parent.completed.extend(child.completed)
+            child_vars = child.context.get("vars")
+            if isinstance(parent_vars, dict) and isinstance(child_vars, dict):
+                parent_vars.update(child_vars)
+            child_steps = child.context.get("steps")
+            if isinstance(parent_steps, dict) and isinstance(child_steps, dict):
+                parent_steps.update(child_steps)
+            for key, count in child.action_occurrences.items():
+                parent.action_occurrences[key] = max(parent.action_occurrences.get(key, 0), count)
+            for key, count in child.attempt_offsets.items():
+                parent.attempt_offsets[key] = max(parent.attempt_offsets.get(key, 0), count)
+            for key, count in child.decision_occurrences.items():
+                parent.decision_occurrences[key] = max(
+                    parent.decision_occurrences.get(key, 0), count
+                )
+            for key, count in child.subflow_occurrences.items():
+                parent.subflow_occurrences[key] = max(parent.subflow_occurrences.get(key, 0), count)
 
     async def _form_node(self, node: FormNode, walk: _Walk) -> str | None:
         """Wait durably; only authoritative API completion unlocks the next edge.
@@ -1302,7 +1526,8 @@ class RunTemplate:
             if state["outcome"] in {"timeout", "authorization_denied"}:
                 return self._completed_form(node, state, walk)
         self._cancel_requested = False
-        await _compensate(walk.completed, walk.trace, walk.request)
+        if walk.compensate_on_exit:
+            await _compensate(walk.completed, walk.trace, walk.request)
         walk.trace.append(
             StepTrace(
                 node_id=node.id,
@@ -1312,7 +1537,12 @@ class RunTemplate:
                 name=node.name,
             )
         )
-        raise _TerminalError("canceled", walk.trace, _CANCEL_MESSAGE)
+        raise _TerminalError(
+            "canceled",
+            walk.trace,
+            _CANCEL_MESSAGE,
+            needs_compensation=not walk.compensate_on_exit,
+        )
 
     async def _fetch_form(self, wait_id: str) -> dict[str, Any]:
         state: dict[str, Any] = await workflow.execute_activity(
@@ -1612,9 +1842,13 @@ class RunTemplate:
         state = await self._await_decision(state)
         if self._cancel_requested or state["status"] == "canceled":
             self._cancel_requested = False
-            await _compensate(walk.completed, walk.trace, walk.request)
+            if walk.compensate_on_exit:
+                await _compensate(walk.completed, walk.trace, walk.request)
             raise _TerminalError(
-                "canceled", walk.trace, f"узел '{node.id}': отменено во время согласования"
+                "canceled",
+                walk.trace,
+                f"узел '{node.id}': отменено во время согласования",
+                needs_compensation=not walk.compensate_on_exit,
             )
         if state["status"] == "expired":
             detail = f"согласование не получено за {node.timeout}"
@@ -1700,7 +1934,7 @@ class RunTemplate:
                 )
             )
             walk.context["steps"][node.id] = {"output": dict(result.outputs)}
-            walk.completed.append((node.id, node.action, inputs, occurrence))
+            walk.completed.append((node.id, node.action, inputs, dict(result.outputs), occurrence))
             return _next_node_id(walk.graph, node.id, walk.engine, walk.context)
 
     async def _action_failure(
@@ -1724,8 +1958,14 @@ class RunTemplate:
             if decision == "resume":
                 return RetryCurrent()
             if decision == "cancel":
-                await _compensate(walk.completed, walk.trace, walk.request)
-                raise _TerminalError("canceled", walk.trace, error_text) from None
+                if walk.compensate_on_exit:
+                    await _compensate(walk.completed, walk.trace, walk.request)
+                raise _TerminalError(
+                    "canceled",
+                    walk.trace,
+                    error_text,
+                    needs_compensation=not walk.compensate_on_exit,
+                ) from None
             walk.trace.append(
                 StepTrace(
                     node_id=node.id,
@@ -1746,5 +1986,12 @@ class RunTemplate:
             )
             return Advance(_next_node_id(walk.graph, node.id, walk.engine, walk.context))
         if policy == "rollback":
-            await _compensate(walk.completed, walk.trace, walk.request)
+            if walk.compensate_on_exit:
+                await _compensate(walk.completed, walk.trace, walk.request)
+            raise _TerminalError(
+                "failed",
+                walk.trace,
+                error_text,
+                needs_compensation=not walk.compensate_on_exit,
+            ) from None
         raise _TerminalError("failed", walk.trace, error_text) from None

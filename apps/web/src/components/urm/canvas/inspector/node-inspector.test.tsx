@@ -58,6 +58,8 @@ describe('node inspector per-type panels', () => {
     'set',
     'form',
     'approval',
+    'parallel',
+    'join',
     'subflow',
   ])('renders one canonical branch panel after identity actions for %s', (type) => {
     renderNode({ id: 'a', type });
@@ -104,15 +106,23 @@ describe('node inspector per-type panels', () => {
     expect(screen.getByRole('button', { name: 'Добавить значение' })).toBeInTheDocument();
   });
 
-  it('shows the unsupported notice for approval but provides child selection for subflows', () => {
-    const unsupported =
-      'Исполнение этого типа шага пока не поддержано. Не публикуйте процесс с таким узлом.';
-    const { unmount } = renderNode({ id: 'a', type: 'approval', assignees: '' });
-    expect(screen.getByRole('alert')).toHaveTextContent(unsupported);
+  it('renders dedicated panels for approval, parallel, join, and subflow nodes', () => {
+    const { unmount } = renderNode({ id: 'a', type: 'approval', assignees: 'ops' });
+    expect(screen.getByRole('textbox', { name: 'Согласующие' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Таймаут (ISO 8601)' })).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     unmount();
+    const { unmount: unmountParallel } = renderNode({ id: 'p', type: 'parallel' });
+    expect(screen.getByText(/ветви одновременно/i)).toBeInTheDocument();
+    unmountParallel();
+    const { unmount: unmountJoin } = renderNode({ id: 'j', type: 'join', wait_for: 'all' });
+    expect(screen.getByRole('combobox', { name: 'Режим ожидания ветвей' })).toBeInTheDocument();
+    unmountJoin();
     renderNode({ id: 'a', type: 'subflow', template: 'child' });
-    expect(screen.getByRole('combobox', { name: 'Дочерний процесс' })).toHaveValue('child');
-    expect(screen.queryByText(unsupported)).not.toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Дочерний процесс' })).toHaveTextContent('child');
+    expect(
+      screen.queryByText(/Исполнение этого типа шага пока не поддержано/),
+    ).not.toBeInTheDocument();
   });
 });
 

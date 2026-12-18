@@ -277,4 +277,24 @@ describe('session gate', () => {
     expect(screen.queryByLabelText('Пароль')).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
+
+  it('uses the 24/32 rem heading token and wrapping classes on the sign-in heading', async () => {
+    renderGate();
+    const heading = await screen.findByRole('heading', {
+      level: 1,
+      name: 'URM — управление доступами',
+    });
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
+    expect(heading.className).toContain('text-2xl');
+    expect(heading.className).toContain('min-w-0');
+    expect(heading.className).toContain('text-foreground');
+    expect(heading.className).toContain('[overflow-wrap:anywhere]');
+    expect(heading.className).not.toContain('text-lg');
+    expect(heading.className).not.toContain('text-[24px]');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Переключить язык на английский' }));
+    expect(screen.getByRole('heading', { level: 1, name: 'URM — access management' })).toBe(
+      heading,
+    );
+  });
 });

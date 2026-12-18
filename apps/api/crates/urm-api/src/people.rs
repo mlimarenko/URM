@@ -1271,6 +1271,25 @@ pub(crate) async fn create_person_request(
         return create_pending_approval(tx, guard.principal_id, input, encrypted).await;
     }
 
+    insert_immediate_person_request(
+        tx,
+        &state.wakeups,
+        source_id,
+        guard.principal_id,
+        input,
+        encrypted,
+    )
+    .await
+}
+
+async fn insert_immediate_person_request(
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    wakeups: &crate::wakeups::WakeupHub,
+    source_id: sqlx::types::Uuid,
+    principal_id: sqlx::types::Uuid,
+    input: ValidatedCreateInput,
+    encrypted: Option<crate::crypto::EncryptedSecret>,
+) -> Result<(StatusCode, Json<PersonCreateRequest>), PeopleError> {
     let pending: bool = sqlx::query_scalar(
         "select exists(select 1 from person_create_request \
          where source_id = $1 and lower(login) = lower($2) and state = 'pending')",
@@ -1309,7 +1328,7 @@ pub(crate) async fn create_person_request(
     .bind(ciphertext)
     .bind(nonce)
     .bind(key_version)
-    .bind(guard.principal_id)
+    .bind(principal_id)
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| {
@@ -1321,15 +1340,14 @@ pub(crate) async fn create_person_request(
     })?;
 
     let request_id: sqlx::types::Uuid = row.get("id");
-    insert_audit_event(
-        &mut tx,
-        guard.principal_id,
-        "person.create.requested",
-        &request_id.to_string(),
-    )
-    .await
-    .map_err(|error| PeopleError::Database(error.to_string()))?;
+    insert_audit_event(&mut tx, principal_id, "person.create.requested", &request_id.to_string())
+        .await
+        .map_err(|error| PeopleError::Database(error.to_string()))?;
+    crate::wakeups::notify_dispatch(&mut tx, crate::wakeups::TOPIC_PEOPLE_CREATE)
+        .await
+        .map_err(|error| PeopleError::Database(error.to_string()))?;
     tx.commit().await.map_err(|error| PeopleError::Database(error.to_string()))?;
+    wakeups.publish_dispatch(crate::wakeups::TOPIC_PEOPLE_CREATE);
 
     Ok((
         StatusCode::ACCEPTED,
@@ -1784,7 +1802,15 @@ async fn decide_person_request(
     insert_audit_event(&mut tx, principal_id, decision.audit_action(), &request_id.to_string())
         .await
         .map_err(|error| PeopleError::Database(error.to_string()))?;
+    if matches!(decision, PersonDecision::Approve) {
+        crate::wakeups::notify_dispatch(&mut tx, crate::wakeups::TOPIC_PEOPLE_CREATE)
+            .await
+            .map_err(|error| PeopleError::Database(error.to_string()))?;
+    }
     tx.commit().await.map_err(|error| PeopleError::Database(error.to_string()))?;
+    if matches!(decision, PersonDecision::Approve) {
+        state.wakeups.publish_dispatch(crate::wakeups::TOPIC_PEOPLE_CREATE);
+    }
 
     load_person_request_card(&state.pool, request_id)
         .await?
@@ -2150,7 +2176,11 @@ pub(crate) async fn retire_person(
     insert_audit_event(&mut tx, guard.principal_id, audit_action, &person_id.to_string())
         .await
         .map_err(|error| PeopleError::Database(error.to_string()))?;
+    crate::wakeups::notify_dispatch(&mut tx, crate::wakeups::TOPIC_OFFBOARDING)
+        .await
+        .map_err(|error| PeopleError::Database(error.to_string()))?;
     tx.commit().await.map_err(|error| PeopleError::Database(error.to_string()))?;
+    state.wakeups.publish_dispatch(crate::wakeups::TOPIC_OFFBOARDING);
 
     let retirement = load_person_retirement(&state.pool, person_id)
         .await?

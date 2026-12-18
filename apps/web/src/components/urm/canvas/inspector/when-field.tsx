@@ -18,6 +18,8 @@ import type { ReferenceGroup } from './references';
 import type { EditorAction } from '../model/editor-state';
 import { SaveGuardContext } from './save-guard';
 import type { RunFormField } from './types';
+import { EnumSelect } from '@/components/forms/enum-select';
+import { optionsWithCurrent } from '@/components/forms/enum-select-options';
 
 function operatorLabel(operator: WhenOperator, t: ReturnType<typeof useText>): string {
   switch (operator) {
@@ -32,6 +34,19 @@ function operatorLabel(operator: WhenOperator, t: ReturnType<typeof useText>): s
     default:
       return operator;
   }
+}
+
+function operatorOptions(
+  field: RunFormField,
+  current: WhenOperator,
+  t: ReturnType<typeof useText>,
+) {
+  const operators = whenOperators(field);
+  return optionsWithCurrent({
+    choices: operators,
+    current,
+    labels: operators.map((entry) => operatorLabel(entry, t)),
+  });
 }
 
 function WhenLiteralControl({
@@ -54,33 +69,23 @@ function WhenLiteralControl({
   const enumValues = Array.isArray(schema?.enum) ? schema.enum : [];
   const labels = schema ? enumLabels(schema) : undefined;
   const boolean = field.schema?.type === 'boolean';
-  if (boolean || enumValues.length > 0)
+  if (boolean || enumValues.length > 0) {
+    const values = boolean ? ['True', 'False'] : enumValues.map(String);
+    const titles = boolean
+      ? [t('canvasWhenTrue'), t('canvasWhenFalse')]
+      : values.map((entry, row) => labels?.[row] ?? entry);
+    const literalChoice = optionsWithCurrent({ choices: values, current: value, labels: titles });
     return (
-      <select
-        aria-label={label}
-        className="h-8 rounded-md border border-input bg-background px-2"
+      <EnumSelect
+        options={literalChoice.options}
+        labels={literalChoice.labels}
         value={value}
-        onChange={(event) => {
-          onChange(event.target.value);
-        }}
-      >
-        <option value="" disabled>
-          —
-        </option>
-        {boolean ? (
-          <>
-            <option value="True">{t('canvasWhenTrue')}</option>
-            <option value="False">{t('canvasWhenFalse')}</option>
-          </>
-        ) : (
-          enumValues.map((entry, row) => (
-            <option key={String(entry)} value={String(entry)}>
-              {labels?.[row] ?? String(entry)}
-            </option>
-          ))
-        )}
-      </select>
+        onChange={onChange}
+        label={label}
+        placeholder="—"
+      />
     );
+  }
   const numeric = field.schema?.type === 'number' || field.schema?.type === 'integer';
   return (
     <Input
@@ -142,6 +147,7 @@ export function WhenField({
   };
   const operator =
     parsed?.operator ?? operatorChoice ?? (field ? whenOperators(field)[0] : '==') ?? '==';
+  const operatorChoices = field ? operatorOptions(field, operator, t) : { options: [], labels: [] };
   const persistedLiteral = whenLiteralText(parsed?.literal);
   const literalValue = draft?.source === value ? draft.value : persistedLiteral;
   const invalid = draft?.source === value && !draft.valid;
@@ -180,15 +186,19 @@ export function WhenField({
           <div className="flex flex-col gap-2" aria-label={label}>
             <label className="flex flex-col gap-1 text-xs">
               {t('canvasWhenField')}
-              <select
-                aria-label={`${label}: ${t('canvasWhenField')}`}
-                className="h-8 rounded-md border border-input bg-background px-2"
+              <EnumSelect
+                options={fields.map((entry) => entry.name)}
+                labels={fields.map((entry) =>
+                  typeof entry.schema?.title === 'string' ? entry.schema.title : entry.name,
+                )}
                 value={field.name}
-                onChange={(event) => {
-                  setFieldName(event.target.value);
+                label={`${label}: ${t('canvasWhenField')}`}
+                placeholder={t('canvasWhenField')}
+                onChange={(next) => {
+                  setFieldName(next);
                   setDraft(null);
                   setOperatorChoice(null);
-                  const nextField = fields.find((entry) => entry.name === event.target.value);
+                  const nextField = fields.find((entry) => entry.name === next);
                   if (!nextField) return;
                   const initial = initialWhenLiteral(nextField);
                   const literal = whenLiteral(nextField, initial);
@@ -198,31 +208,21 @@ export function WhenField({
                       serializeWhen({ field: nextField.name, operator: nextOperator, literal }),
                     );
                 }}
-              >
-                {fields.map((entry) => (
-                  <option key={entry.name} value={entry.name}>
-                    {typeof entry.schema?.title === 'string' ? entry.schema.title : entry.name}
-                  </option>
-                ))}
-              </select>
+              />
             </label>
             <label className="flex flex-col gap-1 text-xs">
               {t('canvasWhenOperator')}
-              <select
-                aria-label={`${label}: ${t('canvasWhenOperator')}`}
-                className="h-8 rounded-md border border-input bg-background px-2"
+              <EnumSelect
+                options={operatorChoices.options}
+                labels={operatorChoices.labels}
                 value={operator}
-                onChange={(event) => {
-                  setOperatorChoice(event.target.value as WhenOperator);
-                  emit(event.target.value as WhenOperator, literalValue);
+                label={`${label}: ${t('canvasWhenOperator')}`}
+                placeholder={t('canvasWhenOperator')}
+                onChange={(next) => {
+                  setOperatorChoice(next as WhenOperator);
+                  emit(next as WhenOperator, literalValue);
                 }}
-              >
-                {whenOperators(field).map((op) => (
-                  <option key={op} value={op}>
-                    {operatorLabel(op, t)}
-                  </option>
-                ))}
-              </select>
+              />
             </label>
             <label className="flex flex-col gap-1 text-xs">
               {t('canvasWhenValue')}

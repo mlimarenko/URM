@@ -1,7 +1,17 @@
 import type { ProcessBody } from '@/api';
 import { schemaObject } from '@/components/forms/schema-model';
 
-const NODE_TYPES = new Set(['action', 'condition', 'wait', 'set', 'subflow', 'approval', 'form']);
+const NODE_TYPES = new Set([
+  'action',
+  'condition',
+  'wait',
+  'set',
+  'subflow',
+  'approval',
+  'form',
+  'parallel',
+  'join',
+]);
 
 export function isProcessRetry(value: unknown): boolean {
   const retry = schemaObject(value);
@@ -35,6 +45,7 @@ function isValidNodeProperties(node: Record<string, unknown>): boolean {
   const ui = schemaObject(node.ui);
   if (node.ui !== undefined && (!ui || typeof ui.x !== 'number' || typeof ui.y !== 'number'))
     return false;
+  if (node.wait_for !== undefined && node.wait_for !== 'all') return false;
   return !(node.form !== undefined && !currentLaunchForm(node.form));
 }
 

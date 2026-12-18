@@ -45,10 +45,12 @@ export function brandColorForeground(color: string): string | undefined {
 /** Cached accent pairs let the boot script paint the stored branding before the API answers. */
 export const BRANDING_STORAGE_KEY = 'urm.branding.colors';
 
-export function cacheBrandingColors(colors: BrandingColors & {
-  light_foreground: string;
-  dark_foreground: string;
-}): void {
+export function cacheBrandingColors(
+  colors: BrandingColors & {
+    light_foreground: string;
+    dark_foreground: string;
+  },
+): void {
   try {
     window.localStorage.setItem(
       BRANDING_STORAGE_KEY,
@@ -63,4 +65,3 @@ export function cacheBrandingColors(colors: BrandingColors & {
     // A disabled storage quota must not break the session.
   }
 }
-

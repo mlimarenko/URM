@@ -49,9 +49,13 @@ export function GraphSearch({
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  const highlighted = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    if (open) inputRef.current?.focus();
+    if (!open || document.activeElement === inputRef.current) return;
+    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    inputRef.current?.focus({ preventScroll: true });
   }, [open]);
 
   const results = useMemo(() => {
@@ -60,6 +64,17 @@ export function GraphSearch({
     return nodes.filter((node) => haystack(node, language, catalog).includes(needle)).slice(0, 8);
   }, [nodes, query, language, catalog]);
 
+  const activeIndex = Math.min(active, Math.max(results.length - 1, 0));
+  useEffect(() => {
+    const item = highlighted.current;
+    const list = item?.closest('ul');
+    if (!item || !list) return;
+    const bottom = item.offsetTop + item.offsetHeight;
+    if (item.offsetTop < list.scrollTop) list.scrollTop = item.offsetTop;
+    else if (bottom > list.scrollTop + list.clientHeight)
+      list.scrollTop = bottom - list.clientHeight;
+  }, [activeIndex, results, open]);
+
   if (!open) return null;
 
   const choose = (id: string): void => {
@@ -67,12 +82,17 @@ export function GraphSearch({
     onClose();
   };
 
-  const activeIndex = Math.min(active, Math.max(results.length - 1, 0));
+  const dismiss = () => {
+    onClose();
+    opener.current?.focus({ preventScroll: true });
+  };
 
   return (
     <div
+      role="search"
+      aria-label={t('canvasSearchAria')}
       data-testid="graph-search"
-      className="absolute left-1/2 top-3 z-20 w-72 -translate-x-1/2 rounded-md border border-border bg-popover shadow-md"
+      className="absolute left-1/2 top-2 z-20 flex max-h-[calc(100%-1rem)] w-72 max-w-[calc(100%-1rem)] -translate-x-1/2 flex-col rounded-md border border-border bg-popover shadow-md"
     >
       <label className="flex items-center gap-2 border-b border-border px-2.5 py-2">
         <Search className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -89,33 +109,37 @@ export function GraphSearch({
           onKeyDown={(event) => {
             if (event.key === 'ArrowDown') {
               event.preventDefault();
-              setActive((current) => Math.min(current + 1, results.length - 1));
+              setActive(Math.min(activeIndex + 1, Math.max(0, results.length - 1)));
             } else if (event.key === 'ArrowUp') {
               event.preventDefault();
-              setActive((current) => Math.max(current - 1, 0));
+              setActive(Math.max(activeIndex - 1, 0));
             } else if (event.key === 'Enter') {
               event.preventDefault();
               const choice = results[activeIndex];
               if (choice) choose(choice.id);
             } else if (event.key === 'Escape') {
               event.preventDefault();
-              onClose();
+              dismiss();
             }
           }}
-          className="w-full rounded-sm bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
+          className="min-w-0 flex-1 rounded-sm bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
         />
       </label>
-      <ul className="max-h-56 overflow-y-auto p-1">
+      <ul className="relative max-h-56 overflow-y-auto p-1">
         {results.length === 0 ? (
           <li className="px-2 py-1.5 text-xs text-muted-foreground">{t('canvasSearchEmpty')}</li>
         ) : (
           results.map((node, index) => (
             <li key={node.id}>
               <button
+                ref={index === activeIndex ? highlighted : undefined}
                 type="button"
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') dismiss();
+                }}
                 data-testid={`graph-search-result-${node.id}`}
                 className={cn(
-                  'flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm',
+                  'flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm max-lg:min-h-[44px]',
                   index === activeIndex ? 'bg-accent text-accent-foreground' : 'text-foreground',
                 )}
                 onMouseEnter={() => {
@@ -127,7 +151,7 @@ export function GraphSearch({
               >
                 <span className="min-w-0 flex-1">
                   <span
-                    className="block truncate text-sm"
+                    className="block wrap-anywhere text-sm"
                     title={nodeDisplayLabel(node, language, catalog)}
                   >
                     {nodeDisplayLabel(node, language, catalog)}

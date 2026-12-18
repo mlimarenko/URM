@@ -367,7 +367,7 @@
       "name": "unknown node type",
       "code": "unknown_node_type",
       "path": "/nodes/0/type",
-      "message": "node 'a' has unknown type 'frobnicate'; known types: action, condition, wait, set, subflow, approval, form",
+      "message": "node 'a' has unknown type 'frobnicate'; known types: action, condition, wait, set, subflow, approval, form, parallel, join",
       "body": {
         "schema_version": 1,
         "start": "a",

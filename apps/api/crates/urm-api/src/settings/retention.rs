@@ -857,7 +857,7 @@ mod tests {
             .execute(&pool)
             .await
             .expect("revoke");
-        let result = run_batch(&pool, &auth, OffsetDateTime::now_utc(), observed).await;
+        let result = run_batch(&pool, auth, OffsetDateTime::now_utc(), observed).await;
         let runs_unmarked: bool = sqlx::query_scalar(
             "select not exists(select 1 from run_payload_cleanup where run_id=any($1))",
         )
@@ -901,7 +901,7 @@ mod tests {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!("create function {trigger}() returns trigger language plpgsql as $$ begin raise exception 'fixture audit rejected'; end; $$; create trigger {trigger} before insert on audit_event for each row when (new.run_id='{rejected}'::uuid and new.action='run.data.cleaned') execute function {trigger}();")))
             .execute(&pool).await.expect("narrow audit failure fixture");
         sqlx::query("update retention_policy set next_due_at=clock_timestamp()-interval '1 second' where singleton").execute(&pool).await.expect("due");
-        let result = run_batch(&pool, &auth, OffsetDateTime::now_utc(), observed).await;
+        let result = run_batch(&pool, auth, OffsetDateTime::now_utc(), observed).await;
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "drop trigger {trigger} on audit_event; drop function {trigger}();"
         )))
@@ -947,12 +947,12 @@ mod tests {
         let cursor = batch.cursor;
         sqlx::query("update retention_policy set cursor_finished_at=$1,cursor_run_id=$2,next_due_at=clock_timestamp()-interval '1 second' where singleton")
             .bind(cursor).bind(Uuid::nil()).execute(&pool).await.expect("retry due");
-        let retry = run_batch(&pool, &auth, OffsetDateTime::now_utc(), observed).await;
+        let retry = run_batch(&pool, auth, OffsetDateTime::now_utc(), observed).await;
         let counts: Vec<i64> = sqlx::query_scalar("select count(*) from audit_event where run_id=any($1) and action='run.data.cleaned' group by run_id order by run_id")
             .bind(vec![runs[0].0,runs[1].0]).fetch_all(&pool).await.expect("audit counts");
         sqlx::query("update retention_policy set payload_days=null,log_days=36500,output_days=36500,cursor_finished_at=$1,cursor_run_id=$2,next_due_at=clock_timestamp()-interval '1 second' where singleton")
             .bind(cursor).bind(Uuid::nil()).execute(&pool).await.expect("log and output policy");
-        let other_classes = run_batch(&pool, &auth, OffsetDateTime::now_utc(), observed).await;
+        let other_classes = run_batch(&pool, auth, OffsetDateTime::now_utc(), observed).await;
         let erased: bool = sqlx::query_scalar("select bool_and(detail is null and inputs is null and outputs is null) from run_step_attempt where step_id=any($1)")
             .bind(vec![runs[0].1,runs[1].1]).fetch_one(&pool).await.expect("all classes erased");
         let final_counts: Vec<i64> = sqlx::query_scalar("select count(*) from audit_event where run_id=any($1) and action='run.data.cleaned' group by run_id order by run_id")

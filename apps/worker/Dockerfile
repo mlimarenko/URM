@@ -64,7 +64,7 @@ RUN if [ "$URM_WORKER_INSTALL_DEV" = "1" ]; then \
     fi
 
 
-FROM python@sha256:7c61056e61ac89e852de05f3dc6fa51a6dd2181797bceed46aa725dd7cb2cd3b AS runtime
+FROM python:3.13-slim-trixie AS runtime
 
 # Ревизия сборки: image:worker:build передаёт URM_GIT_REVISION как build-arg.
 # Её читает logging.py и пишет полем release в каждую строку лога; без аргумента

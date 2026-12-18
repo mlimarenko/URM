@@ -27,14 +27,20 @@ def _config() -> WorkerConfig:
     return WorkerConfig(health_listen="127.0.0.1:0", log_level="debug")
 
 
+class _StubScheduleHandle:
+    async def delete(self) -> None:
+        return None
+
+
 class _StubClient:
     """Temporal-клиент ровно в том объёме, который трогает старт: завести
-    расписание. Настоящие расписания проверяются в ``test_sync.py`` над
-    фиктивным клиентом, а здесь важно лишь, чтобы ``main()`` не считал клиент
-    ``None`` при сверке расписаний."""
+    расписание и удалить устаревшее."""
 
     async def create_schedule(self, *_args: object, **_kwargs: object) -> None:
         return None
+
+    def get_schedule_handle(self, _schedule_id: str) -> _StubScheduleHandle:
+        return _StubScheduleHandle()
 
 
 @pytest.fixture(autouse=True)
@@ -48,7 +54,10 @@ def _no_temporal() -> Iterator[None]:
         del config
         yield _StubClient()
 
-    with patch("urm_worker.runner.workflow_worker", no_worker):
+    with (
+        patch("urm_worker.runner.workflow_worker_pools", no_worker),
+        patch("urm_worker.runner._MANIFEST_RETRY_DELAYS", ()),
+    ):
         yield
 
 
@@ -113,7 +122,7 @@ def test_temporal_worker_is_held_open_around_registration_and_shutdown(
         stop = asyncio.Event()
         stop.set()
         with (
-            patch("urm_worker.runner.workflow_worker", fake_worker),
+            patch("urm_worker.runner.workflow_worker_pools", fake_worker),
             patch("urm_worker.runner.register_manifest", fake_registration),
             patch("urm_worker.runner.sync_catalog", fake_catalog_sync),
         ):

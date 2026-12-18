@@ -140,17 +140,13 @@ it('edits typed child inputs and requires confirmation before clearing bindings 
   await userEvent.clear(count);
   await userEvent.type(count, '8');
   expect(screen.getByTestId('body')).toHaveTextContent('"count":8');
-  await userEvent.selectOptions(
-    screen.getByRole('combobox', { name: 'Дочерний процесс' }),
-    'second',
-  );
+  await userEvent.click(screen.getByRole('combobox', { name: 'Дочерний процесс' }));
+  await userEvent.click(screen.getByRole('option', { name: 'second (second)' }));
   expect(screen.getByRole('dialog')).toHaveTextContent('все текущие входы будут удалены');
   await userEvent.click(screen.getByRole('button', { name: 'Отмена' }));
   expect(screen.getByTestId('body')).toHaveTextContent('"count":8');
-  await userEvent.selectOptions(
-    screen.getByRole('combobox', { name: 'Дочерний процесс' }),
-    'second',
-  );
+  await userEvent.click(screen.getByRole('combobox', { name: 'Дочерний процесс' }));
+  await userEvent.click(screen.getByRole('option', { name: 'second (second)' }));
   await userEvent.click(screen.getByRole('button', { name: 'Сменить и очистить входы' }));
   expect(screen.getByTestId('body')).toHaveTextContent('"template":"second"');
   expect(screen.getByTestId('body')).toHaveTextContent('"inputs":{}');

@@ -134,6 +134,7 @@ class ActionContext:
     account_resolution: Callable[[Mapping[str, Any]], Awaitable[ResolvedAccount]] | None = None
     resource_operation: Callable[[uuid.UUID], Awaitable[ResourceExecutionReceipt]] | None = None
     resource_plan: Callable[[ResourceOperationIntent], Awaitable[ResourcePlanReceipt]] | None = None
+    prior_outputs: dict[str, Any] | None = None
 
     async def secret(self, ref: SecretRef) -> Secret:
         """Разрешить ссылку через резолвер. Значение не логируется здесь и

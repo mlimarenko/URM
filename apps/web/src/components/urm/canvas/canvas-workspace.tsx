@@ -13,7 +13,8 @@ import {
 } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useBlocker } from '@tanstack/react-router';
-import { Plus, Save, X } from 'lucide-react';
+import { AlertTriangle, Plus, Save, X } from 'lucide-react';
+import { toast } from 'sonner';
 import {
   api,
   type ActionDefinition,
@@ -39,7 +40,7 @@ import {
 } from '@/components/ui/dialog';
 import { useText } from '@/i18n/messages';
 import { Canvas } from './canvas';
-import { CanvasHistoryControls } from './canvas-toolbar';
+import { CanvasHistoryControls, CanvasViewModeToggle } from './canvas-toolbar';
 import type { RunStepStatus } from './canvas-node';
 import { useNarrowLayout } from './hooks/use-narrow-layout';
 import { BlockInspector } from './inspector/block-inspector';
@@ -57,7 +58,8 @@ import {
 import { BlockPalette, type PaletteBlock } from './palette';
 import { NodeList } from './node-list';
 import { NarrowInspectorSheet } from './narrow-inspector-sheet';
-import { bodyToDoc, docToBody } from './model/body-layout';
+import { bodyToDoc, docToBody, type PlaceBlock } from './model/body-layout';
+import { indexViolations, validateGraphBody } from './model/diagnostics';
 import {
   canRedo,
   canUndo,
@@ -66,7 +68,7 @@ import {
   type EditorAction,
   type EditorState,
 } from './model/editor-state';
-import { COLUMN_GAP, emptySelection } from './model/types';
+import { emptySelection } from './model/types';
 
 /**
  * Оболочка конструктора процесса: собирает палитру, холст и инспектор в одну
@@ -97,15 +99,6 @@ function sameBody(a: ProcessBody, b: ProcessBody): boolean {
   return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
 }
 
-/** Graph and requested side panels share one bounded work area. */
-function WorkspaceShell({ children }: Readonly<{ children: ReactNode }>) {
-  return (
-    <div className="flex h-[min(60dvh,560px)] min-h-[360px] overflow-hidden rounded-md border border-border bg-card">
-      {children}
-    </div>
-  );
-}
-
 /** Contextual properties occupy space only after a block or connection is selected. */
 function InspectorAside({
   onClose,
@@ -133,83 +126,6 @@ function InspectorAside({
       />
       <div className="min-h-0 min-w-0 flex-1 overflow-y-auto p-3 scrollbar-thin">{children}</div>
     </aside>
-  );
-}
-
-/** Locked graphs allow inspection and catalogue browsing, never mutation. */
-function ReadOnlyWorkspace({
-  state,
-  catalog,
-  dispatch,
-  violations,
-  statuses,
-  narrow,
-  hasSelection,
-  inspector,
-  saving,
-}: Readonly<{
-  state: EditorState;
-  catalog: readonly ActionDefinition[] | undefined;
-  dispatch: Dispatch<EditorAction>;
-  violations?: readonly Violation[] | undefined;
-  statuses?: Readonly<Record<string, RunStepStatus>> | undefined;
-  narrow: boolean;
-  hasSelection: boolean;
-  inspector: ReactNode;
-  saving: boolean;
-}>) {
-  const t = useText();
-  const readOnlyCanvas = (
-    <Canvas
-      catalog={catalog}
-      state={state}
-      dispatch={dispatch}
-      violations={violations}
-      readOnly
-      statuses={statuses}
-      className={narrow ? 'h-full' : undefined}
-    />
-  );
-  const disabledInspector = (
-    <fieldset disabled className="m-0 min-w-0 border-0 p-0">
-      {inspector}
-    </fieldset>
-  );
-  return (
-    <div aria-busy={saving} className="flex min-h-0 flex-col gap-2">
-      <output className="text-xs text-muted-foreground">
-        {t(saving ? 'saving' : 'workspacePublishedHint')}
-      </output>
-      {narrow ? (
-        <>
-          <NodeList
-            readOnly
-            catalog={catalog}
-            body={state.doc.body}
-            selection={state.selection}
-            violations={violations}
-            dispatch={dispatch}
-          />
-          <div className="h-56 shrink-0">{readOnlyCanvas}</div>
-          <InspectorSheet open={hasSelection} dispatch={dispatch}>
-            {disabledInspector}
-          </InspectorSheet>
-        </>
-      ) : (
-        <WorkspaceShell>
-          {readOnlyCanvas}
-          {hasSelection ? (
-            <InspectorAside
-              onClose={() => {
-                dispatch({ type: 'setSelection', selection: emptySelection() });
-              }}
-            >
-              {disabledInspector}
-            </InspectorAside>
-          ) : null}
-        </WorkspaceShell>
-      )}
-    </div>
   );
 }
 
@@ -244,15 +160,22 @@ export interface ProcessWorkspaceProps {
   violations?: readonly Violation[] | undefined;
   readOnly?: boolean | undefined;
   statuses?: Readonly<Record<string, RunStepStatus>> | undefined;
+  onSelectNode?: ((nodeId: string) => void) | undefined;
   onSave?: ((body: ProcessBody) => void) | undefined;
   saving?: boolean | undefined;
   onDirtyChange?: ((dirty: boolean) => void) | undefined;
 }
 
-/** Editable layout: narrow toolbar/list vs. desktop palette/canvas/aside. */
-function EditableWorkspace(
+/** Keep the same canvas and camera when side panels become sheets. */
+function GraphWorkspace(
   props: Readonly<{
+    placementRef: RefObject<PlaceBlock | null>;
     narrow: boolean;
+    readOnly: boolean;
+    viewMode: 'diagram' | 'list';
+    onChangeViewMode: (mode: 'diagram' | 'list') => void;
+    onValidate: (() => void) | undefined;
+    onSelectNode?: ((nodeId: string) => void) | undefined;
     state: EditorState;
     catalog: readonly ActionDefinition[] | undefined;
     dispatch: Dispatch<EditorAction>;
@@ -262,28 +185,17 @@ function EditableWorkspace(
     hasSelection: boolean;
     inspector: ReactNode;
     onSave?: (() => void) | undefined;
-    saving: boolean;
     palettePane: ReactNode;
     onOpenPalette: () => void;
     onCloseInspector: () => void;
   }>,
 ) {
   const t = useText();
-  const saveButton = props.onSave ? (
-    <Button
-      type="button"
-      variant="default"
-      size="sm"
-      onClick={props.onSave}
-      disabled={props.saving}
-    >
-      <Save className="size-3.5" aria-hidden="true" />
-      {`${t('canvasSave')} · ${t('processDraft')}`}
-    </Button>
-  ) : null;
-  if (props.narrow) {
-    return (
-      <div className="flex min-h-0 flex-col gap-3">
+  const { narrow, readOnly, viewMode } = props;
+  const showDesktopList = !narrow && viewMode === 'list';
+  return (
+    <>
+      {narrow && !readOnly ? (
         <div className="flex flex-wrap items-center gap-2">
           <CanvasHistoryControls
             canUndo={canUndo(props.state) && !props.renamePending}
@@ -305,58 +217,86 @@ function EditableWorkspace(
             <Plus className="size-3.5" aria-hidden="true" />
             {t('canvasOpenPalette')}
           </Button>
-          {saveButton}
+          {props.onSave ? (
+            <Button type="button" size="sm" onClick={props.onSave}>
+              <Save className="size-3.5" aria-hidden="true" />
+              {`${t('canvasSave')} · ${t('processDraft')}`}
+            </Button>
+          ) : null}
         </div>
-
-        <fieldset disabled={props.renamePending} className="m-0 min-w-0 border-0 p-0">
-          <NodeList
-            catalog={props.catalog}
-            body={props.state.doc.body}
-            selection={props.state.selection}
-            violations={props.violations}
-            dispatch={props.dispatch}
-          />
-        </fieldset>
-
-        <div className="h-56 shrink-0">
+      ) : null}
+      <div
+        className={`flex min-w-0 shrink-0 overflow-hidden rounded-lg border border-border bg-card ${
+          narrow ? 'h-[clamp(360px,65dvh,600px)]' : 'h-[max(520px,calc(100dvh-14.5rem))]'
+        }`}
+      >
+        {!readOnly && !narrow && props.palettePane ? (
+          <fieldset disabled={props.renamePending} className="m-0 min-w-0 border-0 p-0">
+            {props.palettePane}
+          </fieldset>
+        ) : null}
+        {showDesktopList ? (
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
+              <CanvasViewModeToggle viewMode={viewMode} onChange={props.onChangeViewMode} />
+              {!readOnly && props.onSave ? (
+                <Button type="button" size="sm" onClick={props.onSave}>
+                  <Save className="size-4" aria-hidden="true" />
+                  {`${t('canvasSave')} · ${t('processDraft')}`}
+                </Button>
+              ) : null}
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto p-3">
+              <NodeList
+                readOnly={readOnly}
+                catalog={props.catalog}
+                body={props.state.doc.body}
+                selection={props.state.selection}
+                dispatch={props.dispatch}
+                violations={props.violations}
+              />
+            </div>
+          </div>
+        ) : (
           <Canvas
+            placementRef={props.placementRef}
+            editingLocked={props.renamePending}
             catalog={props.catalog}
             state={props.state}
             dispatch={props.dispatch}
             violations={props.violations}
-            readOnly
+            readOnly={readOnly || narrow}
             statuses={props.statuses}
-            className="h-full rounded-md border"
+            viewMode={narrow ? undefined : viewMode}
+            onToggleViewMode={narrow ? undefined : props.onChangeViewMode}
+            onValidate={props.onValidate}
+            onSelectNode={props.onSelectNode}
+            onSave={props.onSave}
+            onOpenPalette={props.onOpenPalette}
           />
-        </div>
-
-        <InspectorSheet open={props.hasSelection} dispatch={props.dispatch}>
-          {props.inspector}
-        </InspectorSheet>
+        )}
+        {!narrow && props.hasSelection ? (
+          <InspectorAside onClose={props.onCloseInspector}>{props.inspector}</InspectorAside>
+        ) : null}
       </div>
-    );
-  }
-  return (
-    <WorkspaceShell>
-      {props.palettePane ? (
-        <fieldset disabled={props.renamePending} className="m-0 min-w-0 border-0 p-0">
-          {props.palettePane}
-        </fieldset>
+      {narrow ? (
+        <>
+          <fieldset disabled={props.renamePending} className="m-0 min-w-0 border-0 p-0">
+            <NodeList
+              readOnly={readOnly}
+              catalog={props.catalog}
+              body={props.state.doc.body}
+              selection={props.state.selection}
+              dispatch={props.dispatch}
+              violations={props.violations}
+            />
+          </fieldset>
+          <InspectorSheet open={props.hasSelection} dispatch={props.dispatch}>
+            {props.inspector}
+          </InspectorSheet>
+        </>
       ) : null}
-      <Canvas
-        editingLocked={props.renamePending}
-        catalog={props.catalog}
-        state={props.state}
-        dispatch={props.dispatch}
-        violations={props.violations}
-        statuses={props.statuses}
-        onSave={props.onSave}
-        onOpenPalette={props.onOpenPalette}
-      />
-      {props.hasSelection ? (
-        <InspectorAside onClose={props.onCloseInspector}>{props.inspector}</InspectorAside>
-      ) : null}
-    </WorkspaceShell>
+    </>
   );
 }
 
@@ -571,19 +511,6 @@ async function requestRenameWithGuards(
   return rename(id, nextId, name);
 }
 
-/** Anchor a new block after the selection or the last node, one column over. */
-function nextBlockPlacement(
-  doc: EditorState['doc'],
-  block: PaletteBlock,
-  selectedId: string | null,
-): { x: number; y: number } {
-  const anchorId = block.after ?? selectedId;
-  const anchor = anchorId ? doc.positions[anchorId] : undefined;
-  const last = doc.body.nodes.at(-1);
-  const base = anchor ?? (last ? doc.positions[last.id] : undefined) ?? { x: 0, y: 0 };
-  return { x: base.x + COLUMN_GAP, y: base.y };
-}
-
 /** Catalog form schemas keyed by node id; inline forms carry their own schema. */
 function buildLateFormSchemas(
   nodes: readonly ProcessNode[],
@@ -626,6 +553,7 @@ export function ProcessWorkspace({
   violations,
   readOnly: viewOnly = false,
   statuses,
+  onSelectNode,
   onSave,
   saving = false,
   onDirtyChange,
@@ -635,7 +563,9 @@ export function ProcessWorkspace({
   // existing read-only owner until it settles, retaining dirty/navigation state.
   const readOnly = viewOnly || saving;
   const { can } = useSession();
-  const measuredNarrow = useNarrowLayout();
+  const workspace = useRef<HTMLDivElement>(null);
+  const placementRef = useRef<PlaceBlock>(null);
+  const { narrow: measuredNarrow, paletteDialog } = useNarrowLayout(workspace);
   const [state, dispatch] = useReducer(editorReducer, body, initialEditorState);
   // The rename owner tracks writes synchronously, so awaited save guards
   // serialize the committed response rather than the previous React render.
@@ -752,6 +682,36 @@ export function ProcessWorkspace({
   }, [dirty]);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [viewMode, setViewMode] = useState<'diagram' | 'list'>('diagram');
+  const [localViolations, setLocalViolations] = useState<Violation[]>([]);
+
+  const activeViolations = useMemo(() => {
+    const server = violations ?? [];
+    if (localViolations.length === 0) return server;
+    const seen = new Set(server.map((item) => `${item.path}:${item.code}`));
+    return [...server, ...localViolations.filter((item) => !seen.has(`${item.path}:${item.code}`))];
+  }, [localViolations, violations]);
+
+  const diagnosticSummary = useMemo(
+    () => indexViolations(activeViolations, state.doc.body),
+    [activeViolations, state.doc.body],
+  );
+
+  const handleValidate = useCallback(() => {
+    const found = validateGraphBody(docToBody(state.doc));
+    setLocalViolations(found);
+    if (found.length === 0 && (violations ?? []).length === 0) {
+      toast.success(t('canvasValidOk'));
+      return;
+    }
+    const first = found[0] ?? violations?.[0];
+    if (first?.node_id) {
+      trackedDispatch({
+        type: 'setSelection',
+        selection: { nodeIds: [first.node_id], edgeIndexes: [] },
+      });
+    }
+  }, [state.doc, t, trackedDispatch, violations]);
 
   const saveInFlight = useRef<Promise<void> | null>(null);
   const saveEnvironment = useRef<SaveEnvironment>({ body, readOnly, onSave });
@@ -790,12 +750,15 @@ export function ProcessWorkspace({
   const { selectedId, hasSelection } = workspaceSelection(state.selection);
 
   const addBlock = (block: PaletteBlock) => {
+    const place = placementRef.current;
+    const anchor = block.after ?? selectedId ?? state.doc.body.nodes.at(-1)?.id;
+    if (!place) return;
     trackedDispatch({
       type: 'addNode',
       kind: block.kind,
       ...(block.action === undefined ? {} : { action: block.action }),
       after: block.after,
-      at: nextBlockPlacement(state.doc, block, selectedId),
+      ...(state.doc.layout === 'auto' ? {} : { at: place(anchor) }),
     });
   };
 
@@ -810,7 +773,7 @@ export function ProcessWorkspace({
         <RenameNodeContext.Provider value={renameContextValue}>
           <fieldset
             ref={inspectorElement}
-            disabled={renameState.pending}
+            disabled={readOnly || renameState.pending}
             aria-busy={renameState.pending}
             className="m-0 min-w-0 border-0 p-0"
           >
@@ -822,7 +785,7 @@ export function ProcessWorkspace({
             })}
             <BlockInspector
               selection={state.selection}
-              violations={violations ?? []}
+              violations={activeViolations}
               body={state.doc.body}
               catalog={catalog}
               secretNames={secretNames}
@@ -883,17 +846,18 @@ export function ProcessWorkspace({
       />
     </div>
   );
-  const palettePane = paletteOpen ? (
-    <PalettePane
-      catalog={catalog}
-      selectedId={selectedId}
-      readOnly={readOnly}
-      onAdd={addBlock}
-      onClose={() => {
-        setPaletteOpen(false);
-      }}
-    />
-  ) : null;
+  const palettePane =
+    !readOnly && paletteOpen && !paletteDialog ? (
+      <PalettePane
+        catalog={catalog}
+        selectedId={selectedId}
+        readOnly={readOnly}
+        onAdd={addBlock}
+        onClose={() => {
+          setPaletteOpen(false);
+        }}
+      />
+    ) : null;
 
   const leaveDialog = (
     <LeaveDialog
@@ -908,68 +872,98 @@ export function ProcessWorkspace({
     />
   );
 
-  if (readOnly) {
-    return (
-      <div className="flex min-w-0 flex-col gap-2">
-        {processControls}
-        <ReadOnlyWorkspace
-          catalog={actions.data}
-          state={state}
-          dispatch={trackedDispatch}
-          violations={violations}
-          statuses={statuses}
-          narrow={narrow}
-          hasSelection={hasSelection}
-          inspector={inspector}
-          saving={saving}
-        />
-        {leaveDialog}
-      </div>
-    );
-  }
-
-  const toolbarSave = onSave
-    ? () => {
-        void performSave();
-      }
-    : undefined;
+  const toolbarSave =
+    onSave && !readOnly
+      ? () => {
+          void performSave();
+        }
+      : undefined;
 
   return (
     <div
-      aria-busy={renameState.pending}
+      ref={workspace}
+      aria-busy={saving || renameState.pending}
       className="m-0 flex min-h-0 min-w-0 flex-col gap-2 border-0 p-0"
     >
       {renameState.error ? <p role="alert">{t('inspectorRenameFailed')}</p> : null}
       <fieldset disabled={renameState.pending} className="m-0 min-w-0 border-0 p-0">
         {processControls}
       </fieldset>
-      {dirty ? (
+      {readOnly ? (
+        <output className="text-xs text-muted-foreground">
+          {t(saving ? 'saving' : 'workspacePublishedHint')}
+        </output>
+      ) : dirty ? (
         <output className="text-xs font-medium text-warn">{t('workspaceUnsaved')}</output>
       ) : null}
 
-      <EditableWorkspace
+      {diagnosticSummary.graph.length > 0 || diagnosticSummary.byEdgeIndex.size > 0 ? (
+        <div
+          role="region"
+          aria-label={t('canvasDiagnosticsCount', {
+            count: diagnosticSummary.graph.length + diagnosticSummary.byEdgeIndex.size,
+          })}
+          className="flex flex-wrap items-center gap-2 rounded-md border border-danger/30 bg-danger/5 px-3 py-2 text-xs text-danger"
+        >
+          <span className="inline-flex items-center gap-1 font-semibold">
+            <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+            {t('canvasDiagnosticsCount', {
+              count: diagnosticSummary.graph.length + diagnosticSummary.byEdgeIndex.size,
+            })}
+          </span>
+          {diagnosticSummary.graph.map((item, idx) => (
+            <span key={`g-${String(idx)}`} className="rounded bg-card px-2 py-0.5 text-foreground">
+              {t('canvasGraphDiagnostic')}: {item.message}
+            </span>
+          ))}
+          {[...diagnosticSummary.byEdgeIndex.entries()].map(([edgeIndex, items]) =>
+            items.map((item, idx) => (
+              <button
+                key={`e-${String(edgeIndex)}-${String(idx)}`}
+                type="button"
+                className="rounded border border-danger/30 bg-card px-2 py-0.5 text-start text-foreground hover:border-primary focus-visible:outline-2 focus-visible:outline-ring"
+                onClick={() => {
+                  trackedDispatch({
+                    type: 'setSelection',
+                    selection: { nodeIds: [], edgeIndexes: [edgeIndex] },
+                  });
+                }}
+              >
+                {t('canvasEdgeDiagnostic', { row: edgeIndex + 1 })}: {item.message}
+              </button>
+            )),
+          )}
+        </div>
+      ) : null}
+
+      <GraphWorkspace
+        placementRef={placementRef}
         narrow={narrow}
+        readOnly={readOnly}
+        viewMode={viewMode}
+        onChangeViewMode={setViewMode}
+        onValidate={handleValidate}
+        onSelectNode={onSelectNode}
         state={state}
         catalog={actions.data}
         dispatch={trackedDispatch}
-        violations={violations}
+        violations={activeViolations}
         statuses={statuses}
         renamePending={renameState.pending}
         hasSelection={hasSelection}
         inspector={inspector}
         onSave={toolbarSave}
-        saving={saving}
         palettePane={palettePane}
         onOpenPalette={() => {
-          setPaletteOpen(true);
+          setPaletteOpen((current) => !current);
         }}
         onCloseInspector={() => {
           trackedDispatch({ type: 'setSelection', selection: emptySelection() });
         }}
       />
       <PaletteDialog
-        narrow={narrow}
-        open={paletteOpen}
+        narrow={paletteDialog || narrow}
+        open={!readOnly && paletteOpen}
         catalog={catalog}
         selectedId={selectedId}
         readOnly={readOnly}

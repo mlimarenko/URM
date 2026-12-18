@@ -6,15 +6,8 @@ import { Ban, Radio } from 'lucide-react';
 import { RowActions } from '@/components/urm/row-actions';
 import { api, ApiError, type RunStatus, type RunSummary, type RunStep } from '@/api';
 import { AppShell } from '@/components/urm/app-shell';
-import {
-  Disclosure,
-  Mono,
-  Panel,
-  PanelHeader,
-  Pill,
-  StatLabel,
-  type Tone,
-} from '@/components/urm/primitives';
+import { Mono, Panel, PanelHeader, Pill, StatLabel, type Tone } from '@/components/urm/primitives';
+import { Button } from '@/components/ui/button';
 import { ErrorState, NoPermission, SkeletonRows } from '@/components/urm/states';
 import { RunTimeline } from '@/components/urm/run-timeline';
 import { runGraphStatuses } from '@/components/urm/run-timeline-model';
@@ -220,14 +213,26 @@ function RunAlerts({
   );
 }
 
-function RunGraphPanel({ runId, steps }: Readonly<{ runId: string; steps: readonly RunStep[] }>) {
+function RunGraphPanel({
+  runId,
+  steps,
+  onSelectStepNode,
+}: Readonly<{
+  runId: string;
+  steps: readonly RunStep[];
+  onSelectStepNode?: (nodeId: string) => void;
+}>) {
   const t = useText();
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const graph = useQuery({
     queryKey: ['run-graph', runId],
     queryFn: () => api.getRunGraph(runId),
     retry: false,
   });
   const absent = graph.error instanceof ApiError && [404, 410].includes(graph.error.status);
+  const matchedStep = selectedNodeId
+    ? steps.find((step) => step.node_id === selectedNodeId)
+    : undefined;
   let content: ReactNode;
   if (graph.isPending) {
     content = <SkeletonRows rows={3} />;
@@ -241,16 +246,34 @@ function RunGraphPanel({ runId, steps }: Readonly<{ runId: string; steps: readon
     content = <ErrorState error={graph.error} onRetry={graph.refetch} compact />;
   } else if (isCurrentProcessGraph(graph.data.body)) {
     content = (
-      <ProcessWorkspace body={graph.data.body} readOnly statuses={runGraphStatuses(steps)} />
+      <div className="flex flex-col gap-2">
+        {matchedStep && onSelectStepNode ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs">
+            <span>{t('runSelectedStepHint', { name: matchedStep.name })}</span>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() => {
+                onSelectStepNode(matchedStep.node_id);
+              }}
+            >
+              {t('runOpenStepInTimeline')}
+            </Button>
+          </div>
+        ) : null}
+        <ProcessWorkspace
+          body={graph.data.body}
+          readOnly
+          statuses={runGraphStatuses(steps)}
+          onSelectNode={setSelectedNodeId}
+        />
+      </div>
     );
   } else {
     content = <p className="p-4 text-sm text-muted-foreground">{t('processInvalidGraphNotice')}</p>;
   }
-  return (
-    <Panel>
-      <Disclosure title={t('runGraphTitle')}>{content}</Disclosure>
-    </Panel>
-  );
+  return <Panel className="p-4">{content}</Panel>;
 }
 
 function RunPage() {
@@ -262,6 +285,8 @@ function RunPage() {
   const [cancelOpen, setCancelOpen] = useState(false);
   const [locallyCleanedRunId, setLocallyCleanedRunId] = useState<string | null>(null);
   const [live, setLive] = useState<'connecting' | 'open' | 'closed'>('closed');
+  const [activeTab, setActiveTab] = useState<'steps' | 'graph'>('steps');
+  const [focusedStepNodeId, setFocusedStepNodeId] = useState<string | null>(null);
 
   const run = useQuery({
     queryKey: ['runs', id],
@@ -341,6 +366,9 @@ function RunPage() {
   const detail = run.data.run;
   const cleaned = !!detail.payload_cleaned_at || locallyCleanedRunId === id;
   const compensation = compensationSummary(run.data.steps, detail.status);
+  const hasGraphTab =
+    !cleaned && Boolean(detail.template_run_request_id) && can('templates.publish');
+  const currentTab = hasGraphTab ? activeTab : 'steps';
 
   return (
     <AppShell
@@ -412,19 +440,108 @@ function RunPage() {
         </Panel>
       ) : null}
 
-      <Panel>
-        <PanelHeader title={t('runStepsTitle')} />
-        <RunTimeline
-          runId={id}
-          runStatus={run.data.run.status}
-          steps={run.data.steps}
-          cleaned={cleaned}
-        />
-      </Panel>
-
-      {!cleaned && detail.template_run_request_id && can('templates.publish') ? (
-        <RunGraphPanel key={`graph:${id}`} runId={id} steps={run.data.steps} />
-      ) : null}
+      {hasGraphTab ? (
+        <div className="flex flex-col gap-3">
+          <div
+            role="tablist"
+            aria-label={t('runGraphTitle')}
+            className="flex flex-wrap gap-x-5 border-b border-border"
+            onKeyDown={(event) => {
+              if (
+                event.key === 'ArrowRight' ||
+                event.key === 'ArrowLeft' ||
+                event.key === 'Home' ||
+                event.key === 'End'
+              ) {
+                event.preventDefault();
+                const next =
+                  event.key === 'Home'
+                    ? 'steps'
+                    : event.key === 'End'
+                      ? 'graph'
+                      : currentTab === 'steps'
+                        ? 'graph'
+                        : 'steps';
+                setActiveTab(next);
+                document.getElementById(`run-tab-${next}`)?.focus();
+              }
+            }}
+          >
+            {(
+              [
+                { id: 'steps', label: t('runStepsTab') },
+                { id: 'graph', label: t('runGraphTab') },
+              ] as const
+            ).map((item) => {
+              const selected = currentTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  id={`run-tab-${item.id}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  aria-controls={`run-panel-${item.id}`}
+                  tabIndex={selected ? 0 : -1}
+                  className={`-mb-px border-b-2 py-2 text-sm transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring max-sm:min-h-11 ${
+                    selected
+                      ? 'border-primary font-medium text-foreground'
+                      : 'border-transparent text-muted-foreground hover:text-foreground'
+                  }`}
+                  onClick={() => {
+                    setActiveTab(item.id);
+                  }}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
+          <div
+            role="tabpanel"
+            id="run-panel-steps"
+            aria-labelledby="run-tab-steps"
+            hidden={currentTab !== 'steps'}
+          >
+            <Panel>
+              <PanelHeader title={t('runStepsTitle')} />
+              <RunTimeline
+                runId={id}
+                runStatus={run.data.run.status}
+                steps={run.data.steps}
+                cleaned={cleaned}
+                selectedNodeId={focusedStepNodeId}
+              />
+            </Panel>
+          </div>
+          <div
+            role="tabpanel"
+            id="run-panel-graph"
+            aria-labelledby="run-tab-graph"
+            hidden={currentTab !== 'graph'}
+          >
+            <RunGraphPanel
+              key={`graph:${id}`}
+              runId={id}
+              steps={run.data.steps}
+              onSelectStepNode={(nodeId) => {
+                setFocusedStepNodeId(nodeId);
+                setActiveTab('steps');
+              }}
+            />
+          </div>
+        </div>
+      ) : (
+        <Panel>
+          <PanelHeader title={t('runStepsTitle')} />
+          <RunTimeline
+            runId={id}
+            runStatus={run.data.run.status}
+            steps={run.data.steps}
+            cleaned={cleaned}
+          />
+        </Panel>
+      )}
 
       <ConfirmDangerous
         open={cancelOpen}

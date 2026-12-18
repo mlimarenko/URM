@@ -44,6 +44,8 @@ export interface Selection {
 export interface CanvasDoc {
   body: ProcessBody;
   positions: Record<string, Point>;
+  /** Coincident template pins need a projection, not permission to rewrite them. */
+  layout: 'auto' | 'manual' | 'projected';
 }
 
 /** Direction of a block reorder in `body.nodes`. */
@@ -53,16 +55,13 @@ export type ReorderDirection = 'up' | 'down';
 export const GRID = 8;
 
 export const NODE_WIDTH = 224;
-export const NODE_HEIGHT = 72;
+export const NODE_HEIGHT = 52;
 
 /** Distance from the canvas origin to the first node column/row. */
 export const CANVAS_PADDING = GRID * 2;
 
-/** Horizontal distance between layers, snapped to the grid. */
-export const COLUMN_GAP = 296;
-
-/** Vertical distance between siblings in one layer, snapped to the grid. */
-export const ROW_GAP = 120;
+export const COLUMN_GAP = 32;
+export const ROW_GAP = 40;
 
 export function emptySelection(): Selection {
   return { nodeIds: [], edgeIndexes: [] };

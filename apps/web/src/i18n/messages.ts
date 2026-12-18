@@ -536,6 +536,75 @@ const messages = {
     ru: 'Нет доступных источников каталога',
     en: 'No directory sources available',
   },
+  pickerRemoveItem: { ru: 'Удалить {name}', en: 'Remove {name}' },
+  pickerClearSelection: { ru: 'Очистить выбор', en: 'Clear selection' },
+  pickerClearSearch: { ru: 'Очистить поиск', en: 'Clear search' },
+  pickerDone: { ru: 'Готово', en: 'Done' },
+  pickerPeoplePlaceholder: { ru: 'Выберите сотрудников…', en: 'Select employees…' },
+  pickerPersonAdd: { ru: 'Добавить сотрудника', en: 'Add employee' },
+  pickerPersonChange: { ru: 'Изменить сотрудника', en: 'Change employee' },
+  pickerPeopleDialogTitle: { ru: 'Выбор сотрудников', en: 'Select employees' },
+  pickerPeopleDialogHintMultiple: {
+    ru: 'Выберите одного или нескольких сотрудников.',
+    en: 'Select one or more employees.',
+  },
+  pickerPeopleDialogHintSingle: {
+    ru: 'Выберите одного сотрудника.',
+    en: 'Select one employee.',
+  },
+  pickerPeopleSelectedCount: {
+    ru: 'Выбрано сотрудников: {count}',
+    en: 'Selected employees: {count}',
+  },
+  pickerPeopleSearchPlaceholder: {
+    ru: 'Поиск по имени, логину, почте…',
+    en: 'Search by name, login, or email…',
+  },
+  pickerPeopleSearchLabel: { ru: 'Поиск сотрудников', en: 'Search employees' },
+  pickerPersonSelected: { ru: 'Выбран', en: 'Selected' },
+  pickerGroupPlaceholderSingle: {
+    ru: 'Выберите группу доступа…',
+    en: 'Select an access group…',
+  },
+  pickerGroupPlaceholderMultiple: {
+    ru: 'Выберите группы доступа…',
+    en: 'Select access groups…',
+  },
+  pickerGroupChange: { ru: 'Изменить группу доступа', en: 'Change access group' },
+  pickerGroupAdd: { ru: 'Добавить группу доступа', en: 'Add access group' },
+  pickerGroupDialogTitleSingle: {
+    ru: 'Выбор группы доступа',
+    en: 'Select access group',
+  },
+  pickerGroupDialogTitleMultiple: {
+    ru: 'Выбор групп доступа',
+    en: 'Select access groups',
+  },
+  pickerGroupDialogHintSingle: {
+    ru: 'Выберите группу доступа…',
+    en: 'Select an access group…',
+  },
+  pickerGroupDialogHintMultiple: {
+    ru: 'Выберите одну или несколько групп каталога для назначения прав доступа.',
+    en: 'Select one or more directory groups for access assignment.',
+  },
+  pickerGroupsSelectedCount: {
+    ru: 'Выбрано групп: {count}',
+    en: 'Selected groups: {count}',
+  },
+  pickerGroupSourceLabel: { ru: 'Источник групп', en: 'Group source' },
+  pickerGroupSourcePlaceholder: { ru: 'Выберите источник', en: 'Select source' },
+  pickerGroupSourcePrompt: {
+    ru: 'Выберите источник групп.',
+    en: 'Select a group source.',
+  },
+  pickerGroupsSearchPlaceholder: {
+    ru: 'Поиск группы по названию…',
+    en: 'Search group by name…',
+  },
+  pickerGroupsSearchLabel: { ru: 'Поиск групп', en: 'Search groups' },
+  pickerGroupMembersCount: { ru: '({count} уч.)', en: '({count} members)' },
+  pickerGroupSelected: { ru: 'Выбрана', en: 'Selected' },
   notificationsTitle: { ru: 'Уведомления', en: 'Notifications' },
   notificationsDescription: {
     ru: 'Ваши сообщения о результатах процессов',
@@ -2499,8 +2568,22 @@ const messages = {
   sourceAdded: { ru: 'Источник добавлен', en: 'Source added' },
   sourceUpdated: { ru: 'Источник обновлён', en: 'Source updated' },
   sourceNameConflict: {
-    ru: 'Источник с таким именем уже существует.',
-    en: 'A source with this name already exists.',
+    ru: 'Источник с таким именем уже существует. Введите другое имя.',
+    en: 'A source with this name already exists. Enter a different name.',
+  },
+  sourceNameRequired: { ru: 'Введите имя источника.', en: 'Enter a source name.' },
+  sourceKindRequired: { ru: 'Выберите тип источника.', en: 'Select a source type.' },
+  sourceKindRejected: {
+    ru: 'Этот тип источника недоступен. Выберите доступный тип.',
+    en: 'This source type is unavailable. Select an available type.',
+  },
+  sourceParametersRequired: {
+    ru: 'Заполните обязательные параметры подключения.',
+    en: 'Fill in the required connection settings.',
+  },
+  sourceParameterRejected: {
+    ru: 'Сервер отклонил параметр подключения. Проверьте значение и повторите сохранение.',
+    en: 'The server rejected a connection setting. Check the value and save again.',
   },
   sourceSyncRequested: { ru: 'Синхронизация запрошена', en: 'Synchronisation requested' },
   sourceSyncConflict: {
@@ -2603,8 +2686,32 @@ const messages = {
     en: 'Lowercase Latin letters, digits and hyphens; for example, finance-approver.',
   },
   settingsRoleNameInvalid: {
-    ru: 'Имя должно начинаться с буквы и содержать только строчные латинские буквы, цифры и дефис.',
-    en: 'Use lowercase Latin letters, digits and hyphens, starting with a letter.',
+    ru: 'Введите от 2 до 64 символов. Начните со строчной латинской буквы. Используйте строчные латинские буквы, цифры и одиночные дефисы между ними.',
+    en: 'Enter 2 to 64 characters, starting with a lowercase Latin letter. Use lowercase Latin letters and digits with single hyphens between them.',
+  },
+  settingsSaveUnconfirmed: {
+    ru: 'Нет подтверждения сохранения. Проверьте связь и результат операции перед повтором.',
+    en: 'Saving was not confirmed. Check your connection and the result before retrying.',
+  },
+  settingsSaveUnavailable: {
+    ru: 'Сервер не подтвердил сохранение. Проверьте результат и повторите попытку позже.',
+    en: 'The server did not confirm the save. Check the result and try again later.',
+  },
+  settingsSaveDenied: {
+    ru: 'Недостаточно прав для сохранения. Обратитесь к администратору и повторите попытку после получения доступа.',
+    en: 'You do not have permission to save. Contact an administrator and retry when access is granted.',
+  },
+  settingsSaveSignIn: {
+    ru: 'Для сохранения нужно войти в систему. Войдите в другой вкладке и повторите попытку.',
+    en: 'Sign in to save. Sign in in another tab, then try again.',
+  },
+  settingsSaveConflict: {
+    ru: 'Сохранению мешает конфликт настроек. Сверьте текущие настройки с администратором и повторите попытку.',
+    en: 'A settings conflict prevented saving. Check the current settings with an administrator and try again.',
+  },
+  settingsNameRejected: {
+    ru: 'Сервер отклонил имя. Проверьте его по подсказке и повторите попытку.',
+    en: 'The server rejected the name. Check the naming instructions and try again.',
   },
   settingsRoleScopes: { ru: 'Права доступа', en: 'Permissions' },
   settingsRoleScopesHint: {
@@ -2628,12 +2735,12 @@ const messages = {
     en: 'Could not create the role. Check the name and permissions.',
   },
   settingsRoleExists: {
-    ru: 'Роль с таким именем уже существует.',
-    en: 'A role with this name already exists.',
+    ru: 'Роль с таким именем уже существует. Введите другое имя.',
+    en: 'A role with this name already exists. Enter a different name.',
   },
   settingsRoleLockout: {
-    ru: 'Нельзя убрать последний доступ администратора: останется ни одной группы с управлением настройками.',
-    en: 'Cannot remove the last administrator permission: no group would be able to manage settings.',
+    ru: 'Ни у одной группы не останется права управлять настройками. Оставьте это право и повторите сохранение.',
+    en: 'No group would be able to manage settings. Keep that permission and save again.',
   },
   settingsRoleUpdateFailed: {
     ru: 'Не удалось изменить роль. Проверьте доступы.',
@@ -3335,6 +3442,8 @@ const messages = {
   nodeSubflow: { ru: 'Подпроцесс', en: 'Subprocess' },
   nodeApproval: { ru: 'Согласование', en: 'Approval' },
   nodeForm: { ru: 'Форма ответа', en: 'Answer form' },
+  nodeParallel: { ru: 'Параллель', en: 'Parallel' },
+  nodeJoin: { ru: 'Слияние', en: 'Join' },
 
   onFailRollback: { ru: 'откатить', en: 'rollback' },
   onFailPause: { ru: 'приостановить', en: 'pause' },
@@ -3790,6 +3899,108 @@ const messages = {
   metaFormOgDescription: {
     ru: 'Форма URM: редактор, предпросмотр и версии.',
     en: 'URM form: editor, preview and versions.',
+  },
+  inspectorApprovalAssignees: {
+    ru: 'Согласующие',
+    en: 'Approvers',
+  },
+  inspectorApprovalAssigneesHint: {
+    ru: 'Роль, пользователь или шаблон ({{ inputs.manager }}) для маршрутизации ожидания.',
+    en: 'Role, user, or template expression ({{ inputs.manager }}) that owns the decision.',
+  },
+  inspectorApprovalTimeout: {
+    ru: 'Таймаут (ISO 8601)',
+    en: 'Timeout (ISO 8601)',
+  },
+  inspectorApprovalTimeoutHint: {
+    ru: 'Необязательно, например PT1H или P2D.',
+    en: 'Optional duration such as PT1H or P2D.',
+  },
+  inspectorParallelHint: {
+    ru: 'Запускает все исходящие ветви одновременно до ближайшего узла слияния.',
+    en: 'Starts all outgoing branches concurrently until their matching Join node.',
+  },
+  inspectorJoinMode: {
+    ru: 'Режим ожидания ветвей',
+    en: 'Branch join mode',
+  },
+  inspectorJoinModeAll: {
+    ru: 'Дождаться всех ветвей (all)',
+    en: 'Wait for all branches (all)',
+  },
+  inspectorJoinHint: {
+    ru: 'Соедините завершение каждой параллельной ветви с этим блоком.',
+    en: 'Connect each parallel branch completion into this node.',
+  },
+  canvasViewDiagram: { ru: 'Схема', en: 'Diagram' },
+  canvasViewList: { ru: 'Список', en: 'List' },
+  canvasValidate: { ru: 'Проверить', en: 'Validate' },
+  canvasValidOk: { ru: 'Ошибок графа не найдено', en: 'No graph issues found' },
+  canvasDiagnosticsCount: {
+    ru: 'Диагностика ({count})',
+    en: 'Diagnostics ({count})',
+  },
+  canvasGraphDiagnostic: { ru: 'Граф', en: 'Graph' },
+  canvasEdgeDiagnostic: { ru: 'Связь #{row}', en: 'Edge #{row}' },
+  canvasAddAfter: { ru: 'Добавить после', en: 'Add after' },
+  canvasConnectFrom: { ru: 'Соединить', en: 'Connect' },
+  canvasConnectPickTarget: {
+    ru: 'Выберите целевой блок для «{from}» или нажмите Esc',
+    en: 'Select target node for “{from}” or press Esc',
+  },
+  canvasConnectCancel: { ru: 'Отмена соединения', en: 'Cancel connection' },
+  runGraphTab: { ru: 'Граф', en: 'Graph' },
+  runStepsTab: { ru: 'Шаги', en: 'Steps' },
+  runSelectedStepHint: {
+    ru: 'Выбран шаг «{name}»',
+    en: 'Selected step “{name}”',
+  },
+  runOpenStepInTimeline: {
+    ru: 'Открыть детали шага',
+    en: 'Open step details',
+  },
+  yes: { ru: 'Да', en: 'Yes' },
+  no: { ru: 'Нет', en: 'No' },
+  rolesPermissionsDeselected: {
+    ru: 'Сняты отметки с прав, которые больше нельзя выдать.',
+    en: 'Permissions that can no longer be granted have been deselected.',
+  },
+  settingsRoleExistsToast: {
+    ru: 'Роль с таким именем уже существует.',
+    en: 'A role with this name already exists.',
+  },
+  sourceNameConflictToast: {
+    ru: 'Источник с таким именем уже существует.',
+    en: 'A source with this name already exists.',
+  },
+  settingsRoleLockoutToast: {
+    ru: 'Нельзя убрать последний доступ администратора: останется ни одной группы с управлением настройками.',
+    en: 'Cannot remove the last administrator permission: no group would be able to manage settings.',
+  },
+  launchCheckFailedTitle: { ru: 'Проверка не пройдена', en: 'Preflight check failed' },
+  launchCheckLoginTaken: {
+    ru: 'логин уже занят в каталоге',
+    en: 'login is already taken in directory',
+  },
+  launchCheckEmailTaken: {
+    ru: 'адрес почты уже занят',
+    en: 'email address is already taken',
+  },
+  launchContextPickPersonPrompt: {
+    ru: 'В какое поле подставить выбранного человека?',
+    en: 'Which field should receive the selected person?',
+  },
+  launchContextPickObjectPrompt: {
+    ru: 'В какое поле подставить выбранный объект?',
+    en: 'Which field should receive the selected object?',
+  },
+  launchContextPickPersonError: {
+    ru: 'Выберите поле для контекста человека.',
+    en: 'Choose a field for the person context.',
+  },
+  launchContextPickObjectError: {
+    ru: 'Выберите поле для контекста объекта.',
+    en: 'Choose a field for the object context.',
   },
 } as const;
 

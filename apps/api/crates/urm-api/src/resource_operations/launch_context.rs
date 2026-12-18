@@ -266,7 +266,7 @@ fn validate_declaration(body: &Value, schema: Option<&Value>) -> Result<(), Stri
     if schema.is_some() && properties.is_none() {
         return Err("resource context requires launch properties".to_owned());
     }
-    let secrets = schema.map(form_schema::secret_fields).unwrap_or_default();
+    let secrets = schema.map_or_default(form_schema::secret_fields);
     for (_, name) in &bindings {
         let mut chars = name.chars();
         if name.len() > 80

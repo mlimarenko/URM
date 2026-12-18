@@ -20,7 +20,14 @@ from urm_worker.plugins.context import (
     secret_ref,
     secret_ref_name,
 )
-from urm_worker.plugins.loader import PLUGIN_GROUP, PluginLoadError, find_action, load_manifest
+from urm_worker.plugins.loader import (
+    PLUGIN_GROUP,
+    PluginLoadError,
+    configure_plugin_directory,
+    find_action,
+    find_action_async,
+    load_manifest,
+)
 from urm_worker.plugins.manifest import Manifest, PluginManifest
 from urm_worker.plugins.tools import (
     CAPTURE_ERROR_CATEGORIES,
@@ -75,7 +82,9 @@ __all__ = [
     "ToolTruncation",
     "action",
     "action_spec",
+    "configure_plugin_directory",
     "find_action",
+    "find_action_async",
     "load_manifest",
     "normalize_capture_errors",
     "require_sync_sink",

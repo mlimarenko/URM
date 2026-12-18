@@ -1,5 +1,6 @@
-import { useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useId, useState } from 'react';
+import { createSaveStore, useSaveFeedback } from './use-save-feedback';
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ApiError, api, type RoleDefinition } from '@/api';
@@ -20,7 +21,6 @@ import {
 import { DataTable, type DataColumn } from './data-table';
 import { PermissionCheckbox } from './permission-checkbox';
 import { QueryBoundary } from './states';
-import { usePermissionSelection } from './use-permission-selection';
 
 const BUILTIN_ORDER = ['urm-admin', 'urm-operator', 'urm-readonly'];
 const PERMISSION_GROUP_ORDER = [
@@ -39,6 +39,50 @@ const PERMISSION_GROUP_ORDER = [
 const ROLE_NAME_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 
 type Editor = { mode: 'create' } | { mode: 'edit' | 'view'; role: RoleDefinition };
+
+type RoleDraft = {
+  name: string;
+  permissions: string[];
+  permissionsRemoved?: boolean;
+};
+
+const roleSaves = createSaveStore<RoleDraft>();
+const rolesKey = ['settings', 'roles'] as const;
+type RoleEdit = { role: RoleDefinition; store: typeof roleSaves };
+const editStores = new WeakMap<QueryClient, Map<string, RoleEdit>>();
+
+function retireEdits(client: QueryClient, matches: (role: RoleDefinition) => boolean) {
+  const stores = editStores.get(client);
+  if (!stores) return;
+  for (const [key, { role, store }] of stores) {
+    if (!matches(role)) continue;
+    stores.delete(key);
+    // Close only subscribers of this incarnation and invalidate its pending submission.
+    store.publish(client, key, null);
+  }
+}
+
+function editStore(client: QueryClient, key: string, role: RoleDefinition) {
+  let stores = editStores.get(client);
+  if (!stores) {
+    stores = new Map<string, RoleEdit>();
+    editStores.set(client, stores);
+    // Observe every successful list write, even between renders or while settings is closed.
+    const cache = client.getQueryCache();
+    cache.subscribe((event) => {
+      if (event.type !== 'updated' || event.action.type !== 'success') return;
+      if (event.query !== cache.find({ queryKey: rolesKey, exact: true })) return;
+      const rows = client.getQueryData<RoleDefinition[]>(rolesKey);
+      if (rows) retireEdits(client, (previous) => !rows.includes(previous));
+    });
+  }
+  const current = stores.get(key);
+  if (current?.role === role) return current.store;
+  if (current) retireEdits(client, (previous) => previous === current.role);
+  const store = createSaveStore<RoleDraft>();
+  stores.set(key, { role, store });
+  return store;
+}
 
 function roleName(role: RoleDefinition, language: Parameters<typeof roleLabel>[1]): string {
   return role.builtin ? roleLabel(role.name, language) : role.name;
@@ -187,12 +231,35 @@ export function RolesSettings() {
   const { language } = useLanguage();
   const { me } = useSession();
   const queryClient = useQueryClient();
-  const [editor, setEditor] = useState<Editor | null>(null);
+  const [editor, setEditor] = useState<(Editor & { store: typeof roleSaves; key: string }) | null>(
+    null,
+  );
   const [deleting, setDeleting] = useState<RoleDefinition | null>(null);
 
+  const keyFor = (item: Editor) =>
+    JSON.stringify([me?.subject, item.mode, item.mode === 'create' ? null : item.role.name]);
+  if (editor && editor.key !== keyFor(editor)) setEditor(null);
+
+  const openEditor = (next: Editor) => {
+    const key = keyFor(next);
+    if (
+      next.mode === 'edit' &&
+      !queryClient.getQueryData<RoleDefinition[]>(rolesKey)?.includes(next.role)
+    )
+      return;
+    const store = next.mode === 'edit' ? editStore(queryClient, key, next.role) : roleSaves;
+    setEditor({ ...next, store, key });
+  };
+
+  const retireRole = (name: string) => {
+    retireEdits(queryClient, (role) => role.name === name);
+  };
+
   const roles = useQuery({
-    queryKey: ['settings', 'roles'],
+    queryKey: rolesKey,
     queryFn: api.listRoles,
+    // RoleDefinition has no stable ID. Equal JSON must not revive an old row reference.
+    structuralSharing: false,
   });
 
   const refresh = () => {
@@ -200,42 +267,10 @@ export function RolesSettings() {
     void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
   };
 
-  const create = useMutation({
-    mutationFn: (input: { name: string; permissions: string[] }) => api.createRole(input),
-    onSuccess: () => {
-      toast.success(t('settingsRoleCreated'));
-      setEditor(null);
-      refresh();
-    },
-    onError: (error: unknown) => {
-      toast.error(
-        error instanceof ApiError && error.status === 409
-          ? t('settingsRoleExists')
-          : t('settingsRoleCreateFailed'),
-      );
-    },
-  });
-
-  const update = useMutation({
-    mutationFn: (input: { name: string; permissions: string[] }) =>
-      api.updateRole(input.name, input.permissions),
-    onSuccess: () => {
-      toast.success(t('settingsRoleUpdated'));
-      setEditor(null);
-      refresh();
-    },
-    onError: (error: unknown) => {
-      toast.error(
-        error instanceof ApiError && error.status === 409
-          ? t('settingsRoleLockout')
-          : t('settingsRoleUpdateFailed'),
-      );
-    },
-  });
-
   const remove = useMutation({
     mutationFn: (name: string) => api.deleteRole(name),
-    onSuccess: () => {
+    onSuccess: (_, name) => {
+      retireRole(name);
       toast.success(t('settingsRoleDeleted'));
       setDeleting(null);
       refresh();
@@ -266,7 +301,7 @@ export function RolesSettings() {
         <Button
           size="sm"
           onClick={() => {
-            setEditor({ mode: 'create' });
+            openEditor({ mode: 'create' });
           }}
         >
           <Plus /> {t('settingsRoleCreate')}
@@ -287,7 +322,7 @@ export function RolesSettings() {
                 language,
                 sortedRoles,
                 me?.role ?? undefined,
-                setEditor,
+                openEditor,
                 setDeleting,
               )}
             />
@@ -299,18 +334,17 @@ export function RolesSettings() {
 
       {editor ? (
         <RoleEditorDialog
-          key={`${editor.mode}-${editor.mode === 'create' ? 'new' : editor.role.name}`}
+          key={editor.key}
+          editorKey={editor.key}
+          store={editor.store}
+          onCreated={retireRole}
           mode={editor.mode}
           role={editor.mode === 'create' ? null : editor.role}
           permissions={permissionsForEditor}
-          busy={create.isPending || update.isPending}
           onClose={() => {
-            setEditor(null);
+            setEditor((current) => (current === editor ? null : current));
           }}
-          onSave={(input) => {
-            if (editor.mode === 'create') create.mutate(input);
-            else if (editor.mode === 'edit') update.mutate(input);
-          }}
+          onSaved={refresh}
         />
       ) : null}
 
@@ -355,51 +389,120 @@ export function RolesSettings() {
 }
 
 function RoleEditorDialog({
+  editorKey,
+  store,
+  onCreated,
   mode,
   role,
   permissions,
-  busy,
   onClose,
-  onSave,
+  onSaved,
 }: Readonly<{
+  editorKey: string;
+  store: typeof roleSaves;
+  onCreated: (name: string) => void;
   mode: 'create' | 'edit' | 'view';
   role: RoleDefinition | null;
   permissions: string[];
-  busy: boolean;
   onClose: () => void;
-  onSave: (input: { name: string; permissions: string[] }) => void;
+  onSaved: () => void;
 }>) {
   const t = useText();
   const { language } = useLanguage();
   const readOnly = mode === 'view';
-  const [name, setName] = useState(role?.name ?? '');
-  const [error, setError] = useState<string | null>(null);
-  const { selected, toggle } = usePermissionSelection(role?.permissions ?? [], () => {
-    setError(null);
+  const id = useId();
+  const queryClient = useQueryClient();
+  const isCurrent = () =>
+    mode !== 'edit' || editStores.get(queryClient)?.get(editorKey)?.store === store;
+  const feedback = useSaveFeedback(store, {
+    editorKey,
+    operation: mode === 'create' ? 'createRole' : 'updateRole',
+    onClose,
+    request: async (input) => {
+      if (mode === 'create') {
+        await api.createRole(input);
+        onCreated(input.name);
+      } else if (mode === 'edit' && isCurrent()) {
+        await api.updateRole(input.name, input.permissions);
+      }
+    },
+    onSaved: () => {
+      if (!isCurrent()) return;
+      toast.success(t(mode === 'create' ? 'settingsRoleCreated' : 'settingsRoleUpdated'));
+      onSaved();
+    },
   });
+  const { busy, draft, failure, attempt } = feedback;
+  const [name, setName] = useState(draft?.name ?? role?.name ?? '');
+  const [selection, setSelection] = useState(() => ({
+    values: draft?.permissions ?? role?.permissions ?? [],
+    removed: draft?.permissionsRemoved ?? false,
+  }));
+  const available = new Set(permissions);
+  const selected = selection.values.filter((permission) => available.has(permission));
+  // Drop stale checks permanently, even if a grant returns while the dialog is open.
+  if (selected.length !== selection.values.length) {
+    setSelection({ values: selected, removed: true });
+  }
+  const toggle = (permission: string) => {
+    feedback.clear('permissions');
+    setSelection({
+      values: selected.includes(permission)
+        ? selected.filter((item) => item !== permission)
+        : [...selected, permission],
+      removed: false,
+    });
+  };
   const groups = groupPermissions(permissions);
+  const invalidName = mode === 'create' && (name.length < 2 || !ROLE_NAME_PATTERN.test(name));
+  const nameError =
+    attempt && invalidName
+      ? t('settingsRoleNameInvalid')
+      : failure?.target === 'name'
+        ? t(failure.message)
+        : null;
+  const missingPermissions = attempt > 0 && !selected.length;
+  const permissionsError =
+    missingPermissions && groups.length > 0
+      ? t('settingsRolePermissionsRequired')
+      : failure?.target === 'permissions'
+        ? t(failure.message)
+        : null;
+  const scopeDescription = [
+    `${id}-scope-hint`,
+    selection.removed && `${id}-scope-change`,
+    permissionsError && `${id}-scope-error`,
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   const submit = () => {
-    if (readOnly) return;
-    if (mode === 'create' && (name.length < 2 || !ROLE_NAME_PATTERN.test(name))) {
-      setError(t('settingsRoleNameInvalid'));
+    if (readOnly || busy) return;
+    if (invalidName || !selected.length) {
+      feedback.invalid();
       return;
     }
-    if (selected.length === 0) {
-      setError(t('settingsRolePermissionsRequired'));
-      return;
-    }
-    onSave({ name, permissions: [...selected].sort((left, right) => left.localeCompare(right)) });
+    feedback.submit({
+      name,
+      permissions: [...selected].sort((left, right) => left.localeCompare(right)),
+    });
+  };
+
+  const dismiss = () => {
+    feedback.dismiss({ name, permissions: selected, permissionsRemoved: selection.removed });
   };
 
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open) onClose();
+        if (!open) dismiss();
       }}
     >
-      <DialogContent className="flex max-h-[90dvh] flex-col gap-4 overflow-hidden sm:max-w-2xl">
+      <DialogContent
+        onOpenAutoFocus={feedback.onOpenAutoFocus}
+        className="flex max-h-[90dvh] flex-col gap-4 overflow-hidden sm:max-w-2xl"
+      >
         <DialogHeader className="shrink-0">
           <DialogTitle>
             {mode === 'create' ? t('settingsRoleCreateTitle') : t('settingsRoleEditTitle')}
@@ -407,67 +510,111 @@ function RoleEditorDialog({
           <DialogDescription>{t(editorDescriptionKey(mode))}</DialogDescription>
         </DialogHeader>
 
-        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1">
-          <label htmlFor="settings-role-name" className="flex flex-col gap-1.5 text-sm">
+        <div
+          ref={feedback.region}
+          className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1"
+        >
+          <label htmlFor={`${id}-name`} className="flex flex-col gap-1.5 text-sm">
             <span className="font-medium">{t('settingsRoleName')}</span>
             <Input
-              id="settings-role-name"
+              id={`${id}-name`}
+              aria-required={mode === 'create'}
+              aria-invalid={Boolean(nameError)}
+              aria-describedby={
+                mode === 'create' ? `${id}-hint${nameError ? ` ${id}-error` : ''}` : undefined
+              }
               value={name}
               onChange={(event) => {
-                setError(null);
+                feedback.clear('name');
                 setName(event.target.value);
               }}
-              disabled={mode !== 'create'}
+              disabled={busy || mode !== 'create'}
               maxLength={64}
-              autoFocus={mode === 'create'}
             />
           </label>
           {mode === 'create' ? (
-            <p id="settings-role-name-hint" className="-mt-2 text-xs text-muted-foreground">
+            <p id={`${id}-hint`} className="-mt-2 text-xs text-muted-foreground">
               {t('settingsRoleNameHint')}
             </p>
           ) : null}
+          {nameError ? (
+            <p key={attempt} id={`${id}-error`} role="alert" className="-mt-2 text-sm text-danger">
+              {nameError}
+            </p>
+          ) : null}
 
-          <div className="flex min-h-0 flex-col gap-3">
-            <p className="text-sm font-medium">{t('settingsRoleScopes')}</p>
-            <p className="-mt-1 text-xs text-muted-foreground">{t('settingsRoleScopesHint')}</p>
+          <div
+            role="group"
+            tabIndex={-1}
+            aria-labelledby={`${id}-scopes`}
+            aria-invalid={missingPermissions || Boolean(permissionsError)}
+            aria-describedby={scopeDescription}
+            className="flex shrink-0 flex-col gap-3 rounded-sm focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+          >
+            <p id={`${id}-scopes`} className="text-sm font-medium">
+              {t('settingsRoleScopes')}
+            </p>
+            <p
+              id={`${id}-scope-hint`}
+              role={missingPermissions && !groups.length ? 'alert' : undefined}
+              className="-mt-1 text-xs text-muted-foreground"
+            >
+              {t(groups.length ? 'settingsRoleScopesHint' : 'settingsRoleNoScopes')}
+            </p>
+            {selection.removed ? (
+              <p id={`${id}-scope-change`} role="status" className="text-sm">
+                {t('rolesPermissionsDeselected')}
+              </p>
+            ) : null}
+            {permissionsError ? (
+              <p
+                key={attempt}
+                id={`${id}-scope-error`}
+                role="alert"
+                className="text-sm text-danger"
+              >
+                {permissionsError}
+              </p>
+            ) : null}
             <div className="flex flex-col gap-4">
-              {groups.length === 0 ? (
-                <p className="text-sm text-muted-foreground">{t('settingsRoleNoScopes')}</p>
-              ) : (
-                groups.map(([group, items]) => (
-                  <fieldset key={group} className="flex flex-col gap-2">
-                    <legend className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                      {permissionGroupLabel(group, language)}
-                    </legend>
-                    <div className="grid gap-2 sm:grid-cols-2">
-                      {items.map((permission) => (
-                        <PermissionCheckbox
-                          key={permission}
-                          permission={permission}
-                          checked={selected.includes(permission)}
-                          disabled={readOnly}
-                          onCheckedChange={() => {
-                            toggle(permission);
-                          }}
-                        />
-                      ))}
-                    </div>
-                  </fieldset>
-                ))
-              )}
+              {groups.map(([group, items]) => (
+                <fieldset key={group} className="flex flex-col gap-2">
+                  <legend className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                    {permissionGroupLabel(group, language)}
+                  </legend>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {items.map((permission) => (
+                      <PermissionCheckbox
+                        key={permission}
+                        permission={permission}
+                        checked={selected.includes(permission)}
+                        disabled={busy || readOnly}
+                        onCheckedChange={() => {
+                          toggle(permission);
+                        }}
+                      />
+                    ))}
+                  </div>
+                </fieldset>
+              ))}
             </div>
           </div>
 
-          {error ? (
-            <p role="alert" className="text-xs text-danger">
-              {error}
+          {failure?.target === 'form' ? (
+            <p
+              key={`save-${String(attempt)}`}
+              role="alert"
+              data-save-error
+              tabIndex={-1}
+              className="rounded-sm text-sm text-danger focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              {t(failure.message)}
             </p>
           ) : null}
         </div>
 
         <DialogFooter className="shrink-0">
-          <Button variant="outline" onClick={onClose}>
+          <Button variant="outline" onClick={busy ? dismiss : feedback.reset}>
             {readOnly ? t('close') : t('cancel')}
           </Button>
           {!readOnly ? (

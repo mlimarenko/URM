@@ -79,6 +79,7 @@ mod templates;
 #[cfg(test)]
 mod tls_fixture;
 mod tokens;
+pub mod wakeups;
 
 /// Runs the bounded API-owned retention scheduler until its task is cancelled.
 pub async fn run_retention_scheduler(pool: PgPool, auth: Arc<auth::AuthState>) {
@@ -140,9 +141,40 @@ pub const DEFAULT_CATALOG_DIR: &str = "/app/catalog";
 /// this to `false`; every other deployment gets `Secure` by default, since a
 /// browser silently drops a `Secure` cookie set over plain HTTP.
 pub const SESSION_COOKIE_SECURE_ENV: &str = "URM_SESSION_COOKIE_SECURE";
+/// Optional Postgres connection pool size override (`1..=200`, default `10`).
+pub const API_DB_MAX_CONNECTIONS_ENV: &str = "URM_API_DB_MAX_CONNECTIONS";
 
-/// Maximum number of pooled Postgres connections.
-const MAX_POOL_CONNECTIONS: u32 = 10;
+/// Default maximum number of pooled Postgres connections.
+const DEFAULT_MAX_POOL_CONNECTIONS: u32 = 10;
+/// Maximum allowed operator-configured Postgres pool size.
+const MAX_CONFIGURABLE_POOL_CONNECTIONS: u32 = 200;
+
+/// Resolves the Postgres pool size from [`API_DB_MAX_CONNECTIONS_ENV`].
+///
+/// # Errors
+/// Returns an error if the variable is non-empty and not an integer in `1..=200`.
+pub fn db_max_connections() -> Result<u32, Box<dyn Error>> {
+    match env::var(API_DB_MAX_CONNECTIONS_ENV) {
+        Ok(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Ok(DEFAULT_MAX_POOL_CONNECTIONS);
+            }
+            let parsed: u32 = trimmed.parse().map_err(|_| {
+                format!("{API_DB_MAX_CONNECTIONS_ENV} must be an integer between 1 and {MAX_CONFIGURABLE_POOL_CONNECTIONS}")
+            })?;
+            if !(1..=MAX_CONFIGURABLE_POOL_CONNECTIONS).contains(&parsed) {
+                return Err(format!(
+                    "{API_DB_MAX_CONNECTIONS_ENV} must be between 1 and {MAX_CONFIGURABLE_POOL_CONNECTIONS}"
+                )
+                .into());
+            }
+            Ok(parsed)
+        }
+        Err(env::VarError::NotPresent) => Ok(DEFAULT_MAX_POOL_CONNECTIONS),
+        Err(error) => Err(error.into()),
+    }
+}
 
 /// Timeout applied to the readiness probe's database check.
 const READYZ_TIMEOUT: Duration = Duration::from_secs(2);
@@ -384,8 +416,18 @@ pub fn spawn_metrics_observer(pool: &PgPool) -> Option<tokio::task::JoinHandle<(
 ///
 /// Returns the connection error or migration error, whichever occurs first.
 pub async fn connect(database_url: &str) -> Result<PgPool, Box<dyn Error>> {
-    let pool =
-        PgPoolOptions::new().max_connections(MAX_POOL_CONNECTIONS).connect(database_url).await?;
+    connect_with_pool_size(database_url, db_max_connections()?).await
+}
+
+/// Connects to Postgres with an explicit pool size and applies embedded migrations.
+///
+/// # Errors
+/// Returns an error if Postgres cannot be reached or migrations fail.
+pub async fn connect_with_pool_size(
+    database_url: &str,
+    max_connections: u32,
+) -> Result<PgPool, Box<dyn Error>> {
+    let pool = PgPoolOptions::new().max_connections(max_connections).connect(database_url).await?;
     MIGRATOR.run(&pool).await?;
     Ok(pool)
 }
@@ -410,32 +452,21 @@ pub(crate) struct AppState {
     pub(crate) pool: PgPool,
     pub(crate) auth: Arc<auth::AuthState>,
     pub(crate) keyring: Arc<crypto::MasterKeyring>,
+    pub(crate) wakeups: Arc<wakeups::WakeupHub>,
 }
 
-/// Builds the API router.
-///
-/// `/api/auth/*`, `/api/settings/group-role-mappings`,
-/// `/api/secrets`, `/api/sources`, `/api/people`, `/api/mailboxes`,
-/// `/api/audit/events`, `/api/templates`, `/api/forms` and `/api/runs` are the
-/// real API surface so far; every other path under `/api/` remains reserved
-/// for future work and receives a 404 rather than the SPA fallback.
-/// This works because axum's router (`matchit`) always prefers a registered
-/// static path over the `/api/{*rest}` catch-all below regardless of
-/// registration order — lifting the reservation is a matter of adding the
-/// concrete route, never of touching `reserved_api_prefix` itself. Every
-/// other unmatched path falls back to `static_dir`'s `index.html`, served
-/// with its own status (200 when present) so the SPA's client-side router
-/// can take over; if `index.html` itself is absent, that fallback is a
-/// genuine 404.
-///
-/// `session_key` signs the session cookie (`tower-sessions`'s `signed`
-/// feature — only the session id travels client-side, not session data, so
-/// signing rather than encrypting it is enough); `session_cookie_secure`
-/// controls its `Secure` flag ([`SESSION_COOKIE_SECURE_ENV`]).
-///
-/// `keyring` is shared (`Arc`), not owned, so a caller that also builds
-/// [`internal::router`] can hand both the same instance rather than parsing
-/// `URM_MASTER_KEY_V<N>` a second time.
+/// Dependencies shared across the public API router.
+pub struct RouterServices {
+    pub static_dir: std::path::PathBuf,
+    pub auth: Arc<auth::AuthState>,
+    pub session_key: Key,
+    pub session_cookie_secure: bool,
+    pub trusted_proxies: auth::TrustedProxies,
+    pub keyring: Arc<crypto::MasterKeyring>,
+    pub wakeups: Arc<wakeups::WakeupHub>,
+}
+
+/// Builds the API router with an isolated in-process [`wakeups::WakeupHub`].
 pub fn router(
     pool: PgPool,
     static_dir: impl AsRef<Path>,
@@ -444,15 +475,40 @@ pub fn router(
     session_cookie_secure: bool,
     keyring: Arc<crypto::MasterKeyring>,
 ) -> Router {
-    let index = static_dir.as_ref().join("index.html");
+    router_with_wakeups(
+        pool,
+        RouterServices {
+            static_dir: static_dir.as_ref().to_path_buf(),
+            auth: auth.into(),
+            session_key,
+            session_cookie_secure,
+            trusted_proxies: auth::TrustedProxies::default(),
+            keyring,
+            wakeups: Arc::new(wakeups::WakeupHub::new()),
+        },
+    )
+}
+
+/// Builds the API router sharing the caller's [`wakeups::WakeupHub`].
+pub fn router_with_wakeups(pool: PgPool, services: RouterServices) -> Router {
+    let RouterServices {
+        static_dir,
+        auth,
+        session_key,
+        session_cookie_secure,
+        trusted_proxies,
+        keyring,
+        wakeups,
+    } = services;
+    let index = static_dir.join("index.html");
     // The SPA fallback needs its own `Cache-Control`, distinct from the rest
     // of `router()`, so this middleware wraps only `ServeDir`/`ServeFile`
     // rather than sitting as a blanket `.layer()` over the whole router
     // (which would also touch `/healthz`, `/readyz` and every `/api/*`
     // response — none of those are static, versioned build output).
     let spa = ServiceBuilder::new()
-        .layer(middleware::from_fn_with_state(static_dir.as_ref().to_path_buf(), spa_cache_control))
-        .service(ServeDir::new(static_dir.as_ref()).fallback(ServeFile::new(index)));
+        .layer(middleware::from_fn_with_state(static_dir.clone(), spa_cache_control))
+        .service(ServeDir::new(static_dir).fallback(ServeFile::new(index)));
 
     let session_store = auth::PgSessionStore::new(pool.clone());
     let session_layer = tower_sessions::SessionManagerLayer::new(session_store)
@@ -475,7 +531,7 @@ pub fn router(
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .route("/version", get(version))
-        .merge(auth::router())
+        .merge(auth::router(trusted_proxies.clone()))
         .merge(preferences::router())
         .merge(tokens::router())
         .merge(mcp::router())
@@ -523,8 +579,8 @@ pub fn router(
         .merge(settings::branding::asset_router())
         .fallback_service(spa)
         .layer(session_layer)
-        .layer(middleware::from_fn(hsts))
-        .with_state(AppState { pool, auth: auth.into(), keyring })
+        .layer(middleware::from_fn_with_state((session_cookie_secure, trusted_proxies), hsts))
+        .with_state(AppState { pool, auth, keyring, wakeups })
 }
 
 /// Returns the public `/api` contract without creating a database connection.
@@ -603,9 +659,28 @@ fn is_real_static_file(static_dir: &Path, requested_path: &str) -> bool {
 /// Sets `strict-transport-security` on every response — axum 0.8's
 /// `Router::layer` wraps the fallback router as well, so the SPA fallback
 /// is covered, not just the `/api/*` surface.
-async fn hsts(request: Request, next: Next) -> Response {
+async fn hsts(
+    axum::extract::State((session_cookie_secure, trusted_proxies)): axum::extract::State<(
+        bool,
+        auth::TrustedProxies,
+    )>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let forwarded_https = request
+        .headers()
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https"));
+    let emit_hsts = session_cookie_secure
+        || (forwarded_https && trusted_proxies.contains(auth::rate_limit::peer_ip(&request)));
     let mut response = next.run(request).await;
-    response.headers_mut().insert(STRICT_TRANSPORT_SECURITY, HeaderValue::from_static(HSTS_VALUE));
+    if emit_hsts {
+        response
+            .headers_mut()
+            .insert(STRICT_TRANSPORT_SECURITY, HeaderValue::from_static(HSTS_VALUE));
+    }
     response
 }
 

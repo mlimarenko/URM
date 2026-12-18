@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -174,6 +175,47 @@ function selectionIds(value: unknown): string[] {
   return [];
 }
 
+function usePickerClearFocus(selectedIds: string[]) {
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const removeButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const pendingFocusRef = useRef<{ kind: 'trigger' } | { kind: 'remove'; id: string } | null>(null);
+  const selectionKey = selectedIds.join('\0');
+
+  useEffect(() => {
+    const target = pendingFocusRef.current;
+    if (!target) return;
+    pendingFocusRef.current = null;
+    if (target.kind === 'remove') {
+      const nextRemove = removeButtonRefs.current.get(target.id);
+      if (nextRemove) {
+        nextRemove.focus();
+        return;
+      }
+    }
+    triggerRef.current?.focus();
+  }, [selectionKey]);
+
+  const scheduleRemoveFocus = (removedId: string, nextIds: string[]) => {
+    const removedIndex = selectedIds.indexOf(removedId);
+    const nextIndex =
+      nextIds.length === 0 ? -1 : Math.min(Math.max(removedIndex, 0), nextIds.length - 1);
+    const nextId = nextIndex >= 0 ? nextIds[nextIndex] : undefined;
+    pendingFocusRef.current =
+      nextId !== undefined ? { kind: 'remove', id: nextId } : { kind: 'trigger' };
+  };
+
+  const scheduleClearFocus = () => {
+    pendingFocusRef.current = { kind: 'trigger' };
+  };
+
+  const registerRemoveButton = (id: string) => (element: HTMLButtonElement | null) => {
+    if (element) removeButtonRefs.current.set(id, element);
+    else removeButtonRefs.current.delete(id);
+  };
+
+  return { triggerRef, registerRemoveButton, scheduleRemoveFocus, scheduleClearFocus };
+}
+
 export function PersonPickerField({
   name,
   value,
@@ -195,9 +237,15 @@ export function PersonPickerField({
 }>) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const labelId = useId();
+  const triggerId = useId();
+  const triggerTextId = useId();
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const t = useText();
 
   const selectedPersonIds = useMemo(() => selectionIds(value), [value]);
+  const { triggerRef, registerRemoveButton, scheduleRemoveFocus, scheduleClearFocus } =
+    usePickerClearFocus(selectedPersonIds);
 
   const peopleQuery = usePickerList(query, ['people-picker-list'], api.listPeople, true, 2);
   const items = peopleQuery.items;
@@ -232,9 +280,19 @@ export function PersonPickerField({
     }
   };
 
+  const triggerLabelledBy = label ? `${labelId} ${triggerTextId}` : undefined;
+
   return (
-    <div className="space-y-1.5 sm:col-span-2">
-      {label}
+    <div
+      role="group"
+      aria-labelledby={label ? labelId : undefined}
+      className="space-y-1.5 sm:col-span-2"
+    >
+      {label ? (
+        <label id={labelId} htmlFor={triggerId} className="block">
+          {label}
+        </label>
+      ) : null}
       <input
         type="hidden"
         name={name}
@@ -258,11 +316,11 @@ export function PersonPickerField({
                     <UserAvatar name={nameText} className="size-8" />
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="truncate text-xs font-semibold text-foreground">
+                        <span className="text-xs font-semibold text-foreground [overflow-wrap:anywhere]">
                           {nameText}
                         </span>
                         {p?.login ? (
-                          <span className="font-mono text-[11px] text-muted-foreground">
+                          <span className="font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
                             @{p.login}
                           </span>
                         ) : null}
@@ -273,56 +331,93 @@ export function PersonPickerField({
                         ) : null}
                       </div>
                       {p?.email ? (
-                        <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                        <p className="mt-0.5 text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
                           {p.email}
                         </p>
                       ) : null}
                     </div>
                   </div>
                   <Button
+                    ref={registerRemoveButton(pid)}
                     type="button"
                     variant="ghost"
                     size="icon"
                     className="size-7 text-muted-foreground hover:text-foreground shrink-0"
-                    aria-label={`Удалить ${nameText}`}
+                    aria-label={t('pickerRemoveItem', { name: nameText })}
                     onClick={() => {
-                      updateSelection(selectedPersonIds.filter((id) => id !== pid));
+                      const nextIds = selectedPersonIds.filter((id) => id !== pid);
+                      scheduleRemoveFocus(pid, nextIds);
+                      updateSelection(nextIds);
                     }}
                   >
-                    <X className="size-3.5" />
+                    <X className="size-3.5" aria-hidden="true" />
                   </Button>
                 </div>
               );
             })}
           </div>
 
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="h-8 text-xs gap-1.5"
-            onClick={() => {
-              setOpen(true);
-            }}
-          >
-            <Plus className="size-3.5" />
-            <span>{multiple ? 'Добавить сотрудника' : 'Изменить сотрудника'}</span>
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              ref={triggerRef}
+              id={triggerId}
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-8 text-xs gap-1.5"
+              aria-labelledby={triggerLabelledBy}
+              aria-describedby={attributes['aria-describedby']}
+              aria-invalid={attributes['aria-invalid']}
+              aria-haspopup="dialog"
+              aria-expanded={open}
+              onClick={() => {
+                setOpen(true);
+              }}
+            >
+              <Plus className="size-3.5" aria-hidden="true" />
+              <span id={triggerTextId}>
+                {t(multiple ? 'pickerPersonAdd' : 'pickerPersonChange')}
+              </span>
+            </Button>
+            {selectedPersonIds.length > 1 ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-8 text-xs"
+                onClick={() => {
+                  scheduleClearFocus();
+                  updateSelection([]);
+                }}
+              >
+                {t('pickerClearSelection')}
+              </Button>
+            ) : null}
+          </div>
         </div>
       ) : (
         <Button
+          ref={triggerRef}
+          id={triggerId}
           type="button"
           variant="outline"
           className="h-10 w-full justify-between px-3 text-left font-normal text-muted-foreground hover:text-foreground"
+          aria-labelledby={triggerLabelledBy}
+          aria-describedby={attributes['aria-describedby']}
+          aria-invalid={attributes['aria-invalid']}
+          aria-haspopup="dialog"
+          aria-expanded={open}
           onClick={() => {
             setOpen(true);
           }}
         >
-          <span className="flex items-center gap-2 truncate">
-            <User className="size-4 shrink-0 text-muted-foreground" />
-            <span>Выберите сотрудников…</span>
+          <span className="flex min-w-0 items-center gap-2">
+            <User className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span id={triggerTextId} className="truncate">
+              {t('pickerPeoplePlaceholder')}
+            </span>
           </span>
-          <Search className="size-4 shrink-0 opacity-50" />
+          <Search className="size-4 shrink-0 opacity-50" aria-hidden="true" />
         </Button>
       )}
       {help}
@@ -330,25 +425,30 @@ export function PersonPickerField({
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-h-[85dvh] max-w-lg p-0 overflow-hidden flex flex-col">
           <DialogHeader className="p-4 pb-2 border-b border-border">
-            <DialogTitle className="text-base font-semibold">Выбор сотрудников</DialogTitle>
+            <DialogTitle className="text-base font-semibold">
+              {t('pickerPeopleDialogTitle')}
+            </DialogTitle>
             <DialogDescription className="text-xs text-muted-foreground">
-              {multiple
-                ? 'Выберите одного или нескольких сотрудников.'
-                : 'Выберите одного сотрудника.'}
+              {t(multiple ? 'pickerPeopleDialogHintMultiple' : 'pickerPeopleDialogHintSingle')}
               {selectedPersonIds.length > 0 ? (
                 <span className="block mt-1 font-medium text-foreground">
-                  Выбрано сотрудников: {selectedPersonIds.length}
+                  {t('pickerPeopleSelectedCount', { count: selectedPersonIds.length })}
                 </span>
               ) : null}
             </DialogDescription>
             <div className="relative mt-2">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Search
+                className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+                aria-hidden="true"
+              />
               <Input
+                ref={searchInputRef}
                 value={query}
                 onChange={(e) => {
                   searchPeople(e.target.value);
                 }}
-                placeholder="Поиск по имени, логину, почте…"
+                aria-label={t('pickerPeopleSearchLabel')}
+                placeholder={t('pickerPeopleSearchPlaceholder')}
                 className="h-9 pl-8 pr-8"
                 autoFocus
               />
@@ -357,12 +457,14 @@ export function PersonPickerField({
                   type="button"
                   variant="ghost"
                   size="sm"
+                  aria-label={t('pickerClearSearch')}
                   className="absolute right-1 top-1/2 size-7 -translate-y-1/2 p-0 text-muted-foreground hover:text-foreground"
                   onClick={() => {
                     searchPeople('');
+                    searchInputRef.current?.focus();
                   }}
                 >
-                  <X className="size-3.5" />
+                  <X className="size-3.5" aria-hidden="true" />
                 </Button>
               ) : null}
             </div>
@@ -375,6 +477,7 @@ export function PersonPickerField({
                 <button
                   key={person.id}
                   type="button"
+                  aria-pressed={isSelected}
                   className={cn(
                     'w-full flex items-center justify-between gap-3 p-2.5 rounded-md text-left transition-colors hover:bg-accent/60',
                     isSelected && 'bg-primary/10 border border-primary/20',
@@ -387,11 +490,11 @@ export function PersonPickerField({
                     <UserAvatar name={person.display_name} className="size-8" />
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="truncate text-xs font-semibold text-foreground">
+                        <span className="text-xs font-semibold text-foreground [overflow-wrap:anywhere]">
                           {person.display_name}
                         </span>
                         {person.login ? (
-                          <span className="font-mono text-[11px] text-muted-foreground">
+                          <span className="font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
                             @{person.login}
                           </span>
                         ) : null}
@@ -400,14 +503,16 @@ export function PersonPickerField({
                         </Pill>
                       </div>
                       {person.email ? (
-                        <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                        <p className="mt-0.5 text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
                           {person.email}
                         </p>
                       ) : null}
                     </div>
                   </div>
                   {isSelected ? (
-                    <span className="text-xs font-medium text-primary shrink-0">Выбран</span>
+                    <span className="text-xs font-medium text-primary shrink-0">
+                      {t('pickerPersonSelected')}
+                    </span>
                   ) : null}
                 </button>
               );
@@ -421,8 +526,7 @@ export function PersonPickerField({
 
           <div className="p-3 border-t border-border flex justify-between items-center bg-muted/20">
             <span className="text-xs text-muted-foreground">
-              Выбрано сотрудников:{' '}
-              <span className="font-semibold text-foreground">{selectedPersonIds.length}</span>
+              {t('pickerPeopleSelectedCount', { count: selectedPersonIds.length })}
             </span>
             <Button
               type="button"
@@ -431,7 +535,7 @@ export function PersonPickerField({
                 setOpen(false);
               }}
             >
-              Готово
+              {t('pickerDone')}
             </Button>
           </div>
         </DialogContent>
@@ -599,11 +703,14 @@ function SelectedGroup({
   id,
   group,
   onRemove,
+  buttonRef,
 }: Readonly<{
   id: string;
   group: DirectoryGroup | undefined;
   onRemove: (id: string) => void;
+  buttonRef: (element: HTMLButtonElement | null) => void;
 }>) {
+  const t = useText();
   const info = cleanGroupDisplay(
     group?.locator_dn ?? group?.external_id ?? id,
     group?.display_name,
@@ -612,11 +719,13 @@ function SelectedGroup({
     <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card p-2.5 shadow-xs">
       <div className="flex min-w-0 items-center gap-2.5">
         <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
-          <Users className="size-3.5" />
+          <Users className="size-3.5" aria-hidden="true" />
         </span>
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="truncate text-xs font-semibold text-foreground">{info.name}</span>
+            <span className="text-xs font-semibold text-foreground [overflow-wrap:anywhere]">
+              {info.name}
+            </span>
             {group?.source_name ? (
               <Pill tone="unknown" className="h-3.5 px-1.5 py-0 text-[9px]">
                 {group.source_name}
@@ -624,21 +733,24 @@ function SelectedGroup({
             ) : null}
           </div>
           {info.detail ? (
-            <p className="mt-0.5 truncate text-[11px] text-muted-foreground">{info.detail}</p>
+            <p className="mt-0.5 text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
+              {info.detail}
+            </p>
           ) : null}
         </div>
       </div>
       <Button
+        ref={buttonRef}
         type="button"
         variant="ghost"
         size="icon"
         className="size-7 text-muted-foreground hover:text-foreground shrink-0"
-        aria-label={`Удалить ${info.name}`}
+        aria-label={t('pickerRemoveItem', { name: info.name })}
         onClick={() => {
           onRemove(id);
         }}
       >
-        <X className="size-3.5" />
+        <X className="size-3.5" aria-hidden="true" />
       </Button>
     </div>
   );
@@ -800,50 +912,119 @@ function useRoleGroupSelection({
 function SelectedGroupsSummary({
   ids,
   single,
+  open,
   groupFor,
   onRemove,
+  onClear,
   onOpen,
+  triggerRef,
+  triggerId,
+  triggerTextId,
+  triggerLabelledBy,
+  describedBy,
+  invalid,
+  registerRemoveButton,
 }: Readonly<{
   ids: string[];
   single: boolean;
+  open: boolean;
   groupFor: (id: string) => DirectoryGroup | undefined;
   onRemove: (id: string) => void;
+  onClear: () => void;
   onOpen: () => void;
+  triggerRef: RefObject<HTMLButtonElement | null>;
+  triggerId: string;
+  triggerTextId: string;
+  triggerLabelledBy: string | undefined;
+  describedBy: string | undefined;
+  invalid: boolean | 'true' | 'false' | 'grammar' | 'spelling' | undefined;
+  registerRemoveButton: (id: string) => (element: HTMLButtonElement | null) => void;
 }>) {
+  const t = useText();
   return (
     <div className="space-y-2">
       <div className="flex flex-col gap-1.5">
         {ids.map((gid) => (
-          <SelectedGroup key={gid} id={gid} group={groupFor(gid)} onRemove={onRemove} />
+          <SelectedGroup
+            key={gid}
+            id={gid}
+            group={groupFor(gid)}
+            buttonRef={registerRemoveButton(gid)}
+            onRemove={onRemove}
+          />
         ))}
       </div>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        className="h-8 text-xs gap-1.5"
-        onClick={onOpen}
-      >
-        <Plus className="size-3.5" />
-        <span>{single ? 'Изменить группу доступа' : 'Добавить группу доступа'}</span>
-      </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          ref={triggerRef}
+          id={triggerId}
+          type="button"
+          variant="outline"
+          size="sm"
+          className="h-8 text-xs gap-1.5"
+          aria-labelledby={triggerLabelledBy}
+          aria-describedby={describedBy}
+          aria-invalid={invalid}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          onClick={onOpen}
+        >
+          <Plus className="size-3.5" aria-hidden="true" />
+          <span id={triggerTextId}>{t(single ? 'pickerGroupChange' : 'pickerGroupAdd')}</span>
+        </Button>
+        {ids.length > 1 ? (
+          <Button type="button" variant="ghost" size="sm" className="h-8 text-xs" onClick={onClear}>
+            {t('pickerClearSelection')}
+          </Button>
+        ) : null}
+      </div>
     </div>
   );
 }
 
-function EmptyGroupTrigger({ single, onOpen }: Readonly<{ single: boolean; onOpen: () => void }>) {
+function EmptyGroupTrigger({
+  single,
+  open,
+  onOpen,
+  triggerRef,
+  triggerId,
+  triggerTextId,
+  triggerLabelledBy,
+  describedBy,
+  invalid,
+}: Readonly<{
+  single: boolean;
+  open: boolean;
+  onOpen: () => void;
+  triggerRef: RefObject<HTMLButtonElement | null>;
+  triggerId: string;
+  triggerTextId: string;
+  triggerLabelledBy: string | undefined;
+  describedBy: string | undefined;
+  invalid: boolean | 'true' | 'false' | 'grammar' | 'spelling' | undefined;
+}>) {
+  const t = useText();
   return (
     <Button
+      ref={triggerRef}
+      id={triggerId}
       type="button"
       variant="outline"
       className="h-10 w-full justify-between px-3 text-left font-normal text-muted-foreground hover:text-foreground"
+      aria-labelledby={triggerLabelledBy}
+      aria-describedby={describedBy}
+      aria-invalid={invalid}
+      aria-haspopup="dialog"
+      aria-expanded={open}
       onClick={onOpen}
     >
-      <span className="flex items-center gap-2 truncate">
-        <Users className="size-4 shrink-0 text-muted-foreground" />
-        <span>{single ? 'Выберите группу доступа…' : 'Выберите группы доступа…'}</span>
+      <span className="flex min-w-0 items-center gap-2">
+        <Users className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <span id={triggerTextId} className="truncate">
+          {t(single ? 'pickerGroupPlaceholderSingle' : 'pickerGroupPlaceholderMultiple')}
+        </span>
       </span>
-      <Search className="size-4 shrink-0 opacity-50" />
+      <Search className="size-4 shrink-0 opacity-50" aria-hidden="true" />
     </Button>
   );
 }
@@ -857,6 +1038,7 @@ function GroupPickerRow({
   selected: boolean;
   onToggle: (id: string) => void;
 }>) {
+  const t = useText();
   const info = cleanGroupDisplay(
     group.locator_dn ?? group.external_id ?? group.id,
     group.display_name,
@@ -864,6 +1046,7 @@ function GroupPickerRow({
   return (
     <button
       type="button"
+      aria-pressed={selected}
       className={cn(
         'w-full flex items-center justify-between gap-3 p-2.5 rounded-md text-left transition-colors hover:bg-accent/60',
         selected && 'bg-primary/10 border border-primary/20',
@@ -879,22 +1062,36 @@ function GroupPickerRow({
             selected ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground',
           )}
         >
-          {selected ? <Check className="size-3.5" /> : <Users className="size-3.5" />}
+          {selected ? (
+            <Check className="size-3.5" aria-hidden="true" />
+          ) : (
+            <Users className="size-3.5" aria-hidden="true" />
+          )}
         </span>
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="truncate text-xs font-semibold text-foreground">{info.name}</span>
-            <span className="text-[10px] text-muted-foreground">({group.members_count} уч.)</span>
+            <span className="text-xs font-semibold text-foreground [overflow-wrap:anywhere]">
+              {info.name}
+            </span>
+            <span className="text-[10px] text-muted-foreground">
+              {t('pickerGroupMembersCount', { count: group.members_count })}
+            </span>
           </div>
           {info.detail ? (
-            <p className="mt-0.5 truncate text-[11px] text-muted-foreground">{info.detail}</p>
+            <p className="mt-0.5 text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
+              {info.detail}
+            </p>
           ) : null}
-          <p className="text-xs">
+          <p className="text-xs [overflow-wrap:anywhere]">
             External ID: {group.external_id ?? '—'} · Locator DN: {group.locator_dn ?? '—'}
           </p>
         </div>
       </div>
-      {selected ? <span className="text-xs font-medium text-primary shrink-0">Выбрана</span> : null}
+      {selected ? (
+        <span className="text-xs font-medium text-primary shrink-0">
+          {t('pickerGroupSelected')}
+        </span>
+      ) : null}
     </button>
   );
 }
@@ -946,7 +1143,7 @@ function GroupPickerList({
       ) : null}
       {!sources.isError && !targetSource && !sources.isPending ? (
         <p className="p-4 text-xs">
-          {sources.data?.length ? 'Выберите источник групп.' : t('pickerSourcesEmpty')}
+          {sources.data?.length ? t('pickerGroupSourcePrompt') : t('pickerSourcesEmpty')}
         </p>
       ) : null}
       {targetSource || (!sources.isError && sources.isPending) ? (
@@ -994,26 +1191,26 @@ function GroupPickerDialog({
   onQuery: (query: string) => void;
   feedback: PickerListState;
 }>) {
+  const t = useText();
+  const searchInputRef = useRef<HTMLInputElement>(null);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[85dvh] max-w-lg p-0 overflow-hidden flex flex-col">
         <DialogHeader className="p-4 pb-2 border-b border-border">
           <DialogTitle className="text-base font-semibold">
-            {single ? 'Выбор группы доступа' : 'Выбор групп доступа'}
+            {t(single ? 'pickerGroupDialogTitleSingle' : 'pickerGroupDialogTitleMultiple')}
           </DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
-            {single
-              ? 'Выберите группу доступа...'
-              : 'Выберите одну или несколько групп каталога для назначения прав доступа.'}
+            {t(single ? 'pickerGroupDialogHintSingle' : 'pickerGroupDialogHintMultiple')}
             {selectedIds.length > 0 ? (
               <span className="block mt-1 font-medium text-foreground">
-                Выбрано групп: {selectedIds.length}
+                {t('pickerGroupsSelectedCount', { count: selectedIds.length })}
               </span>
             ) : null}
           </DialogDescription>
           <Select value={sourceId} onValueChange={onSourceId}>
-            <SelectTrigger aria-label="Источник групп">
-              <SelectValue placeholder="Выберите источник" />
+            <SelectTrigger aria-label={t('pickerGroupSourceLabel')}>
+              <SelectValue placeholder={t('pickerGroupSourcePlaceholder')} />
             </SelectTrigger>
             <SelectContent>
               {sources.data?.map((source) => (
@@ -1024,13 +1221,18 @@ function GroupPickerDialog({
             </SelectContent>
           </Select>
           <div className="relative mt-2">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Search
+              className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
+            />
             <Input
+              ref={searchInputRef}
               value={query}
               onChange={(event) => {
                 onQuery(event.target.value);
               }}
-              placeholder="Поиск группы по названию…"
+              aria-label={t('pickerGroupsSearchLabel')}
+              placeholder={t('pickerGroupsSearchPlaceholder')}
               className="h-9 pl-8 pr-8"
               autoFocus
             />
@@ -1039,12 +1241,14 @@ function GroupPickerDialog({
                 type="button"
                 variant="ghost"
                 size="sm"
+                aria-label={t('pickerClearSearch')}
                 className="absolute right-1 top-1/2 size-7 -translate-y-1/2 p-0 text-muted-foreground hover:text-foreground"
                 onClick={() => {
                   onQuery('');
+                  searchInputRef.current?.focus();
                 }}
               >
-                <X className="size-3.5" />
+                <X className="size-3.5" aria-hidden="true" />
               </Button>
             ) : null}
           </div>
@@ -1061,8 +1265,7 @@ function GroupPickerDialog({
 
         <div className="p-3 border-t border-border flex justify-between items-center bg-muted/20">
           <span className="text-xs text-muted-foreground">
-            Выбрано групп:{' '}
-            <span className="font-semibold text-foreground">{selectedIds.length}</span>
+            {t('pickerGroupsSelectedCount', { count: selectedIds.length })}
           </span>
           <Button
             type="button"
@@ -1071,7 +1274,7 @@ function GroupPickerDialog({
               onOpenChange(false);
             }}
           >
-            Готово
+            {t('pickerDone')}
           </Button>
         </div>
       </DialogContent>
@@ -1109,8 +1312,13 @@ export function GroupPickerField({
 }>) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const labelId = useId();
+  const triggerId = useId();
+  const triggerTextId = useId();
 
   const selectedGroupIds = useMemo(() => selectionIds(value), [value]);
+  const { triggerRef, registerRemoveButton, scheduleRemoveFocus, scheduleClearFocus } =
+    usePickerClearFocus(selectedGroupIds);
 
   const sourcesQuery = useQuery({
     queryKey: ['sources-for-group-picker'],
@@ -1167,9 +1375,19 @@ export function GroupPickerField({
     updateSelection(single ? [groupId] : [...selectedGroupIds, groupId]);
   };
 
+  const triggerLabelledBy = label ? `${labelId} ${triggerTextId}` : undefined;
+
   return (
-    <div className="space-y-1.5 sm:col-span-2">
-      {label}
+    <div
+      role="group"
+      aria-labelledby={label ? labelId : undefined}
+      className="space-y-1.5 sm:col-span-2"
+    >
+      {label ? (
+        <label id={labelId} htmlFor={triggerId} className="block">
+          {label}
+        </label>
+      ) : null}
       <input
         type="hidden"
         name={name}
@@ -1182,14 +1400,38 @@ export function GroupPickerField({
         <SelectedGroupsSummary
           ids={selectedGroupIds}
           single={single}
+          open={open}
           groupFor={(id) => selectedGroups[id] ?? groups.find((item) => item.id === id)}
           onRemove={(id) => {
-            updateSelection(selectedGroupIds.filter((selected) => selected !== id));
+            const nextIds = selectedGroupIds.filter((selected) => selected !== id);
+            scheduleRemoveFocus(id, nextIds);
+            updateSelection(nextIds);
+          }}
+          onClear={() => {
+            scheduleClearFocus();
+            updateSelection([]);
           }}
           onOpen={openPicker}
+          triggerRef={triggerRef}
+          triggerId={triggerId}
+          triggerTextId={triggerTextId}
+          triggerLabelledBy={triggerLabelledBy}
+          describedBy={attributes['aria-describedby']}
+          invalid={attributes['aria-invalid']}
+          registerRemoveButton={registerRemoveButton}
         />
       ) : (
-        <EmptyGroupTrigger single={single} onOpen={openPicker} />
+        <EmptyGroupTrigger
+          single={single}
+          open={open}
+          onOpen={openPicker}
+          triggerRef={triggerRef}
+          triggerId={triggerId}
+          triggerTextId={triggerTextId}
+          triggerLabelledBy={triggerLabelledBy}
+          describedBy={attributes['aria-describedby']}
+          invalid={attributes['aria-invalid']}
+        />
       )}
       {help}
 
@@ -1462,28 +1704,72 @@ export function GrantPickerField({
   required: boolean;
 }>) {
   const selectedGrantId = typeof value === 'string' && value ? value : undefined;
+  const fieldRef = useRef<HTMLDivElement>(null);
+  const labelId = useId();
+  const feedbackId = useId();
+  const t = useText();
 
   const grantsQuery = useQuery({
     queryKey: ['person-grants-for-picker', personId],
     queryFn: () => (personId ? api.listGrants(personId) : Promise.reject(new Error('no person'))),
     enabled: Boolean(personId),
+    retry: false,
   });
 
   const grants: AccessGrant[] = grantsQuery.data ?? [];
+  const describedBy =
+    [attributes['aria-describedby'], personId ? feedbackId : undefined].filter(Boolean).join(' ') ||
+    undefined;
 
   return (
-    <div className="space-y-1 sm:col-span-2">
-      {label}
+    <div
+      ref={fieldRef}
+      role="group"
+      tabIndex={-1}
+      aria-labelledby={labelId}
+      aria-describedby={describedBy}
+      className="space-y-1 sm:col-span-2 focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
+    >
+      <div id={labelId}>{label}</div>
       {!personId ? (
         <div className="flex h-10 w-full items-center rounded-md border border-dashed border-border bg-muted/20 px-3 text-xs text-muted-foreground">
           Сначала выберите сотрудника выше
         </div>
       ) : null}
-      {personId && grants.length === 0 ? (
-        <div className="flex h-10 w-full items-center rounded-md border border-border bg-muted/20 px-3 text-xs text-muted-foreground">
-          {grantsQuery.isPending
-            ? 'Загрузка назначений доступа…'
-            : 'У сотрудника нет активных назначений доступа'}
+      {personId ? (
+        <div id={feedbackId}>
+          <div role="status" aria-atomic="true">
+            {grants.length === 0 && (grantsQuery.isFetching || !grantsQuery.isError) ? (
+              <div className="flex h-10 w-full items-center rounded-md border border-border bg-muted/20 px-3 text-xs text-muted-foreground">
+                {grantsQuery.isFetching || grantsQuery.isPending
+                  ? 'Загрузка назначений доступа…'
+                  : 'У сотрудника нет активных назначений доступа'}
+              </div>
+            ) : null}
+            {grants.length > 0 && grantsQuery.isFetching ? (
+              <p className="text-xs text-muted-foreground">Обновление назначений доступа…</p>
+            ) : null}
+            {grants.length > 0 && grantsQuery.isSuccess && !grantsQuery.isFetching ? (
+              <span className="sr-only">Назначения доступа загружены</span>
+            ) : null}
+          </div>
+          {grantsQuery.isError && !grantsQuery.isFetching ? (
+            <div className="space-y-2 text-xs text-foreground">
+              <p role="alert">Не удалось загрузить назначения доступа. Попробуйте ещё раз.</p>
+              <Button
+                type="button"
+                variant="outline"
+                className="max-sm:min-h-11"
+                onClick={() => {
+                  // Keep focus on a stable target when retry replaces its button.
+                  fieldRef.current?.focus();
+                  void grantsQuery.refetch({ cancelRefetch: false });
+                }}
+              >
+                {t('retry')}
+              </Button>
+            </div>
+          ) : null}
         </div>
       ) : null}
       {personId && grants.length > 0 ? (
@@ -1493,7 +1779,7 @@ export function GrantPickerField({
             onChange(val || undefined);
           }}
         >
-          <SelectTrigger className="h-10 text-xs" {...attributes}>
+          <SelectTrigger className="h-10 text-xs" {...attributes} aria-describedby={describedBy}>
             <SelectValue placeholder="Выберите назначение доступа…" />
           </SelectTrigger>
           <SelectContent>

@@ -56,7 +56,9 @@ describe('block inspector dispatch', () => {
     renderBlock({ nodeIds: [], edgeIndexes: [1] });
     expect(screen.getByText('Из «Проверить роль»')).toBeInTheDocument();
     expect(screen.getByText('В «Записать результат»')).toBeInTheDocument();
-    expect(screen.getByRole('combobox', { name: 'Следующий блок' })).toHaveValue('done');
+    expect(screen.getByRole('combobox', { name: 'Следующий блок' })).toHaveTextContent(
+      'Записать результат',
+    );
   });
 
   it('summarises a multi-selection', () => {

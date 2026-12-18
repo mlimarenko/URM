@@ -15,13 +15,22 @@ import type { ProcessNodeType } from './model/types';
 /**
  * Палитра блоков — левая панель конструктора. Структурные блоки добавляются
  * напрямую; действия приходят из каталога `/api/actions` и сгруппированы по
- * провайдеру. `approval` отсутствует: его создание в редакторе не поддержано.
+ * провайдеру.
  *
  * Каждый элемент тянется (HTML5 drag, тип `application/x-urm-block`) и
  * добавляется с клавиатуры или кликом — это путь без перетаскивания.
  */
 
-const STRUCTURAL_KINDS = ['condition', 'set', 'wait', 'form', 'subflow'] as const;
+const STRUCTURAL_KINDS = [
+  'condition',
+  'set',
+  'wait',
+  'form',
+  'approval',
+  'parallel',
+  'join',
+  'subflow',
+] as const;
 
 /** Тип HTML5-перетаскивания блока. */
 export const BLOCK_DRAG_TYPE = 'application/x-urm-block';

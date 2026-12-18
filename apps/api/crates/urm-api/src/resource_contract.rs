@@ -3101,7 +3101,7 @@ mod tests {
         spec: &ResourceProviderSpec,
         source: Uuid,
         observation: &ResourceObject,
-        values: Value,
+        values: &Value,
     ) -> Result<(String, String, ResourcePlan), ResourceErrorCode> {
         let request: ResourceOperationRequest = serde_json::from_value(json!({
             "target":{"kind":"object","ref":{"source_id":source,"resource_type":"user","external_id":"id-1"}},
@@ -3117,7 +3117,7 @@ mod tests {
         let source = Uuid::from_u128(1);
         let spec = typed_channel_spec();
         let observation = edit_observation(source);
-        let plan = |values: Value| plan_edit(&spec, source, &observation, values);
+        let plan = |values: Value| plan_edit(&spec, source, &observation, &values);
         let (_, _, planned) = plan(json!({
             "label":"after","password":"secret://vault/password","locked":"active"
         }))
@@ -3134,7 +3134,7 @@ mod tests {
         let source = Uuid::from_u128(1);
         let spec = typed_channel_spec();
         let observation = edit_observation(source);
-        let plan = |values: Value| plan_edit(&spec, source, &observation, values);
+        let plan = |values: Value| plan_edit(&spec, source, &observation, &values);
         assert!(matches!(
             plan(json!({"label":"after","password":"plain"})),
             Err(ResourceErrorCode::InvalidSecret)

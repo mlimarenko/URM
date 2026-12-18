@@ -16,7 +16,8 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::{
-    AuthConfigError, AuthError, LocalAdminConfig, SESSION_PRINCIPAL_ID, rate_limit, start_session,
+    AuthConfigError, AuthError, LocalAdminConfig, SESSION_PRINCIPAL_ID, TrustedProxies, rate_limit,
+    start_session,
 };
 use crate::AppState;
 
@@ -24,20 +25,20 @@ pub(super) const SESSION_AUTH_CSRF: &str = "auth_csrf";
 pub(super) const SESSION_LOCAL_CREDENTIAL_VERSION: &str = "local_credential_version";
 static PASSWORD_JOBS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
-pub(super) fn router() -> Router<AppState> {
+pub(super) fn router(trusted_proxies: TrustedProxies) -> Router<AppState> {
     Router::new()
         .route("/api/auth/methods", get(methods))
         .route(
             "/api/auth/csrf",
             get(challenge).layer(axum::middleware::from_fn_with_state(
-                rate_limit::LoginRateLimiter::new(),
+                rate_limit::LoginRateLimiter::new(trusted_proxies.clone()),
                 rate_limit::enforce,
             )),
         )
         .route(
             "/api/auth/local/login",
             post(local_login).layer(axum::middleware::from_fn_with_state(
-                rate_limit::LoginRateLimiter::local(),
+                rate_limit::LoginRateLimiter::local(trusted_proxies),
                 rate_limit::enforce,
             )),
         )
@@ -48,6 +49,8 @@ pub(super) fn router() -> Router<AppState> {
 pub(crate) struct AuthMethods {
     oidc: bool,
     local: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    end_session_endpoint: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -64,7 +67,11 @@ pub(crate) struct LocalLogin {
 
 #[utoipa::path(get, path = "/api/auth/methods", tag = "auth", responses((status = 200, body = AuthMethods)))]
 pub(crate) async fn methods(State(state): State<AppState>) -> Json<AuthMethods> {
-    Json(AuthMethods { oidc: state.auth.oidc.is_some(), local: state.auth.local_enabled })
+    Json(AuthMethods {
+        oidc: state.auth.oidc.is_some(),
+        local: state.auth.local_enabled,
+        end_session_endpoint: state.auth.end_session_endpoint(),
+    })
 }
 
 #[utoipa::path(get, path = "/api/auth/csrf", tag = "auth", responses(

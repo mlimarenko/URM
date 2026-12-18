@@ -8,7 +8,12 @@ import { SchemaForm } from './schema-form';
 import { humanizeFieldTitle } from '@/lib/field-titles';
 import type { JsonObject } from './schema-model';
 import { api } from '@/api';
-import { AccountPickerField, GroupPickerField, PersonPickerField } from './entity-pickers';
+import {
+  AccountPickerField,
+  GrantPickerField,
+  GroupPickerField,
+  PersonPickerField,
+} from './entity-pickers';
 import { SessionContext, type SessionValue } from '@/hooks/use-session';
 
 vi.mock('@/api', () => ({
@@ -71,11 +76,14 @@ function renderWithClient(ui: React.ReactElement) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <I18nProvider>{ui}</I18nProvider>
-    </QueryClientProvider>,
-  );
+  return {
+    queryClient,
+    ...render(
+      <QueryClientProvider client={queryClient}>
+        <I18nProvider>{ui}</I18nProvider>
+      </QueryClientProvider>,
+    ),
+  };
 }
 
 async function selectGroupSource(user: ReturnType<typeof userEvent.setup>) {
@@ -593,7 +601,7 @@ describe('server-backed entity search', () => {
       );
     }
     renderWithClient(<Groups />);
-    await userEvent.click(screen.getByRole('button', { name: 'Выберите группу доступа…' }));
+    await userEvent.click(screen.getByRole('button', { name: /Выберите группу доступа…/ }));
     await userEvent.click(screen.getByRole('combobox', { name: 'Источник групп' }));
     await userEvent.click(await screen.findByRole('option', { name: 'ad' }));
     await waitFor(() => {
@@ -762,7 +770,7 @@ describe('server-backed entity search', () => {
       );
     }
     renderWithClient(<Form />);
-    await userEvent.click(screen.getByRole('button', { name: 'Выберите группу доступа…' }));
+    await userEvent.click(screen.getByRole('button', { name: /Выберите группу доступа…/ }));
     await userEvent.click(screen.getByRole('combobox', { name: 'Источник групп' }));
     await userEvent.click(await screen.findByRole('option', { name: 'ad' }));
     await waitFor(() => {
@@ -1183,6 +1191,253 @@ describe('server-backed entity search', () => {
   });
 });
 
+describe('grant picker recovery', () => {
+  type Grants = Awaited<ReturnType<typeof api.listGrants>>;
+  const empty = 'У сотрудника нет активных назначений доступа';
+  const loading = 'Загрузка назначений доступа…';
+  // Only the properties rendered by the picker are relevant to these fixtures.
+  const grant = {
+    id: 'grant-1',
+    group_id: 'Team One',
+    expires_at: '2027-01-01T00:00:00Z',
+  } as Grants[number];
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason: Error) => void;
+    const promise = new Promise<T>((done, fail) => {
+      resolve = done;
+      reject = fail;
+    });
+    return { promise, resolve, reject };
+  }
+
+  function Grant({
+    personId = 'person-1',
+    onChange = () => undefined,
+  }: {
+    personId?: string;
+    onChange?: (value: unknown) => void;
+  }) {
+    const [value, setValue] = useState<unknown>(grant.id);
+    return (
+      <GrantPickerField
+        name="grant_id"
+        personId={personId || undefined}
+        value={value}
+        label="Назначение доступа"
+        help={null}
+        attributes={{ 'data-form-field': 'grant_id', 'aria-label': 'Назначение доступа' }}
+        required
+        onChange={(next) => {
+          setValue(next);
+          onChange(next);
+        }}
+      />
+    );
+  }
+
+  beforeEach(() => {
+    vi.mocked(api.listGrants).mockReset().mockResolvedValue([]);
+  });
+
+  it('does not load grants before a person is selected', () => {
+    renderWithClient(<Grant personId="" />);
+    expect(screen.getByText('Сначала выберите сотрудника выше')).toBeInTheDocument();
+    expect(api.listGrants).not.toHaveBeenCalled();
+    expect(screen.queryByText(empty)).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('distinguishes waiting, failure and empty success and preserves retry focus', async () => {
+    const initial = deferred<Grants>();
+    const retry = deferred<Grants>();
+    const change = vi.fn();
+    vi.mocked(api.listGrants)
+      .mockReturnValueOnce(initial.promise)
+      .mockReturnValueOnce(retry.promise);
+    const user = userEvent.setup();
+    renderWithClient(<Grant onChange={change} />);
+    expect(screen.getByRole('status')).toHaveTextContent(loading);
+    expect(screen.queryByText(empty)).not.toBeInTheDocument();
+    await act(async () => {
+      initial.reject(new Error('internal diagnostic'));
+    });
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Не удалось загрузить назначения доступа. Попробуйте ещё раз.',
+    );
+    expect(screen.queryByText('internal diagnostic')).not.toBeInTheDocument();
+    expect(screen.queryByText(empty)).not.toBeInTheDocument();
+    expect(api.listGrants).toHaveBeenCalledTimes(1);
+    await user.tab();
+    expect(screen.getByRole('button', { name: 'Повторить' })).toHaveFocus();
+    await user.keyboard('{Enter}');
+    const group = screen.getByRole('group', { name: 'Назначение доступа' });
+    expect(group).toHaveFocus();
+    expect(screen.getByRole('status')).toHaveTextContent(loading);
+    expect(screen.queryByText(empty)).not.toBeInTheDocument();
+    expect(api.listGrants).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      retry.resolve([]);
+    });
+    expect(await screen.findByText(empty)).toBeInTheDocument();
+    expect(group).toHaveFocus();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(change).not.toHaveBeenCalled();
+  });
+
+  it('allows another attempt after a failed retry without exposing diagnostics', async () => {
+    vi.mocked(api.listGrants)
+      .mockRejectedValueOnce(new Error('first diagnostic'))
+      .mockRejectedValueOnce(new Error('second diagnostic'))
+      .mockResolvedValue([]);
+    const user = userEvent.setup();
+    renderWithClient(<Grant />);
+    await user.click(await screen.findByRole('button', { name: 'Повторить' }));
+    await waitFor(() => {
+      expect(api.listGrants).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole('button', { name: 'Повторить' })).toBeEnabled();
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent('Не удалось загрузить');
+    expect(screen.queryByText(/first diagnostic|second diagnostic/)).not.toBeInTheDocument();
+    expect(screen.queryByText(empty)).not.toBeInTheDocument();
+    await user.tab();
+    expect(screen.getByRole('button', { name: 'Повторить' })).toHaveFocus();
+    await user.keyboard(' ');
+    expect(await screen.findByText(empty)).toBeInTheDocument();
+    expect(api.listGrants).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['success', 'failure'] as const)(
+    'ignores a late %s from the previous person',
+    async (outcome) => {
+      const old = deferred<Grants>();
+      vi.mocked(api.listGrants).mockImplementation((personId) =>
+        personId === 'person-1' ? old.promise : Promise.resolve([grant]),
+      );
+      const change = vi.fn();
+      function People() {
+        const [personId, setPersonId] = useState('person-1');
+        return (
+          <>
+            <button
+              onClick={() => {
+                setPersonId('person-2');
+              }}
+            >
+              Другой сотрудник
+            </button>
+            <Grant personId={personId} onChange={change} />
+          </>
+        );
+      }
+      const user = userEvent.setup();
+      renderWithClient(<People />);
+      await user.click(screen.getByRole('button', { name: 'Другой сотрудник' }));
+      expect(await screen.findByRole('combobox')).toHaveTextContent('Team One');
+      await act(async () => {
+        if (outcome === 'success') old.resolve([]);
+        else old.reject(new Error('old diagnostic'));
+      });
+      expect(screen.getByRole('combobox')).toHaveTextContent('Team One');
+      expect(screen.queryByText(empty)).not.toBeInTheDocument();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(change).not.toHaveBeenCalled();
+    },
+  );
+
+  it('announces a retry after a background failure with an empty cached list', async () => {
+    const retry = deferred<Grants>();
+    vi.mocked(api.listGrants)
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new Error('background failure'))
+      .mockReturnValueOnce(retry.promise);
+    const user = userEvent.setup();
+    const change = vi.fn();
+    const { queryClient } = renderWithClient(<Grant onChange={change} />);
+    const group = screen.getByRole('group', { name: 'Назначение доступа' });
+    expect(await screen.findByText(empty)).toBeInTheDocument();
+
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['person-grants-for-picker'] });
+    });
+    expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось загрузить');
+    expect(screen.queryByText(empty)).not.toBeInTheDocument();
+    const status = screen.getByRole('status');
+    expect(status).toBeEmptyDOMElement();
+    await user.click(screen.getByRole('button', { name: 'Повторить' }));
+
+    await waitFor(() => {
+      expect(status).toHaveTextContent(loading);
+    });
+    expect(screen.getByRole('status')).toBe(status);
+    expect(api.listGrants).toHaveBeenCalledTimes(3);
+    expect(group).toHaveFocus();
+    expect(group).toHaveAccessibleDescription(loading);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Повторить' })).not.toBeInTheDocument();
+    expect(screen.queryByText(empty)).not.toBeInTheDocument();
+
+    await act(async () => {
+      retry.resolve([grant]);
+    });
+    expect(await screen.findByRole('combobox')).toHaveTextContent('Team One');
+    const loaded = 'Назначения доступа загружены';
+    expect(screen.getByRole('status')).toBe(status);
+    expect(status).toHaveTextContent(loaded);
+    expect(group).toHaveAccessibleDescription(loaded);
+    expect(change).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(group).toHaveFocus();
+  });
+
+  it('retains selection and cached options on background failure and supports keyboard selection', async () => {
+    const refresh = deferred<Grants>();
+    const second = { ...grant, id: 'grant-2', group_id: 'Team Two' };
+    vi.mocked(api.listGrants)
+      .mockResolvedValueOnce([grant, second])
+      .mockReturnValueOnce(refresh.promise)
+      .mockResolvedValue([grant, second]);
+    const change = vi.fn();
+    const user = userEvent.setup();
+    const { queryClient } = renderWithClient(<Grant onChange={change} />);
+    const trigger = await screen.findByRole('combobox');
+    expect(trigger).toHaveTextContent('Team One');
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: ['person-grants-for-picker'] });
+    });
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toHaveTextContent('Обновление назначений доступа…');
+    });
+    expect(trigger).toHaveTextContent('Team One');
+    await act(async () => {
+      refresh.reject(new Error('background diagnostic'));
+    });
+    await screen.findByRole('alert');
+    expect(trigger).toHaveTextContent('Team One');
+    expect(screen.queryByText(empty)).not.toBeInTheDocument();
+    expect(change).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Повторить' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole('group', { name: 'Назначение доступа' })).toHaveFocus();
+    await user.tab();
+    expect(trigger).toHaveFocus();
+    await user.keyboard('{Enter}');
+    await screen.findByRole('option', { name: /Team Two/ });
+    await user.keyboard('{End}{Enter}');
+    expect(trigger).toHaveTextContent('Team Two');
+    expect(change).toHaveBeenLastCalledWith('grant-2');
+    expect(trigger).toHaveFocus();
+    await user.keyboard('{Enter}');
+    await screen.findByRole('listbox');
+    await user.keyboard('{Escape}');
+    expect(trigger).toHaveFocus();
+    expect(trigger).toHaveTextContent('Team Two');
+  });
+});
+
 describe('role-based group presets', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -1299,5 +1554,172 @@ describe('role-based group presets', () => {
     await waitFor(() => {
       expect(screen.queryByText('HR')).toBeNull();
     });
+  });
+
+  it('binds visible labels, restores focus on item/selection/search clear, and localizes in English', async () => {
+    vi.mocked(api.listPeople).mockResolvedValue({
+      items: [
+        {
+          id: 'p-1',
+          display_name: 'Alice',
+          primary_source_id: 'src-1',
+          primary_source_name: 'ad',
+          login: 'alice',
+          email: 'alice@example.com',
+          created_at: '2026-01-01T00:00:00Z',
+          retired_at: null,
+        },
+        {
+          id: 'p-2',
+          display_name: 'Bob',
+          primary_source_id: 'src-1',
+          primary_source_name: 'ad',
+          login: 'bob',
+          email: 'bob@example.com',
+          created_at: '2026-01-01T00:00:00Z',
+          retired_at: null,
+        },
+      ],
+      total: 2,
+      limit: 20,
+      offset: 0,
+    });
+    vi.mocked(api.listGroupSources).mockResolvedValue([{ id: 'src-1', name: 'ad' }]);
+    vi.mocked(api.listSourceGroups).mockResolvedValue({
+      items: [
+        {
+          id: 'g-1',
+          source_id: 'src-1',
+          source_name: 'ad',
+          external_id: 'CN=Ops,DC=example,DC=org',
+          display_name: 'Ops',
+          locator_dn: 'CN=Ops,DC=example,DC=org',
+          members_count: 5,
+          management_available: true,
+          management_unavailable_reason: null,
+        },
+        {
+          id: 'g-2',
+          source_id: 'src-1',
+          source_name: 'ad',
+          external_id: 'CN=Sec,DC=example,DC=org',
+          display_name: 'Sec',
+          locator_dn: 'CN=Sec,DC=example,DC=org',
+          members_count: 2,
+          management_available: true,
+          management_unavailable_reason: null,
+        },
+      ],
+      total: 2,
+      limit: 20,
+      offset: 0,
+    });
+
+    function PickerHarness() {
+      const [people, setPeople] = useState<unknown>(['p-1', 'p-2']);
+      const [groups, setGroups] = useState<unknown>(['g-1', 'g-2']);
+      return (
+        <div>
+          <PersonPickerField
+            name="people"
+            value={people}
+            multiple
+            label={<span>Сотрудники</span>}
+            help={null}
+            attributes={{ 'data-form-field': 'people', 'aria-invalid': false }}
+            required={false}
+            onChange={setPeople}
+          />
+          <GroupPickerField
+            name="groups"
+            value={groups}
+            single={false}
+            label={<span>Группы доступа</span>}
+            help={null}
+            attributes={{ 'data-form-field': 'groups', 'aria-invalid': false }}
+            required={false}
+            onChange={setGroups}
+          />
+        </div>
+      );
+    }
+
+    const user = userEvent.setup();
+    renderWithClient(<PickerHarness />);
+
+    // Wait for PersonPickerField list query so selected chips resolve display names.
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Удалить Alice' })).toBeVisible();
+    });
+
+    // Visible labels associate with triggers via htmlFor + aria-labelledby.
+    const peopleTrigger = screen.getByRole('button', { name: /Сотрудники/ });
+    const groupsTrigger = screen.getByRole('button', { name: /Группы доступа/ });
+    expect(peopleTrigger).toHaveAccessibleName('Сотрудники Добавить сотрудника');
+    expect(groupsTrigger).toHaveAccessibleName('Группы доступа Добавить группу доступа');
+    expect(peopleTrigger.getAttribute('id')).toBe(
+      screen.getByRole('group', { name: 'Сотрудники' }).querySelector('label')?.getAttribute('for'),
+    );
+
+    // Removing one selected person moves focus to an adjacent remove button, then clearing all returns focus to the trigger.
+    await user.click(screen.getByRole('button', { name: 'Удалить Alice' }));
+    expect(screen.getByRole('button', { name: 'Удалить Bob' })).toHaveFocus();
+    await user.click(screen.getByRole('button', { name: 'Удалить Bob' }));
+    expect(screen.getByRole('button', { name: /Сотрудники/ })).toHaveFocus();
+    expect(screen.getByRole('button', { name: /Сотрудники/ })).toHaveAccessibleName(
+      'Сотрудники Выберите сотрудников…',
+    );
+
+    // Search clear inside dialog restores focus to search input.
+    await user.click(screen.getByRole('button', { name: /Сотрудники/ }));
+    const dialog = within(screen.getByRole('dialog'));
+    const searchInput = dialog.getByRole('textbox', { name: 'Поиск сотрудников' });
+    await user.type(searchInput, 'Ali');
+    const clearSearchBtn = dialog.getByRole('button', { name: 'Очистить поиск' });
+    await user.click(clearSearchBtn);
+    expect(searchInput).toHaveValue('');
+    expect(searchInput).toHaveFocus();
+    await user.click(dialog.getByRole('button', { name: 'Готово' }));
+
+    // Multi-select Clear selection button clears all selected groups and restores focus to trigger.
+    const groupSection = screen.getByRole('group', { name: 'Группы доступа' });
+    await user.click(within(groupSection).getByRole('button', { name: 'Очистить выбор' }));
+    expect(screen.getByRole('button', { name: /Группы доступа/ })).toHaveFocus();
+    expect(screen.getByRole('button', { name: /Группы доступа/ })).toHaveAccessibleName(
+      'Группы доступа Выберите группы доступа…',
+    );
+
+    // English localization covers triggers, remove buttons, dialogs, and clear buttons without Russian strings.
+    localStorage.setItem('urm.language', 'en');
+    try {
+      renderWithClient(
+        <GroupPickerField
+          name="en_groups"
+          value={['g-1']}
+          single={false}
+          label={<span>Access groups</span>}
+          help={null}
+          attributes={{ 'data-form-field': 'en_groups' }}
+          required={false}
+          onChange={vi.fn()}
+        />,
+      );
+      expect(screen.getByRole('button', { name: /Access groups/ })).toHaveAccessibleName(
+        'Access groups Add access group',
+      );
+      expect(screen.getByRole('button', { name: 'Remove g-1' })).toBeVisible();
+      await user.click(screen.getByRole('button', { name: /Access groups/ }));
+      const enDialog = within(screen.getByRole('dialog'));
+      expect(enDialog.getByRole('heading', { name: 'Select access groups' })).toBeVisible();
+      expect(enDialog.getByRole('combobox', { name: 'Group source' })).toBeVisible();
+      const enSearch = enDialog.getByRole('textbox', { name: 'Search groups' });
+      await user.type(enSearch, 'Ops');
+      await user.click(enDialog.getByRole('button', { name: 'Clear search' }));
+      expect(enSearch).toHaveValue('');
+      expect(enSearch).toHaveFocus();
+      expect(enDialog.getByRole('button', { name: 'Done' })).toBeVisible();
+    } finally {
+      localStorage.removeItem('urm.language');
+    }
   });
 });

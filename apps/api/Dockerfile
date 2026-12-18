@@ -34,7 +34,7 @@ COPY apps/api/ ./
 RUN cargo build --locked --release --package urm-api
 
 
-FROM debian@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a AS runtime
+FROM debian:trixie-slim AS runtime
 
 # The base predates the security updates. Fail closed on a stale apt mirror
 # rather than publish PCRE2/OpenSSL below their patched revisions.

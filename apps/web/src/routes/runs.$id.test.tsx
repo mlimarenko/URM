@@ -154,20 +154,16 @@ it('keeps the run graph after the timeline, read-only and mounted across disclos
   expect(workspaceRender).toHaveBeenCalledWith(
     expect.objectContaining({ body: graphBody, readOnly: true, statuses: { saved: 'succeeded' } }),
   );
-  const disclosure = selection.closest('details');
-  expect(disclosure).not.toHaveAttribute('open');
-  const summary = disclosure?.querySelector('summary');
-  if (!summary) throw new Error('Graph disclosure missing');
-  expect(summary).toHaveTextContent('Граф процесса');
-  expect(
-    screen.getByRole('heading', { name: 'Шаги' }).compareDocumentPosition(summary) &
-      Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
-  await userEvent.click(summary);
+  const graphTab = screen.getByRole('tab', { name: 'Граф' });
+  const stepsTab = screen.getByRole('tab', { name: 'Шаги' });
+  expect(stepsTab).toHaveAttribute('aria-selected', 'true');
+  expect(graphTab).toHaveAttribute('aria-selected', 'false');
+  await userEvent.click(graphTab);
+  expect(graphTab).toHaveAttribute('aria-selected', 'true');
   await userEvent.clear(selection);
   await userEvent.type(selection, 'selected-node');
-  await userEvent.click(summary);
-  await userEvent.click(summary);
+  await userEvent.click(stepsTab);
+  await userEvent.click(graphTab);
   expect(screen.getByRole('textbox', { name: 'graph selection' })).toBe(selection);
   expect(selection).toHaveValue('selected-node');
 });
@@ -221,7 +217,7 @@ it('offers retry for a transient run graph failure', async () => {
     .mockRejectedValueOnce(new ApiError(503, 'private backend detail'))
     .mockResolvedValue({ body: graphBody });
   renderRoutePage({ Route }, { withSession: false });
-  await userEvent.click(await screen.findByText('Граф процесса', { selector: 'summary' }));
+  await userEvent.click(await screen.findByRole('tab', { name: 'Граф' }));
   await userEvent.click(await screen.findByRole('button', { name: 'Повторить', hidden: true }));
   expect(
     await screen.findByRole('textbox', { name: 'graph selection', hidden: true }),

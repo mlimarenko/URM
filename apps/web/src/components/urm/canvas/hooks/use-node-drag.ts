@@ -30,6 +30,7 @@ export interface NodeDragOptions {
   getPositions: () => Readonly<Record<string, Point>>;
   readOnly?: boolean | undefined;
   onFocus?: ((id: string) => void) | undefined;
+  onPress: (pressed: boolean) => void;
 }
 
 export interface NodeDragApi {
@@ -50,6 +51,7 @@ export function useNodeDrag({
   getPositions,
   readOnly = false,
   onFocus,
+  onPress,
 }: NodeDragOptions): NodeDragApi {
   const [pointerId, setPointerId] = useState<number | null>(null);
   const dragRef = useRef<DragState | null>(null);
@@ -60,7 +62,8 @@ export function useNodeDrag({
     }
     dragRef.current = null;
     setPointerId(null);
-  }, [dispatch]);
+    onPress(false);
+  }, [dispatch, onPress]);
 
   const onNodePointerDown = useCallback(
     (event: ReactPointerEvent, id: string) => {
@@ -107,9 +110,10 @@ export function useNodeDrag({
         started: false,
       };
       setPointerId(event.pointerId);
+      onPress(true);
       onFocus?.(id);
     },
-    [dispatch, getPositions, getSelection, onFocus, readOnly, viewport.zoom],
+    [dispatch, getPositions, getSelection, onFocus, onPress, readOnly, viewport.zoom],
   );
 
   useWindowPointerDrag(

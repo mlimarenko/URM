@@ -148,7 +148,11 @@ async def test_failing_compensation_flushes_before_propagating(
         batches.append(batch)
 
     undo = ActionSpec(name="fixture.undo", inputs=Input, outputs=Output, handler=fail)
-    monkeypatch.setattr(template_activities, "_pinned_undo", lambda _expected: undo)
+
+    async def _fake_pinned_undo(_expected: ActionExecutable) -> ActionSpec:
+        return undo
+
+    monkeypatch.setattr(template_activities, "_pinned_undo_async", _fake_pinned_undo)
     monkeypatch.setattr(template_activities, "report_step_logs", post)
     identity = ActionExecutable(
         name=undo.name,

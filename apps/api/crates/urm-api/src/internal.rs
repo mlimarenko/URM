@@ -27,20 +27,34 @@
 //! worker has neither a browser session nor an RBAC role. This router also
 //! carries no `tower-sessions` layer at all, for the same reason.
 
-use std::{collections::HashSet, env, error::Error, fmt, path::PathBuf, sync::Arc, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    convert::Infallible,
+    env,
+    error::Error,
+    fmt,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use axum::{
     Json, Router,
     extract::{FromRequestParts, Path, State, rejection::JsonRejection},
     http::{StatusCode, header::AUTHORIZATION, request::Parts},
     middleware,
-    response::IntoResponse,
+    response::{
+        IntoResponse,
+        sse::{Event, KeepAlive, KeepAliveStream, Sse},
+    },
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{PgPool, Row as _, postgres::PgRow};
 use subtle::ConstantTimeEq as _;
+use tokio::sync::{broadcast::error::RecvError, mpsc};
+use tokio_stream::wrappers::ReceiverStream;
 use tracing::warn;
 
 use crate::{
@@ -150,34 +164,35 @@ impl InternalToken {
 pub(crate) struct InternalState {
     pub(crate) pool: PgPool,
     pub(crate) auth: Arc<crate::auth::AuthState>,
+    pub(crate) wakeups: Arc<crate::wakeups::WakeupHub>,
     keyring: Arc<MasterKeyring>,
     token: Arc<InternalToken>,
     catalog_dir: PathBuf,
 }
 
-/// Builds the `/internal/*` router. See the module doc for why this is never
-/// merged into [`crate::router`].
-///
-/// `InternalGuard` is wired in as a [`route_layer`](Router::route_layer)
-/// wrapping every route this function registers, not as a per-handler
-/// extractor argument — a future second `/internal/*` handler that forgets
-/// to name the extractor would otherwise ship unauthenticated by default.
-/// `route_layer` runs after routing but before any handler body, so a
-/// rejection here still happens before a matched handler ever extracts
-/// `Path` or touches the database.
+/// Builds the `/internal/*` router with an isolated in-process [`crate::wakeups::WakeupHub`].
 pub fn router(
     pool: PgPool,
     keyring: Arc<MasterKeyring>,
     token: InternalToken,
     auth: Arc<crate::auth::AuthState>,
 ) -> Router {
-    router_with_catalog(pool, keyring, token, crate::catalog_dir(), auth)
+    router_with_wakeups(pool, keyring, token, auth, Arc::new(crate::wakeups::WakeupHub::new()))
+}
+
+/// Builds the `/internal/*` router sharing the caller's [`crate::wakeups::WakeupHub`].
+pub fn router_with_wakeups(
+    pool: PgPool,
+    keyring: Arc<MasterKeyring>,
+    token: InternalToken,
+    auth: Arc<crate::auth::AuthState>,
+    wakeups: Arc<crate::wakeups::WakeupHub>,
+) -> Router {
+    router_with_catalog_and_wakeups(pool, keyring, token, crate::catalog_dir(), auth, wakeups)
 }
 
 /// Like [`router`], but with the canonical template catalog directory supplied
-/// by the caller instead of resolved from [`crate::CATALOG_DIR_ENV`] — the
-/// injection point integration tests use to point `POST /internal/catalog/sync`
-/// at a temporary catalog.
+/// by the caller instead of resolved from [`crate::CATALOG_DIR_ENV`].
 pub fn router_with_catalog(
     pool: PgPool,
     keyring: Arc<MasterKeyring>,
@@ -185,8 +200,28 @@ pub fn router_with_catalog(
     catalog_dir: PathBuf,
     auth: Arc<crate::auth::AuthState>,
 ) -> Router {
-    let state = InternalState { pool, keyring, token: Arc::new(token), catalog_dir, auth };
+    router_with_catalog_and_wakeups(
+        pool,
+        keyring,
+        token,
+        catalog_dir,
+        auth,
+        Arc::new(crate::wakeups::WakeupHub::new()),
+    )
+}
+
+/// Like [`router_with_catalog`], sharing the caller's [`crate::wakeups::WakeupHub`].
+pub fn router_with_catalog_and_wakeups(
+    pool: PgPool,
+    keyring: Arc<MasterKeyring>,
+    token: InternalToken,
+    catalog_dir: PathBuf,
+    auth: Arc<crate::auth::AuthState>,
+    wakeups: Arc<crate::wakeups::WakeupHub>,
+) -> Router {
+    let state = InternalState { pool, keyring, token: Arc::new(token), catalog_dir, auth, wakeups };
     Router::new()
+        .route("/internal/events/wakeups", get(stream_wakeups))
         .route("/internal/secrets/{name}", get(get_secret))
         .route("/internal/journal/steps/{step_id}/secrets", post(upsert_step_secret))
         .route("/internal/sources", get(list_sources))
@@ -223,6 +258,7 @@ pub fn router_with_catalog(
         .route("/internal/run-forms/{wait_id}/ack", post(crate::run_forms::ack))
         .route("/internal/run-forms/{wait_id}/complete", post(crate::run_forms::complete))
         .route("/internal/runs/{temporal_run_id}/decisions/open", post(crate::run_decisions::open))
+        .route("/internal/run-decisions/due", get(crate::run_decisions::due))
         .route("/internal/run-decisions/{wait_id}", get(crate::run_decisions::fetch))
         .route("/internal/run-decisions/{wait_id}/complete", post(crate::run_decisions::complete))
         .route("/internal/journal/steps/{step_id}/logs", post(report_run_step_logs))
@@ -271,6 +307,38 @@ pub fn router_with_catalog(
             crate::metrics::http_request,
         ))
         .with_state(state)
+}
+
+async fn stream_wakeups(
+    State(state): State<InternalState>,
+) -> Sse<KeepAliveStream<ReceiverStream<Result<Event, Infallible>>>> {
+    let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(64);
+    let mut sub = state.wakeups.subscribe_dispatch();
+    tokio::spawn(async move {
+        let init = serde_json::json!({ "topic": crate::wakeups::TOPIC_ALL }).to_string();
+        if tx.send(Ok(Event::default().event("wakeup").data(init))).await.is_err() {
+            return;
+        }
+        loop {
+            match sub.recv().await {
+                Ok(topic) => {
+                    let payload = serde_json::json!({ "topic": topic }).to_string();
+                    if tx.send(Ok(Event::default().event("wakeup").data(payload))).await.is_err() {
+                        return;
+                    }
+                }
+                Err(RecvError::Lagged(_)) => {
+                    let payload =
+                        serde_json::json!({ "topic": crate::wakeups::TOPIC_ALL }).to_string();
+                    if tx.send(Ok(Event::default().event("wakeup").data(payload))).await.is_err() {
+                        return;
+                    }
+                }
+                Err(RecvError::Closed) => return,
+            }
+        }
+    });
+    Sse::new(ReceiverStream::new(rx)).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
 }
 
 /// `POST /internal/catalog/sync` — synchronises the canonical `templates/`
@@ -1220,40 +1288,73 @@ async fn replace_memberships(
     source_id: sqlx::types::Uuid,
     memberships: &[MembershipInput],
 ) -> Result<(), SyncError> {
+    let mut unique_accounts: Vec<String> = Vec::new();
+    let mut seen_accounts: HashSet<&str> = HashSet::new();
+    let mut unique_groups: Vec<String> = Vec::new();
+    let mut seen_groups: HashSet<&str> = HashSet::new();
+    for membership in memberships {
+        if seen_accounts.insert(membership.account_external_id.as_str()) {
+            unique_accounts.push(membership.account_external_id.clone());
+        }
+        if seen_groups.insert(membership.group_external_id.as_str()) {
+            unique_groups.push(membership.group_external_id.clone());
+        }
+    }
+
+    let account_rows: Vec<(String, sqlx::types::Uuid, bool)> = if unique_accounts.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as(
+            "select external_id, id, directory_retired_at is not null from account \
+             where source_id = $1 and external_id = any($2::text[])",
+        )
+        .bind(source_id)
+        .bind(&unique_accounts)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|error| SyncError::Database(error.to_string()))?
+    };
+    let account_map: HashMap<String, (sqlx::types::Uuid, bool)> =
+        account_rows.into_iter().map(|(ext, id, retired)| (ext, (id, retired))).collect();
+
+    let group_rows: Vec<(String, sqlx::types::Uuid, bool)> = if unique_groups.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as(
+            "select external_id, id, directory_retired_at is not null from directory_group \
+             where source_id = $1 and external_id = any($2::text[])",
+        )
+        .bind(source_id)
+        .bind(&unique_groups)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|error| SyncError::Database(error.to_string()))?
+    };
+    let group_map: HashMap<String, (sqlx::types::Uuid, bool)> =
+        group_rows.into_iter().map(|(ext, id, retired)| (ext, (id, retired))).collect();
+
     let mut account_ids = Vec::with_capacity(memberships.len());
     let mut group_ids = Vec::with_capacity(memberships.len());
     for membership in memberships {
-        let account: (sqlx::types::Uuid, bool) = sqlx::query_as(
-            "select id, directory_retired_at is not null from account \
-             where source_id = $1 and external_id = $2",
-        )
-        .bind(source_id)
-        .bind(&membership.account_external_id)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(|error| SyncError::Database(error.to_string()))?
-        .ok_or_else(|| {
-            SyncError::UnknownReference("account", membership.account_external_id.clone())
-        })?;
-        let group: (sqlx::types::Uuid, bool) = sqlx::query_as(
-            "select id, directory_retired_at is not null from directory_group \
-             where source_id = $1 and external_id = $2",
-        )
-        .bind(source_id)
-        .bind(&membership.group_external_id)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(|error| SyncError::Database(error.to_string()))?
-        .ok_or_else(|| {
-            SyncError::UnknownReference("group", membership.group_external_id.clone())
-        })?;
+        let Some(&(account_id, account_retired)) =
+            account_map.get(membership.account_external_id.as_str())
+        else {
+            return Err(SyncError::UnknownReference(
+                "account",
+                membership.account_external_id.clone(),
+            ));
+        };
+        let Some(&(group_id, group_retired)) = group_map.get(membership.group_external_id.as_str())
+        else {
+            return Err(SyncError::UnknownReference("group", membership.group_external_id.clone()));
+        };
         // A tombstoned identity keeps its UUID, person link and history; a
         // stale snapshot must not recreate a membership that names it.
-        if account.1 || group.1 {
+        if account_retired || group_retired {
             continue;
         }
-        account_ids.push(account.0);
-        group_ids.push(group.0);
+        account_ids.push(account_id);
+        group_ids.push(group_id);
     }
 
     sqlx::query(
@@ -2075,7 +2176,10 @@ async fn report_run(
         previous_status: previous_status.as_deref(),
         status: &input.status,
     };
+    let run_id: sqlx::types::Uuid = row.get("id");
+    crate::wakeups::notify_run(&mut tx, run_id).await.map_err(InternalError::from)?;
     tx.commit().await?;
+    state.wakeups.publish_run(run_id);
     crate::metrics::record_run(transition);
     // Identifiers only; foreign error text is retained data, not diagnostics.
     tracing::info!(temporal_run_id=%input.temporal_run_id,status=%input.status,"internal: reported a workflow run");
@@ -2411,7 +2515,9 @@ async fn report_run_canceled(
         previous_status: previous_status.as_deref(),
         status: "canceled",
     };
+    crate::wakeups::notify_run(&mut tx, run_id).await.map_err(InternalError::from)?;
     tx.commit().await?;
+    state.wakeups.publish_run(run_id);
     crate::metrics::record_run(transition);
     tracing::info!(%run_id, "internal: recorded a canceled run");
     Ok(Json(RunCanceledAck {
@@ -2800,7 +2906,11 @@ async fn request_scheduled_template_run(
 
     let mut tx = state.pool.begin().await.map_err(InternalError::from)?;
     let receipt = accept_scheduled_fire(&mut tx, &state, schedule_id, fire_key).await?;
+    crate::wakeups::notify_dispatch(&mut tx, crate::wakeups::TOPIC_TEMPLATE_RUNS)
+        .await
+        .map_err(InternalError::from)?;
     tx.commit().await.map_err(InternalError::from)?;
+    state.wakeups.publish_dispatch(crate::wakeups::TOPIC_TEMPLATE_RUNS);
     tracing::info!(%schedule_id, "internal: resolved a scheduled template run");
     Ok(Json(receipt))
 }
@@ -3524,56 +3634,7 @@ async fn report_run_step_logs(
     let run = crate::run_journal::lock_step(&mut tx, step_id).await?;
     crate::run_payloads::ensure_retained(&mut tx, run).await?;
     crate::run_journal::lock_attempt(&mut tx, step_id, input.attempt).await?;
-    let mut accepted = 0;
-    for line in input.lines {
-        let message: String = line.message.chars().take(MAX_STEP_LOG_MESSAGE_CHARS).collect();
-        let at = crate::run_journal::micros(line.at);
-        let same: Option<bool> = sqlx::query_scalar(
-            "select at=$4 and level=$5 and ($10 or message=$6) and stream=$7 \
-             and tool is not distinct from $8 and provider is not distinct from $9 \
-             from run_step_log where step_id=$1 and attempt=$2 and seq=$3",
-        )
-        .bind(step_id)
-        .bind(input.attempt)
-        .bind(line.seq)
-        .bind(at)
-        .bind(&line.level)
-        .bind(&message)
-        .bind(&line.stream)
-        .bind(&line.tool)
-        .bind(&line.provider)
-        .bind(line.suppress_sensitive)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(InternalError::from)?;
-        match same {
-            Some(true) => {
-                if line.suppress_sensitive {
-                    sqlx::query(
-                        "update run_step_log set message=$4 where step_id=$1 and attempt=$2 and seq=$3",
-                    )
-                    .bind(step_id)
-                    .bind(input.attempt)
-                    .bind(line.seq)
-                    .bind(&message)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(InternalError::from)?;
-                }
-            }
-            Some(false) => {
-                return Err(InternalError::Conflict("log ordinal payload differs".to_owned()));
-            }
-            None => {
-                sqlx::query("insert into run_step_log (step_id,attempt,seq,at,level,message,stream,tool,provider) \
-                    values ($1,$2,$3,$4,$5,$6,$7,$8,$9)")
-                    .bind(step_id).bind(input.attempt).bind(line.seq).bind(at)
-                    .bind(&line.level).bind(message).bind(&line.stream).bind(&line.tool).bind(&line.provider)
-                    .execute(&mut *tx).await.map_err(InternalError::from)?;
-                accepted += 1;
-            }
-        }
-    }
+    let accepted = apply_step_log_batch(&mut tx, step_id, input.attempt, input.lines).await?;
     let last_seq = sqlx::query_scalar(
         "select coalesce(max(seq),0) from run_step_log where step_id=$1 and attempt=$2",
     )
@@ -3584,6 +3645,147 @@ async fn report_run_step_logs(
     .map_err(InternalError::from)?;
     tx.commit().await.map_err(InternalError::from)?;
     Ok(Json(RunStepLogsSummary { accepted, last_seq }))
+}
+
+struct StoredStepLog {
+    at: time::OffsetDateTime,
+    level: String,
+    message: String,
+    stream: String,
+    tool: Option<String>,
+    provider: Option<String>,
+}
+
+async fn load_existing_step_logs(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    step_id: sqlx::types::Uuid,
+    attempt: i32,
+    seqs: &[i32],
+) -> Result<HashMap<i32, StoredStepLog>, InternalError> {
+    let rows = sqlx::query(
+        "select seq, at, level, message, stream, tool, provider \
+         from run_step_log where step_id = $1 and attempt = $2 and seq = any($3::int4[])",
+    )
+    .bind(step_id)
+    .bind(attempt)
+    .bind(seqs)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(InternalError::from)?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.get::<i32, _>("seq"),
+                StoredStepLog {
+                    at: row.get("at"),
+                    level: row.get("level"),
+                    message: row.get("message"),
+                    stream: row.get("stream"),
+                    tool: row.get("tool"),
+                    provider: row.get("provider"),
+                },
+            )
+        })
+        .collect())
+}
+
+async fn apply_step_log_batch(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    step_id: sqlx::types::Uuid,
+    attempt: i32,
+    lines: Vec<RunStepLogLineInput>,
+) -> Result<u64, InternalError> {
+    if lines.is_empty() {
+        return Ok(0);
+    }
+    let seqs: Vec<i32> = lines.iter().map(|line| line.seq).collect();
+    let mut existing = load_existing_step_logs(tx, step_id, attempt, &seqs).await?;
+    let mut update_seqs = Vec::new();
+    let mut update_messages = Vec::new();
+    let mut insert_seqs = Vec::new();
+    let mut insert_ats = Vec::new();
+    let mut insert_levels = Vec::new();
+    let mut insert_messages = Vec::new();
+    let mut insert_streams = Vec::new();
+    let mut insert_tools: Vec<Option<String>> = Vec::new();
+    let mut insert_providers: Vec<Option<String>> = Vec::new();
+
+    for line in lines {
+        let message: String = line.message.chars().take(MAX_STEP_LOG_MESSAGE_CHARS).collect();
+        let at = crate::run_journal::micros(line.at);
+        if let Some(prev) = existing.get_mut(&line.seq) {
+            let matches = prev.at == at
+                && prev.level == line.level
+                && (line.suppress_sensitive || prev.message == message)
+                && prev.stream == line.stream
+                && prev.tool == line.tool
+                && prev.provider == line.provider;
+            if !matches {
+                return Err(InternalError::Conflict("log ordinal payload differs".to_owned()));
+            }
+            if line.suppress_sensitive {
+                prev.message.clone_from(&message);
+                update_seqs.push(line.seq);
+                update_messages.push(message);
+            }
+        } else {
+            existing.insert(
+                line.seq,
+                StoredStepLog {
+                    at,
+                    level: line.level.clone(),
+                    message: message.clone(),
+                    stream: line.stream.clone(),
+                    tool: line.tool.clone(),
+                    provider: line.provider.clone(),
+                },
+            );
+            insert_seqs.push(line.seq);
+            insert_ats.push(at);
+            insert_levels.push(line.level);
+            insert_messages.push(message);
+            insert_streams.push(line.stream);
+            insert_tools.push(line.tool);
+            insert_providers.push(line.provider);
+        }
+    }
+
+    if !update_seqs.is_empty() {
+        sqlx::query(
+            "update run_step_log as l set message = u.message \
+             from unnest($3::int4[], $4::text[]) as u(seq, message) \
+             where l.step_id = $1 and l.attempt = $2 and l.seq = u.seq",
+        )
+        .bind(step_id)
+        .bind(attempt)
+        .bind(&update_seqs)
+        .bind(&update_messages)
+        .execute(&mut **tx)
+        .await
+        .map_err(InternalError::from)?;
+    }
+
+    let accepted = insert_seqs.len() as u64;
+    if !insert_seqs.is_empty() {
+        sqlx::query(
+            "insert into run_step_log (step_id, attempt, seq, at, level, message, stream, tool, provider) \
+             select $1, $2, * from unnest($3::int4[], $4::timestamptz[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[])",
+        )
+        .bind(step_id)
+        .bind(attempt)
+        .bind(&insert_seqs)
+        .bind(&insert_ats)
+        .bind(&insert_levels)
+        .bind(&insert_messages)
+        .bind(&insert_streams)
+        .bind(&insert_tools)
+        .bind(&insert_providers)
+        .execute(&mut **tx)
+        .await
+        .map_err(InternalError::from)?;
+    }
+    Ok(accepted)
 }
 
 /// Parses the `{request_id}` path segment the offboarding endpoints share.

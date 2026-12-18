@@ -64,6 +64,7 @@ from urm_worker.sync_contract import (
     READ_MAILBOXES_ACTIVITY,
     SYNC_REQUESTS_SCHEDULE_ID,
     SYNC_REQUESTS_WORKFLOW,
+    SYNC_SOURCE_DIRECT_ACTIVITY,
     SYNC_SOURCE_WORKFLOW,
     SYNCABLE_KINDS,
     MailboxBatch,
@@ -466,6 +467,38 @@ class SyncActivities:
             internal_token=self._internal_token(),
         )
         return SyncResult(mailboxes=count)
+
+    @activity.defn(name=SYNC_SOURCE_DIRECT_ACTIVITY)
+    async def sync_source_direct(self, source_id: str) -> SyncResult:
+        """Read the snapshot and push atomically so payloads stay out of workflow history."""
+        source = await self.load_source(source_id)
+        if activity.in_activity():
+            activity.heartbeat(f"loaded {source.kind}")
+        if source.kind == "mail.stalwart":
+            mailbox_batch = await self.read_mailboxes(
+                SourceReadInput(
+                    source=source,
+                    node_id=READ_MAILBOXES_ACTIVITY,
+                    max_attempts=3,
+                )
+            )
+            if activity.in_activity():
+                activity.heartbeat(f"read mailboxes={len(mailbox_batch.mailboxes)}")
+            return await self.push_mailboxes(mailbox_batch)
+        if source.kind == "directory.ldap":
+            people_batch = await self.read_directory(
+                SourceReadInput(
+                    source=source,
+                    node_id=READ_DIRECTORY_ACTIVITY,
+                    max_attempts=3,
+                )
+            )
+            if activity.in_activity():
+                activity.heartbeat(
+                    f"read accounts={len(people_batch.accounts)} groups={len(people_batch.groups)}"
+                )
+            return await self.push_snapshot(people_batch)
+        return SyncResult()
 
     @activity.defn(name=APPLY_SYNC_REQUESTS_ACTIVITY)
     async def apply_sync_requests(self) -> SyncRequestResult:

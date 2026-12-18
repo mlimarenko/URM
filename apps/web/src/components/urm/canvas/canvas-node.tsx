@@ -1,4 +1,4 @@
-import { memo, type PointerEvent as ReactPointerEvent } from 'react';
+import { memo, type DragEvent, type PointerEvent as ReactPointerEvent, type Ref } from 'react';
 import { AlertTriangle, Trash2 } from 'lucide-react';
 import type { ActionDefinition, ProcessNode, RunStep, Violation } from '@/api';
 import {
@@ -39,12 +39,15 @@ export interface CanvasNodeProps {
   node: ProcessNode;
   catalog?: readonly ActionDefinition[] | undefined;
   position: Point;
+  measure?: Ref<HTMLButtonElement>;
   isStart: boolean;
   isFinish?: boolean | undefined;
   selected: boolean;
   violations?: readonly Violation[] | undefined;
   status?: RunStepStatus | undefined;
   readOnly?: boolean | undefined;
+  dimmed?: boolean | undefined;
+  compact?: boolean | undefined;
   /** Port highlight while a connection drag is pending; absent means idle. */
   connect?: ConnectTarget | undefined;
   /** Roving tabindex: 0 for the focused node, -1 for the rest. */
@@ -52,7 +55,10 @@ export interface CanvasNodeProps {
   onPointerDown: (event: ReactPointerEvent, id: string) => void;
   onActivate: (id: string) => void;
   onStartConnect?: ((event: ReactPointerEvent, id: string) => void) | undefined;
+  onClickOutPort?: ((id: string) => void) | undefined;
   onDropConnect?: ((event: ReactPointerEvent, id: string) => void) | undefined;
+  onClickInPort?: ((id: string) => void) | undefined;
+  onDropBlock?: ((event: DragEvent<HTMLButtonElement>, id: string) => void) | undefined;
   onDelete?: ((id: string) => void) | undefined;
 }
 
@@ -72,6 +78,10 @@ function subtitleOf(node: ProcessNode, t: ReturnType<typeof useText>): string {
       return node.assignees ?? '';
     case 'form':
       return '';
+    case 'parallel':
+      return '';
+    case 'join':
+      return node.wait_for ?? '';
     default:
       return '';
   }
@@ -112,40 +122,28 @@ function nodeAriaLabel({
     .join(', ');
 }
 
-/** Border highlight of the card: violations win over the start/finish accent. */
-function cardBorderClass({
-  hasViolations,
-  isStart,
-  isFinish,
-  selected,
-}: Readonly<{
-  hasViolations: boolean;
-  isStart: boolean;
-  isFinish: boolean;
-  selected: boolean;
-}>): string {
-  if (hasViolations) return 'border-l-4 border-l-danger';
-  if ((isStart || isFinish) && !selected) return 'border-emerald-500/40 shadow-xs';
-  return 'border-border';
-}
-
-/** 224×72 node card. Memoised: the canvas re-renders on every pan/zoom. */
 export const CanvasNode = memo(function CanvasNode({
   node,
   catalog,
   position,
+  measure,
   isStart,
   isFinish = false,
   selected,
   violations,
   status,
   readOnly = false,
+  dimmed = false,
+  compact = false,
   connect,
   tabIndex = -1,
   onPointerDown,
   onActivate,
   onStartConnect,
+  onClickOutPort,
   onDropConnect,
+  onClickInPort,
+  onDropBlock,
   onDelete,
 }: CanvasNodeProps) {
   const t = useText();
@@ -153,7 +151,7 @@ export const CanvasNode = memo(function CanvasNode({
   const typeLabel = blockTypeLabel(node.type, language);
   const displayLabel = nodeDisplayLabel(node, language, catalog);
   // Сырой id — только технический контекст (aria), не подпись карточки.
-  const subtitle = subtitleOf(node, t);
+  const subtitle = displayLabel === typeLabel ? subtitleOf(node, t) : typeLabel;
   const violationList = violations ?? [];
   const hasViolations = violationList.length > 0;
   const statusLabel = status ? stepStatusLabel(status, language) : '';
@@ -172,24 +170,41 @@ export const CanvasNode = memo(function CanvasNode({
 
   const card = (
     <button
+      ref={measure}
+      data-node-id={node.id}
       type="button"
       data-testid={`canvas-node-${node.id}`}
       aria-label={ariaLabel}
+      aria-pressed={selected}
       tabIndex={tabIndex}
       className={cn(
-        'group absolute flex cursor-grab select-none items-center gap-2 rounded-md border bg-card px-2.5 text-start transition-colors',
-        cardBorderClass({ hasViolations, isStart, isFinish, selected }),
-        selected ? 'border-primary ring-1 ring-primary' : 'hover:border-primary/50',
-        readOnly ? 'cursor-pointer' : 'active:cursor-grabbing',
+        'group absolute flex select-none items-center gap-[8px] rounded-lg border border-muted-foreground/80 bg-card px-[10px] py-[8px] text-start shadow-xs motion-safe:transition-colors',
+        'focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring',
+        hasViolations && 'border-danger',
+        selected
+          ? 'border-primary bg-accent ring-1 ring-primary'
+          : 'hover:border-primary hover:bg-accent',
+        dimmed && !selected && !hasViolations && 'opacity-50',
+        readOnly ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing',
       )}
       style={{
         left: position.x,
         top: position.y,
         width: NODE_WIDTH,
-        height: NODE_HEIGHT,
+        minHeight: NODE_HEIGHT,
       }}
       onPointerDown={(event) => {
         onPointerDown(event, node.id);
+      }}
+      onDragOver={(event) => {
+        if (readOnly || !onDropBlock) return;
+        event.preventDefault();
+        event.stopPropagation();
+        event.dataTransfer.dropEffect = 'copy';
+      }}
+      onDrop={(event) => {
+        if (readOnly || !onDropBlock) return;
+        onDropBlock(event, node.id);
       }}
       onClick={(event) => {
         // Native Enter/Space activation has no pointerdown. Mouse selection
@@ -197,59 +212,53 @@ export const CanvasNode = memo(function CanvasNode({
         if (readOnly || event.detail === 0) onActivate(node.id);
       }}
     >
-      {isStart ? (
-        <span className="pointer-events-none absolute -top-3 left-3 z-10 flex items-center gap-1.5 rounded-full border border-emerald-500/50 bg-card/90 dark:bg-card/95 backdrop-blur-md px-2.5 py-0.5 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 shadow-sm shadow-emerald-500/10">
-          <span className="size-1.5 rounded-full bg-emerald-500 shadow-xs shadow-emerald-500/50" />
-          {t('canvasStart')}
-        </span>
-      ) : null}
-      {isFinish ? (
-        <span className="pointer-events-none absolute -top-3 right-3 z-10 flex items-center gap-1.5 rounded-full border border-emerald-500/50 bg-card/90 dark:bg-card/95 backdrop-blur-md px-2.5 py-0.5 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 shadow-sm shadow-emerald-500/10">
-          <span className="size-1.5 rounded-full bg-emerald-500 shadow-xs shadow-emerald-500/50" />
-          {t('canvasNodeFinish')}
-        </span>
-      ) : null}
-      <span className="grid size-7 shrink-0 place-items-center rounded-md border border-border bg-muted text-muted-foreground">
-        <BlockTypeIcon type={node.type} className="size-4" />
+      <span
+        className={cn(
+          'grid size-[28px] shrink-0 place-items-center rounded-md bg-muted text-foreground',
+          (isStart || isFinish) && 'bg-ok/10 text-ok',
+          selected && 'bg-primary text-primary-foreground',
+        )}
+      >
+        <BlockTypeIcon type={node.type} className="size-[16px]" />
       </span>
-      <span className="min-w-0 flex-1">
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5 wrap-anywhere">
         <span
           title={displayLabel}
-          className="line-clamp-2 break-words text-[13px] font-medium leading-tight text-foreground"
+          className="text-sm font-semibold leading-tight text-balance text-foreground"
         >
           {displayLabel}
         </span>
-        {node.name ? (
-          <span className="mt-0.5 block text-[11px] leading-tight text-muted-foreground">
-            {typeLabel}
+        {!compact && (subtitle || isStart || isFinish || status || hasViolations) ? (
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-tight text-foreground/70">
+            {isStart && <span className="font-medium text-ok">{t('canvasStart')}</span>}
+            {isFinish && <span className="font-medium text-ok">{t('canvasNodeFinish')}</span>}
+            {subtitle && (
+              <span className="min-w-0" title={subtitle}>
+                {subtitle}
+              </span>
+            )}
+            {status && <Pill tone={statusTone(status)}>{statusLabel}</Pill>}
+            {hasViolations && (
+              <span
+                title={violationList
+                  .map((violation) => graphDiagnosticLabel(violation.code, language))
+                  .join('\n')}
+                className="inline-flex items-center gap-1 font-medium text-danger"
+              >
+                <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+                {t('canvasViolations', { count: violationList.length })}
+              </span>
+            )}
           </span>
-        ) : (
-          <span
-            title={subtitle || undefined}
-            className="mt-0.5 block truncate text-[11px] leading-tight text-muted-foreground"
-          >
-            {subtitle || typeLabel}
-          </span>
-        )}
+        ) : null}
       </span>
-      {status ? <Pill tone={statusTone(status)}>{statusLabel}</Pill> : null}
-      {hasViolations ? (
-        <span
-          title={violationList
-            .map((violation) => graphDiagnosticLabel(violation.code, language))
-            .join('\n')}
-          className="inline-flex shrink-0 items-center gap-1 rounded bg-danger/15 px-1.5 py-px text-[10px] font-medium text-danger"
-        >
-          <AlertTriangle className="size-3" aria-hidden="true" />
-          {t('canvasViolations', { count: violationList.length })}
-        </span>
-      ) : null}
       <span
         data-port="in"
         data-connect={connect ?? 'idle'}
         aria-hidden="true"
         className={cn(
-          'absolute -left-1.5 top-1/2 size-2.5 -translate-y-1/2 rounded-full border-2 border-card bg-muted-foreground/40 transition-colors',
+          'absolute -top-px left-1/2 size-[10px] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-card bg-muted-foreground before:absolute before:-inset-2 motion-safe:transition-colors',
+          readOnly && 'pointer-events-none',
           connect === 'valid' && 'scale-125 bg-primary ring-2 ring-primary',
           connect === 'invalid' && 'opacity-30',
           connect === undefined &&
@@ -261,13 +270,26 @@ export const CanvasNode = memo(function CanvasNode({
         onPointerUp={(event) => {
           onDropConnect?.(event, node.id);
         }}
+        onClick={(event) => {
+          if (!onClickInPort) return;
+          event.stopPropagation();
+          onClickInPort(node.id);
+        }}
       />
       <span
         data-port="out"
         aria-hidden="true"
-        className="absolute -right-1.5 top-1/2 size-2.5 -translate-y-1/2 cursor-crosshair rounded-full border-2 border-card bg-muted-foreground/40 transition-colors group-hover:bg-primary group-hover:ring-2 group-hover:ring-primary/40"
+        className={cn(
+          'absolute -bottom-px left-1/2 size-[10px] -translate-x-1/2 translate-y-1/2 rounded-full border-2 border-card bg-muted-foreground before:absolute before:-inset-2 motion-safe:transition-colors group-hover:bg-primary group-hover:ring-2 group-hover:ring-primary/40',
+          readOnly ? 'pointer-events-none' : 'cursor-crosshair',
+        )}
         onPointerDown={(event) => {
           onStartConnect?.(event, node.id);
+        }}
+        onClick={(event) => {
+          if (!onClickOutPort) return;
+          event.stopPropagation();
+          onClickOutPort(node.id);
         }}
       />
     </button>

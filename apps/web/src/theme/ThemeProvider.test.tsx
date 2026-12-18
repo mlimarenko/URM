@@ -1,24 +1,37 @@
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ThemeProvider } from './ThemeProvider';
-import { ThemeToggle } from '@/components/urm/theme-toggle';
-import { I18nProvider } from '@/i18n/I18nProvider';
+import { useTheme } from './context';
 
-it('switches the same semantic theme for every view and persists the choice', async () => {
-  render(
-    <I18nProvider>
+function ThemeToggleHarness() {
+  const { theme, toggle } = useTheme();
+  return (
+    <button type="button" onClick={toggle}>
+      {theme}
+    </button>
+  );
+}
+
+describe('ThemeProvider', () => {
+  it('clears boot-time inline primary overrides so dark/light branding CSS variables switch cleanly', async () => {
+    window.localStorage.setItem('urm.theme', 'light');
+    document.documentElement.style.setProperty('--primary', '#123456');
+    document.documentElement.style.setProperty('--primary-foreground', '#ffffff');
+
+    render(
       <ThemeProvider>
-        <ThemeToggle />
-      </ThemeProvider>
-    </I18nProvider>,
-  );
-  expect(document.documentElement.classList.contains('light')).toBe(true);
-  await userEvent.click(screen.getByRole('button', { name: 'Включить тёмную тему' }));
-  expect(document.documentElement.classList.contains('dark')).toBe(true);
-  expect(localStorage.getItem('urm.theme')).toBe('dark');
-  // The control names the next action, not the current state.
-  expect(screen.getByRole('button', { name: 'Включить светлую тему' })).toHaveAccessibleName(
-    'Включить светлую тему',
-  );
+        <ThemeToggleHarness />
+      </ThemeProvider>,
+    );
+
+    expect(document.documentElement.style.getPropertyValue('--primary')).toBe('');
+    expect(document.documentElement.style.getPropertyValue('--primary-foreground')).toBe('');
+    expect(document.documentElement.classList.contains('light')).toBe(true);
+
+    await userEvent.click(screen.getByRole('button', { name: 'light' }));
+
+    expect(document.documentElement.classList.contains('dark')).toBe(true);
+    expect(document.documentElement.style.getPropertyValue('--primary')).toBe('');
+  });
 });

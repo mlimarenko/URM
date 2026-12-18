@@ -7,6 +7,7 @@
 
 | Task | Guide |
 | --- | --- |
+| Explore screens, graph editor and run view | [UI Tour](UI-TOUR.md) |
 | Install, connect an IdP and upgrade | [Installation](installation.md) |
 | Understand components, inventory and execution | [Architecture](architecture.md) |
 | Write and install your own connector | [Connector SDK](connectors.md) |

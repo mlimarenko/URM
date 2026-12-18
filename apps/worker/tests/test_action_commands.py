@@ -162,7 +162,7 @@ async def test_compensation_carries_phase_and_allowance(
         ),
     )
 
-    await run_template._compensate([("second", "tests.first", {}, 1)], [], request)
+    await run_template._compensate([("second", "tests.first", {}, {}, 1)], [], request)
 
     sent = _sent(fake, COMPENSATE_ACTION_ACTIVITY)
     assert sent.node_id == "second"

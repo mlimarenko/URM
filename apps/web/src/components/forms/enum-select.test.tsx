@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '@/i18n/I18nProvider';
 import { EnumSelect } from './enum-select';
+import { optionsWithCurrent } from './enum-select-options';
 
 describe('schema enum literals', () => {
   it('recomputes the positional Radix value when choices are reordered', async () => {
@@ -50,4 +51,24 @@ describe('schema enum literals', () => {
       expect(onChange).toHaveBeenCalledWith(literal);
     },
   );
+});
+
+describe('options with a saved current value', () => {
+  it('prepends an out-of-list value with its own label', () => {
+    expect(optionsWithCurrent({ choices: ['a', 'b'], current: 'z', labels: ['A', 'B'] })).toEqual({
+      options: ['z', 'a', 'b'],
+      labels: ['z', 'A', 'B'],
+    });
+  });
+
+  it('keeps known choices and ignores an empty current value', () => {
+    expect(optionsWithCurrent({ choices: ['a', 'b'], current: 'a' })).toEqual({
+      options: ['a', 'b'],
+      labels: ['a', 'b'],
+    });
+    expect(optionsWithCurrent({ choices: ['a', 'b'], current: '' })).toEqual({
+      options: ['a', 'b'],
+      labels: ['a', 'b'],
+    });
+  });
 });

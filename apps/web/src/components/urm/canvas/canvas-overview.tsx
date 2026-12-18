@@ -1,5 +1,5 @@
 import { memo, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { NODE_HEIGHT, NODE_WIDTH, type Point, type Selection, type Viewport } from './model/types';
+import type { Point, Rect, Selection, Viewport } from './model/types';
 import { contentBounds, type CanvasSize } from './hooks/use-canvas-viewport';
 import { useWindowPointerDrag } from './hooks/use-window-pointer-drag';
 
@@ -8,7 +8,7 @@ const MAP_HEIGHT = 112;
 const MAP_PADDING = 8;
 
 export interface CanvasOverviewProps {
-  positions: Readonly<Record<string, Point>>;
+  boxes: Readonly<Record<string, Rect>>;
   viewport: Viewport;
   size: CanvasSize;
   selection?: Selection | undefined;
@@ -20,7 +20,7 @@ export interface CanvasOverviewProps {
  * rectangle. Click or drag inside moves the viewport to that graph point.
  */
 export const CanvasOverview = memo(function CanvasOverview({
-  positions,
+  boxes,
   viewport,
   size,
   selection,
@@ -29,7 +29,7 @@ export const CanvasOverview = memo(function CanvasOverview({
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const [pointerId, setPointerId] = useState<number | null>(null);
   const activePointer = useRef<number | null>(null);
-  const content = useMemo(() => contentBounds(positions), [positions]);
+  const content = useMemo(() => contentBounds(boxes), [boxes]);
   const selected = useMemo(() => new Set(selection?.nodeIds ?? []), [selection]);
 
   const scale = content
@@ -107,7 +107,7 @@ export const CanvasOverview = memo(function CanvasOverview({
       style={{ width: MAP_WIDTH, height: MAP_HEIGHT }}
       onPointerDown={onPointerDown}
     >
-      {Object.entries(positions).map(([id, point]) => {
+      {Object.entries(boxes).map(([id, point]) => {
         const mapped = toMap(point);
         return (
           <span
@@ -121,8 +121,8 @@ export const CanvasOverview = memo(function CanvasOverview({
             style={{
               left: mapped.x,
               top: mapped.y,
-              width: Math.max(3, NODE_WIDTH * scale),
-              height: Math.max(2, NODE_HEIGHT * scale),
+              width: Math.max(3, point.width * scale),
+              height: Math.max(2, point.height * scale),
             }}
           />
         );

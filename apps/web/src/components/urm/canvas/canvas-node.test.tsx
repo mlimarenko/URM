@@ -52,10 +52,10 @@ describe('CanvasNode', () => {
     );
     expect(screen.getByTitle('Создать учётную запись')).toBeInTheDocument();
   });
-  it('shows a readable type fallback, subtitle and start badge, not the raw id', () => {
+  it('shows a readable fallback only once alongside the start state, not the raw id', () => {
     renderNode({ id: 'check', type: 'condition' }, { isStart: true, violations: [violation] });
 
-    expect(screen.getAllByText('Условие')).toHaveLength(2);
+    expect(screen.getByText('Условие')).toBeInTheDocument();
     expect(screen.queryByText('check')).not.toBeInTheDocument();
     expect(screen.queryByText(/условие:/)).not.toBeInTheDocument();
     expect(screen.getByText('Старт')).toBeInTheDocument();

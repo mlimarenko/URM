@@ -87,9 +87,12 @@ impl session_store::SessionStore for PgSessionStore {
     async fn load(&self, session_id: &Id) -> Result<Option<Record>> {
         let row = sqlx::query(
             "select data, expiry_date from session s where id = $1 and expiry_date > now() \
-             and (not exists (select 1 from principal p where p.id::text = s.data->>$2 and p.identity_provider = 'local') \
-               or exists (select 1 from local_admin a where a.principal_id::text = s.data->>$2 \
-                 and a.credential_version::text = s.data->>$3))",
+             and ( \
+                 not (s.data->>$2 ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') \
+                 or not exists (select 1 from principal p where p.id = (s.data->>$2)::uuid and p.identity_provider = 'local') \
+                 or exists (select 1 from local_admin a where a.principal_id = (s.data->>$2)::uuid \
+                   and a.credential_version::text = s.data->>$3) \
+             )",
         )
         .bind(session_id.to_string())
         .bind(super::SESSION_PRINCIPAL_ID)

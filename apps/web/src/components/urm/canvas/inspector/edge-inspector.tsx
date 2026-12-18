@@ -7,6 +7,8 @@ import { useText } from '@/i18n/messages';
 import { fieldErrorId } from './field-ids';
 import type { BranchInspectorContext, InspectorEdge } from './types';
 import { WhenField } from './when-field';
+import { EnumSelect } from '@/components/forms/enum-select';
+import { optionsWithCurrent } from '@/components/forms/enum-select-options';
 
 /**
  * Inspector for one selected edge. Its `when` is judged from the `from` node's
@@ -33,6 +35,11 @@ export function EdgeInspector({
   const errorId = fieldErrorId(`edge-${String(index)}`, 'when');
   const source = nodes.find((node) => node.id === edge.from);
   const target = nodes.find((node) => node.id === edge.to);
+  const targetChoice = optionsWithCurrent({
+    choices: nodes.map((node) => node.id),
+    current: edge.to ?? '',
+    labels: nodes.map((node) => nodeDisplayLabel(node, language, catalog)),
+  });
   return (
     <div className="space-y-3" aria-label={t('inspectorEdgeTitle', { row: index + 1 })}>
       <div className="flex flex-wrap items-center gap-2 text-xs text-foreground">
@@ -59,20 +66,16 @@ export function EdgeInspector({
       </div>
       <label className="flex flex-col gap-1 text-xs">
         {t('canvasTarget')}
-        <select
-          className="h-8 rounded-md border border-input bg-background px-2"
+        <EnumSelect
+          options={['', ...targetChoice.options]}
+          labels={[t('canvasFinish'), ...targetChoice.labels]}
           value={edge.to ?? ''}
-          onChange={(event) => {
-            dispatch({ type: 'setEdgeTarget', index, to: event.target.value || null });
+          label={t('canvasTarget')}
+          placeholder={t('canvasFinish')}
+          onChange={(next) => {
+            dispatch({ type: 'setEdgeTarget', index, to: next === '' ? null : next });
           }}
-        >
-          <option value="">{t('canvasFinish')}</option>
-          {nodes.map((node) => (
-            <option key={node.id} value={node.id}>
-              {nodeDisplayLabel(node, language, catalog)}
-            </option>
-          ))}
-        </select>
+        />
       </label>
       <div className="space-y-1">
         <span className="block text-xs text-foreground">

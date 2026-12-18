@@ -1,10 +1,11 @@
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
-import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { useId, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { toast } from 'sonner';
-import { api, type ApiError, type Provider, type Source } from '@/api';
+import { api, type Provider, type Source } from '@/api';
+import { createSaveStore, useSaveFeedback, valueAtPath } from './use-save-feedback';
 import { Disclosure, FormActions } from '@/components/urm/primitives';
 import { ErrorState } from '@/components/urm/states';
 import { useSession } from '@/hooks/use-session';
@@ -14,19 +15,32 @@ import { sourceTypeHint, sourceTypeLabel } from '@/lib/vocabulary';
 import { SchemaForm } from '@/components/forms/schema-form';
 import {
   isObject,
+  fieldValue,
+  formState,
+  normalizedSchema,
+  schemaObject,
   withDefaults,
   supportsSchema,
+  requiredFieldNames,
   requiredFieldsPresent,
   type JsonObject,
 } from '@/components/forms/schema-model';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Checkbox } from '@/components/ui/checkbox';
 
+const sourceSaves = createSaveStore<{
+  name: string;
+  kind: string;
+  config: JsonObject;
+  requiresApproval: boolean;
+  choosingType: boolean;
+}>();
+
 function useOptionalSession() {
   try {
     return useSession();
   } catch {
-    return { can: () => true };
+    return { me: null, can: () => true };
   }
 }
 
@@ -39,6 +53,7 @@ function useOptionalQueryClient() {
 }
 
 function SourceTypeChooser({
+  errorId,
   providers,
   selectedKind,
   schema,
@@ -46,6 +61,7 @@ function SourceTypeChooser({
   onOpenChange,
   onSelect,
 }: Readonly<{
+  errorId: string | undefined;
   providers: readonly Provider[];
   selectedKind: string | undefined;
   schema: Provider['config_schema'] | undefined;
@@ -71,6 +87,8 @@ function SourceTypeChooser({
     >
       <summary
         ref={summary}
+        aria-invalid={Boolean(errorId)}
+        aria-describedby={errorId}
         className="flex min-h-9 cursor-pointer list-none items-center justify-between gap-2 rounded-sm text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       >
         <span>
@@ -127,6 +145,30 @@ function SourceTypeChooser({
   );
 }
 
+// SchemaForm handles absent values, but a cleared text control emits an empty string.
+function clearedRequiredPaths(schema: unknown, config: JsonObject) {
+  const root = schemaObject(schema) ?? {};
+  const paths = new Set<string>();
+
+  function visit(raw: JsonObject, data: JsonObject, path: string[]) {
+    const node = normalizedSchema(raw, root);
+    if (node?.type !== 'object') return;
+    const { values, visible } = formState(node, data);
+    for (const key of requiredFieldNames(node, values)) {
+      if (!visible.has(key)) continue;
+      const child = schemaObject(fieldValue(node.properties, key));
+      if (!child) continue;
+      const value = fieldValue(values, key);
+      const next = [...path, key];
+      if (value === '') paths.add(JSON.stringify(next));
+      else if (isObject(value)) visit(child, value, next);
+    }
+  }
+
+  visit(root, config, []);
+  return paths;
+}
+
 function SourceSchemaFields({
   providers,
   selectedKind,
@@ -135,7 +177,9 @@ function SourceSchemaFields({
   onConfigChange,
   secretNames,
   attempted,
+  configError,
 }: Readonly<{
+  configError: { id: string; path: string[] } | undefined;
   providers: UseQueryResult<Provider[]>;
   selectedKind: string | undefined;
   schema: Provider['config_schema'] | undefined;
@@ -145,6 +189,7 @@ function SourceSchemaFields({
   attempted: boolean;
 }>) {
   const t = useText();
+  const requiredHint = useId();
   if (providers.isPending) return <output className="block">{t('sourceReadingSchema')}</output>;
   if (providers.error)
     return <ErrorState error={providers.error} onRetry={providers.refetch} compact />;
@@ -161,14 +206,29 @@ function SourceSchemaFields({
         {t('sourceNoSchema')}
       </p>
     );
+  const cleared = attempted ? clearedRequiredPaths(schema, config) : new Set<string>();
   return (
-    <SchemaForm
-      schema={schema}
-      value={config}
-      onChange={onConfigChange}
-      secretNames={secretNames}
-      attempted={attempted}
-    />
+    <>
+      {cleared.size > 0 ? (
+        <span id={requiredHint} className="sr-only">{t('schemaRequired')}</span>
+      ) : null}
+      <SchemaForm
+        schema={schema}
+        value={config}
+        onChange={onConfigChange}
+        secretNames={secretNames}
+        attempted={attempted}
+        fieldAttributes={(path) => {
+          const rejection = configError && path.length === configError.path.length &&
+            path.every((part, index) => part === configError.path[index])
+            ? configError.id
+            : undefined;
+          const required = cleared.has(JSON.stringify(path)) ? requiredHint : undefined;
+          const description = [required, rejection].filter(Boolean).join(' ');
+          return description ? { 'aria-invalid': true, 'aria-describedby': description } : {};
+        }}
+      />
+    </>
   );
 }
 
@@ -290,84 +350,133 @@ export function SourceDialog({
   onOpenChange: (open: boolean) => void;
   source: Source | null;
 }>) {
+  const { me } = useOptionalSession();
+  if (!open) return null;
+  const editorKey = JSON.stringify([me?.subject, source ? 'edit' : 'create', source?.id, source?.name]);
+  return (
+    <SourceEditor
+      key={editorKey}
+      editorKey={editorKey}
+      source={source}
+      onOpenChange={onOpenChange}
+    />
+  );
+}
+
+function SourceEditor({
+  editorKey,
+  onOpenChange,
+  source,
+}: Readonly<{
+  editorKey: string;
+  onOpenChange: (open: boolean) => void;
+  source: Source | null;
+}>) {
   const queryClient = useOptionalQueryClient();
   const t = useText();
   const nameHint = useId();
-  const [choosingType, setChoosingType] = useState(!source);
   const providers = useQuery({
     queryKey: ['providers'],
     queryFn: api.listProviders,
-    enabled: open,
   });
-  const [name, setName] = useState(source?.name ?? '');
-  const [kind, setKind] = useState(source?.kind ?? '');
-  const [config, setConfig] = useState<JsonObject>(isObject(source?.config) ? source.config : {});
-  const [requiresApproval, setRequiresApproval] = useState(
-    source?.requires_person_approval ?? false,
+  const feedback = useSaveFeedback(sourceSaves, {
+    editorKey,
+    operation: source ? 'updateSource' : 'createSource',
+    waitingForFields: providers.isPending,
+    onClose: () => {
+      onOpenChange(false);
+    },
+    request: (input) => {
+      const settings = {
+        kind: input.kind,
+        config: input.config,
+        requires_person_approval: input.requiresApproval,
+      };
+      return source
+        ? api.updateSource(source.name, settings)
+        : api.createSource({ name: input.name.trim(), ...settings });
+    },
+    onSaved: () => {
+      toast.success(source ? t('sourceUpdated') : t('sourceAdded'));
+      void queryClient?.invalidateQueries({ queryKey: ['sources'] });
+    },
+  });
+  const { busy, draft, attempt, failure } = feedback;
+  const [choosingType, setChoosingType] = useState(draft?.choosingType ?? !source);
+  const [name, setName] = useState(draft?.name ?? source?.name ?? '');
+  const [kind, setKind] = useState(draft?.kind ?? source?.kind ?? '');
+  const [config, setConfig] = useState<JsonObject>(
+    draft?.config ?? (isObject(source?.config) ? source.config : {}),
   );
-  const [attempted, setAttempted] = useState(false);
+  const [requiresApproval, setRequiresApproval] = useState(
+    draft?.requiresApproval ?? source?.requires_person_approval ?? false,
+  );
   const { can } = useOptionalSession();
   const secrets = useQuery({
     queryKey: ['secrets'],
     queryFn: api.listSecrets,
-    enabled: open && can('secrets.manage'),
+    enabled: can('secrets.manage'),
   });
 
   const selectedKind = kind || source?.kind;
   const provider = providers.data?.find((p) => p.kind === selectedKind);
   const schema = provider?.config_schema;
 
-  const save = useMutation({
-    mutationFn: () => {
-      return source
-        ? api.updateSource(source.name, {
-            kind: kind || source.kind,
-            config,
-            requires_person_approval: requiresApproval,
-          })
-        : api.createSource({
-            name: name.trim(),
-            kind,
-            config,
-            requires_person_approval: requiresApproval,
-          });
-    },
-    onSuccess: () => {
-      toast.success(source ? t('sourceUpdated') : t('sourceAdded'));
-      void queryClient?.invalidateQueries({ queryKey: ['sources'] });
-      onOpenChange(false);
-    },
-    onError: (error: ApiError) =>
-      toast.error(
-        !source && error.status === 409 ? t('sourceNameConflict') : t('sourceSaveFailed'),
-      ),
-  });
+  const currentDraft = { name, kind, config, requiresApproval, choosingType };
+  const attempted = attempt > 0;
+  const nameError = attempted && !name.trim() ? t('sourceNameRequired')
+    : failure?.target === 'name' ? t(failure.message) : null;
+  const kindError = attempted && !kind ? t('sourceKindRequired')
+    : failure?.target === 'kind' ? t(failure.message) : null;
+  const configPath = failure?.target === 'config' ? failure.path : undefined;
+  const missing = schema && supportsSchema(schema) && !requiredFieldsPresent(schema, config);
+  const configError = failure?.target === 'config' ? t(failure.message) : null;
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto scrollbar-thin">
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) feedback.dismiss(currentDraft);
+      }}
+    >
+      <DialogContent
+        onOpenAutoFocus={feedback.onOpenAutoFocus}
+        className="max-h-[90vh] max-w-2xl overflow-y-auto scrollbar-thin"
+      >
         <DialogHeader>
           <DialogTitle className="text-foreground">
             {source ? t('sourceDialogEdit', { name: source.name }) : t('sourceDialogNew')}
           </DialogTitle>
         </DialogHeader>
 
+        <div ref={feedback.region} className="grid min-w-0 gap-4">
         <div className="grid items-start gap-3 sm:grid-cols-2">
           <div className={choosingType ? 'min-w-0 sm:col-span-2' : 'min-w-0'}>
             <span className="mb-1 block text-xs font-medium text-foreground">
               {t('sourceTypeLabel')}
             </span>
-            <SourceTypeChooser
-              providers={providers.data ?? []}
-              selectedKind={selectedKind}
-              schema={schema}
-              open={choosingType}
-              onOpenChange={setChoosingType}
-              onSelect={(item) => {
-                setKind(item.kind);
-                setConfig(withDefaults(item.config_schema, {}));
-              }}
-            />
+            <div inert={busy}>
+              <SourceTypeChooser
+                errorId={kindError ? `${nameHint}-kind-error` : undefined}
+                providers={providers.data ?? []}
+                selectedKind={selectedKind}
+                schema={schema}
+                open={choosingType}
+                onOpenChange={setChoosingType}
+                onSelect={(item) => {
+                  if (busy) return;
+                  feedback.clear('kind');
+                  feedback.clear('config');
+                  setKind(item.kind);
+                  setConfig(withDefaults(item.config_schema, {}));
+                }}
+              />
+            </div>
+            {kindError ? (
+              <p key={attempt} id={`${nameHint}-kind-error`} role="alert" className="mt-1 text-sm text-danger">
+                {kindError}
+              </p>
+            ) : null}
           </div>
 
           <label className={choosingType ? 'block min-w-0 sm:col-span-2' : 'block min-w-0'}>
@@ -376,10 +485,13 @@ export function SourceDialog({
               value={source ? source.name : name}
               aria-label={t('sourceNameLabel')}
               maxLength={255}
-              disabled={Boolean(source)}
+              disabled={busy || Boolean(source)}
               aria-required="true"
-              aria-describedby={nameHint}
+              aria-invalid={Boolean(nameError)}
+              aria-describedby={nameError ? `${nameHint} ${nameHint}-error` : nameHint}
               onChange={(e) => {
+                if (e.target.value.trim() !== name.trim()) feedback.clear('name');
+                else feedback.markEdited();
                 setName(e.target.value);
               }}
               className="mt-1 w-full text-sm disabled:opacity-60"
@@ -390,31 +502,73 @@ export function SourceDialog({
             >
               {t(source ? 'sourceNameFixedHint' : 'sourceNameHint')}
             </span>
+            {nameError ? (
+              <span key={attempt} id={`${nameHint}-error`} role="alert" className="mt-1 block text-sm text-danger">
+                {nameError}
+              </span>
+            ) : null}
           </label>
         </div>
 
-        {attempted && (!name.trim() || !kind) ? (
-          <p role="alert" className="text-danger">
-            {t('sourceSpecifyNameType')}
+        {attempted && missing ? (
+          <p
+            key={`required-${String(attempt)}`}
+            id={`${nameHint}-config-required`}
+            role="alert"
+            data-save-error
+            tabIndex={-1}
+            className="rounded-sm text-sm text-danger focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            {t('sourceParametersRequired')}
           </p>
         ) : null}
-        <SourceConnectionFields
-          providers={providers}
-          selectedKind={selectedKind}
-          schema={schema}
-          config={config}
-          onConfigChange={setConfig}
-          secretNames={(secrets.data ?? []).map((secret) => secret.name)}
-          attempted={attempted}
-          canManageSecrets={can('secrets.manage')}
-        />
+        {configError ? (
+          <p
+            key={`config-${String(attempt)}`}
+            id={`${nameHint}-config-error`}
+            role="alert"
+            data-save-error
+            tabIndex={-1}
+            className="rounded-sm text-sm text-danger focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            {configError}
+          </p>
+        ) : null}
+        <div inert={busy} className="grid min-w-0 gap-4">
+          <SourceConnectionFields
+            providers={providers}
+            selectedKind={selectedKind}
+            schema={schema}
+            config={config}
+            configError={configPath ? { id: `${nameHint}-config-error`, path: configPath } : undefined}
+            onConfigChange={(next) => {
+              if (busy) return;
+              if (
+                configPath &&
+                !Object.is(valueAtPath(config, configPath), valueAtPath(next, configPath))
+              ) {
+                feedback.clear('config');
+              } else {
+                feedback.markEdited();
+              }
+              setConfig(next);
+            }}
+            secretNames={(secrets.data ?? []).map((secret) => secret.name)}
+            attempted={attempted}
+            canManageSecrets={can('secrets.manage')}
+          />
 
-        <SourceAdvancedSettings
-          provider={provider}
-          selectedKind={selectedKind}
-          requiresApproval={requiresApproval}
-          onApprovalChange={setRequiresApproval}
-        />
+          <SourceAdvancedSettings
+            provider={provider}
+            selectedKind={selectedKind}
+            requiresApproval={requiresApproval}
+            onApprovalChange={(next) => {
+              if (busy) return;
+              feedback.markEdited();
+              setRequiresApproval(next);
+            }}
+          />
+        </div>
 
         {secrets.error && can('secrets.manage') ? (
           <ErrorState
@@ -426,12 +580,23 @@ export function SourceDialog({
           />
         ) : null}
 
+        {failure?.target === 'form' ? (
+          <p
+            key={`save-${String(attempt)}`}
+            role="alert"
+            data-save-error
+            tabIndex={-1}
+            className="rounded-sm text-sm text-danger focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            {t(failure.message)}
+          </p>
+        ) : null}
+        </div>
+
         <FormActions
-          onCancel={() => {
-            onOpenChange(false);
-          }}
+          onCancel={feedback.reset}
           disabled={
-            save.isPending ||
+            busy ||
             providers.isPending ||
             Boolean(providers.error) ||
             !providers.data?.length ||
@@ -439,15 +604,12 @@ export function SourceDialog({
           }
           submitLabel={t(source ? 'save' : 'sourcesAddAction')}
           onSubmit={() => {
-            setAttempted(true);
-            if (
-              name.trim() &&
-              kind &&
-              schema &&
-              supportsSchema(schema) &&
-              requiredFieldsPresent(schema, config)
-            )
-              save.mutate();
+            if (busy) return;
+            if (!name.trim() || !kind || !schema || !supportsSchema(schema) || missing) {
+              feedback.invalid();
+              return;
+            }
+            feedback.submit(currentDraft);
           }}
         />
       </DialogContent>

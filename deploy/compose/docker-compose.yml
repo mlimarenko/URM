@@ -1,18 +1,11 @@
 # Локальный/клиентский стенд URM: postgres + temporal (auto-setup, БД
 # temporal в том же Postgres) + api (раздаёт собранный SPA) + worker.
-# Профиль `ops` добавляет temporal-ui. Профиль `harness` — proof-harness из
-# живых сервисов: samba-ad как моковая Active Directory и openldap
-# как второй LDAP-диалект, оба с LDAPS и одними сидами из
-# harness/directory-seed.json. Приватные ключи создаёт generate-env.py
-# только для новой установки. Передавайте файл явно через --env-file.
-#
-# Вход — только OIDC: у api нет собственного IdP, поэтому
-# `docker compose up` без `--profile harness` поднимет api, но /api/auth/*
-# не заработает, пока URM_OIDC_ISSUER не указывает на реально достижимый
-# провайдер. Значения по умолчанию у api ниже нацелены на harness-профильный
-# Keycloak; рабочий локальный стенд с логином — это
-# `docker compose --profile harness up`. Клиентский деплой указывает свой
-# реальный IdP через .env.
+# Поддерживает три режима входа без пересборки:
+#   1) Встроенный локальный администратор (`URM_LOCAL_ADMIN_USERNAME/PASSWORD`);
+#   2) Внешний OIDC-провайдер (`URM_OIDC_ISSUER`, `URM_OIDC_CLIENT_ID`, и т.д.);
+#   3) Профиль `harness` (Keycloak + Samba AD + OpenLDAP + Stalwart + Mailpit).
+# Профиль `ops` добавляет temporal-ui. Приватные ключи создаёт generate-env.py
+# (или root install.sh) только для новой установки. Передавайте файл через --env-file.
 
 services:
   postgres:
@@ -70,11 +63,16 @@ services:
     restart: unless-stopped
     environment:
       URM_API_DATABASE_URL: postgres://${POSTGRES_USER:-urm}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the private environment file}@postgres:5432/${POSTGRES_DB:-urm}
+      URM_API_DB_MAX_CONNECTIONS: ${URM_API_DB_MAX_CONNECTIONS:-}
       RUST_LOG: ${URM_API_LOG_LEVEL:-info}
-      URM_OIDC_ISSUER: ${URM_OIDC_ISSUER:-http://keycloak:8080/realms/urm}
-      URM_OIDC_CLIENT_ID: ${URM_OIDC_CLIENT_ID:-urm}
-      URM_OIDC_CLIENT_SECRET: ${URM_OIDC_CLIENT_SECRET:-${HARNESS_KEYCLOAK_URM_CLIENT_SECRET:-Harness-Cl1ent!}}
-      URM_OIDC_REDIRECT_URI: ${URM_OIDC_REDIRECT_URI:-http://localhost:${API_HOST_PORT:-8080}/api/auth/callback}
+      URM_OIDC_ISSUER: ${URM_OIDC_ISSUER:-}
+      URM_OIDC_CLIENT_ID: ${URM_OIDC_CLIENT_ID:-}
+      URM_OIDC_CLIENT_SECRET: ${URM_OIDC_CLIENT_SECRET:-}
+      URM_OIDC_REDIRECT_URI: ${URM_OIDC_REDIRECT_URI:-}
+      URM_OIDC_SCOPES: ${URM_OIDC_SCOPES:-}
+      URM_OIDC_GROUPS_CLAIM: ${URM_OIDC_GROUPS_CLAIM:-}
+      URM_OIDC_DISPLAY_NAME_CLAIM: ${URM_OIDC_DISPLAY_NAME_CLAIM:-}
+      URM_TRUSTED_PROXY_CIDRS: ${URM_TRUSTED_PROXY_CIDRS:-}
       URM_SESSION_SECRET: ${URM_SESSION_SECRET:?Set URM_SESSION_SECRET in the private environment file}
       # Стенд не терминирует TLS перед api (голый HTTP на API_HOST_PORT) —
       # браузер тихо не сохранит Secure-cookie. Клиентский деплой за TLS
@@ -106,9 +104,9 @@ services:
       # Читается только пока ни одна группа не даёт settings.manage; дальше
       # переменная инертна и сменить администратора ею нельзя.
       URM_BOOTSTRAP_ADMIN_GROUP: ${URM_BOOTSTRAP_ADMIN_GROUP:-urm-admin}
-      # Optional operator credentials; unset pass-through values are omitted.
-      URM_LOCAL_ADMIN_USERNAME:
-      URM_LOCAL_ADMIN_PASSWORD:
+      # Optional operator credentials; blank pass-through values are treated as unset.
+      URM_LOCAL_ADMIN_USERNAME: ${URM_LOCAL_ADMIN_USERNAME:-}
+      URM_LOCAL_ADMIN_PASSWORD: ${URM_LOCAL_ADMIN_PASSWORD:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -133,6 +131,12 @@ services:
       URM_WORKER_API_URL: http://api:8090
       URM_WORKER_TEMPORAL_ADDRESS: temporal:7233
       URM_WORKER_LOG_LEVEL: ${URM_WORKER_LOG_LEVEL:-info}
+      URM_WORKER_WORKFLOW_CONCURRENCY: ${URM_WORKER_WORKFLOW_CONCURRENCY:-}
+      URM_WORKER_ACTIVITY_CONCURRENCY: ${URM_WORKER_ACTIVITY_CONCURRENCY:-}
+      URM_WORKER_SYNC_CONCURRENCY: ${URM_WORKER_SYNC_CONCURRENCY:-}
+      URM_WORKER_TEMPORAL_TLS_CA: ${URM_WORKER_TEMPORAL_TLS_CA:-}
+      URM_WORKER_TEMPORAL_TLS_CERT: ${URM_WORKER_TEMPORAL_TLS_CERT:-}
+      URM_WORKER_TEMPORAL_TLS_KEY: ${URM_WORKER_TEMPORAL_TLS_KEY:-}
       OTEL_EXPORTER_OTLP_ENDPOINT:
       OTEL_EXPORTER_OTLP_PROTOCOL: ${OTEL_EXPORTER_OTLP_PROTOCOL:-http/protobuf}
       URM_OTEL_ENVIRONMENT: ${URM_OTEL_ENVIRONMENT:-production}
@@ -233,7 +237,7 @@ services:
     # OIDC-провайдер стенда. Realm `urm` импортирует harness-tools
     # скриптом harness/keycloak/import-realm.py через Admin REST (один путь с
     # CI); федерация LDAPS из samba-ad по CA с тома samba-tls.
-    image: quay.io/keycloak/keycloak:26.7.3@sha256:ff4257d0d64efbe99ed1ddfaf07765cc3c36dc7518bf8324d41961327f441c54
+    image: quay.io/keycloak/keycloak:26.7.3
     profiles: ["harness"]
     restart: unless-stopped
     command: ["start-dev"]
@@ -283,7 +287,7 @@ services:
 
   mailpit-tls:
     # Native openssl in the same pinned image as harness-tools; no extra image.
-    image: python:3.13-slim-trixie@sha256:9d2e5553305c7c7b0097999bb17187c69b921ccd6bc9d40e4bb5ebe652c00285
+    image: python:3.13-slim-trixie
     profiles: ["harness"]
     entrypoint: ["sh", "/harness/mail/init-tls.sh"]
     tmpfs:
@@ -358,7 +362,7 @@ services:
   harness-tools:
     # Одноразовые скрипты стенда (импорт realm, конфигурация Stalwart,
     # verify.py): `docker compose run --rm harness-tools python3 /harness/…`.
-    image: python:3.13-slim-trixie@sha256:9d2e5553305c7c7b0097999bb17187c69b921ccd6bc9d40e4bb5ebe652c00285
+    image: python:3.13-slim-trixie
     profiles: ["harness"]
     environment:
       HARNESS_DIR: /harness

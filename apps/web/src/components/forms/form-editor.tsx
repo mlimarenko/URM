@@ -7,6 +7,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { EnumSelect } from './enum-select';
+import { optionsWithCurrent } from './enum-select-options';
 import { SchemaForm } from './schema-form';
 import { ResourceChoicePicker } from './resource-choice-picker';
 import {
@@ -219,25 +220,20 @@ function VisibilityLiteralControl({
       },
     });
   };
+  const literalChoice = choices ? optionsWithCurrent({ choices, current: literal, labels }) : null;
   return (
     <label className="flex flex-col gap-1 text-xs">
       {t('canvasWhenValue')}
-      {choices ? (
-        <select
-          className="h-8 min-w-0 rounded-md border border-input bg-background px-2 text-xs"
-          disabled={readOnly}
+      {literalChoice ? (
+        <EnumSelect
+          options={literalChoice.options}
+          labels={literalChoice.labels}
           value={literal}
-          onChange={(event) => {
-            writeLiteral(event.target.value);
-          }}
-        >
-          {!choices.includes(literal) ? <option value={literal}>{literal || '—'}</option> : null}
-          {choices.map((choice, index) => (
-            <option key={choice} value={choice}>
-              {labels?.[index] ?? choice}
-            </option>
-          ))}
-        </select>
+          disabled={readOnly}
+          onChange={writeLiteral}
+          label={t('canvasWhenValue')}
+          placeholder="—"
+        />
       ) : (
         <Input
           disabled={readOnly}
@@ -270,74 +266,72 @@ function VisibilityControl({
   const controllers = visibilityControllers(draft, field);
   const controller = draftComparisonFields(draft).find((entry) => entry.name === condition?.field);
   const operators = controller ? whenOperators(controller) : [];
-  const selectClass = 'h-8 min-w-0 rounded-md border border-input bg-background px-2 text-xs';
+  const controllerNames = controllers.map((entry) => entry.name);
+  const controllerChoice = optionsWithCurrent({
+    choices: controllerNames,
+    current: conditionField,
+  });
+  const operatorChoice = optionsWithCurrent({
+    choices: operators,
+    current: conditionOperator,
+  });
   return (
     <div className="flex flex-wrap gap-2">
       <label className="flex flex-col gap-1 text-xs">
         {t('formFieldVisibility')}
-        <select
-          className={selectClass}
-          disabled={readOnly}
+        <EnumSelect
+          options={['always', 'when']}
+          labels={[t('formVisibilityAlways'), t('formVisibilityWhen')]}
           value={field.visibleIf === undefined ? 'always' : 'when'}
-          onChange={(event) => {
+          disabled={readOnly}
+          onChange={(next) => {
             const first = controllers[0];
             onChange({
               ...field,
-              visibleIf: event.target.value === 'always' ? undefined : initialVisibility(first),
+              visibleIf: next === 'always' ? undefined : initialVisibility(first),
             });
           }}
-        >
-          <option value="always">{t('formVisibilityAlways')}</option>
-          <option value="when">{t('formVisibilityWhen')}</option>
-        </select>
+          label={t('formFieldVisibility')}
+          placeholder={t('formFieldVisibility')}
+        />
       </label>
       {field.visibleIf !== undefined ? (
         <>
           <label className="flex flex-col gap-1 text-xs">
             {t('canvasWhenField')}
-            <select
-              className={selectClass}
-              disabled={readOnly}
+            <EnumSelect
+              options={controllerChoice.options}
+              labels={controllerChoice.labels}
               value={conditionField}
-              onChange={(event) => {
-                const next = controllers.find((entry) => entry.name === event.target.value);
-                if (next)
+              disabled={readOnly}
+              onChange={(next) => {
+                const nextController = controllers.find((entry) => entry.name === next);
+                if (nextController)
                   onChange({
                     ...field,
-                    visibleIf: initialVisibility(next),
+                    visibleIf: initialVisibility(nextController),
                   });
               }}
-            >
-              {!controllers.some((entry) => entry.name === condition?.field) ? (
-                <option value={conditionField}>{conditionField || '—'}</option>
-              ) : null}
-              {controllers.map((entry) => (
-                <option key={entry.name} value={entry.name}>
-                  {entry.name}
-                </option>
-              ))}
-            </select>
+              label={t('canvasWhenField')}
+              placeholder="—"
+            />
           </label>
           <label className="flex flex-col gap-1 text-xs">
             {t('canvasWhenOperator')}
-            <select
-              className={selectClass}
-              disabled={readOnly}
+            <EnumSelect
+              options={operatorChoice.options}
+              labels={operatorChoice.labels}
               value={conditionOperator}
-              onChange={(event) => {
+              disabled={readOnly}
+              onChange={(next) => {
                 onChange({
                   ...field,
-                  visibleIf: { ...condition, operator: event.target.value as WhenOperator },
+                  visibleIf: { ...condition, operator: next as WhenOperator },
                 });
               }}
-            >
-              {!operators.includes(condition?.operator as WhenOperator) ? (
-                <option value={conditionOperator}>{conditionOperator || '—'}</option>
-              ) : null}
-              {operators.map((operator) => (
-                <option key={operator}>{operator}</option>
-              ))}
-            </select>
+              label={t('canvasWhenOperator')}
+              placeholder="—"
+            />
           </label>
           <VisibilityLiteralControl
             draft={draft}

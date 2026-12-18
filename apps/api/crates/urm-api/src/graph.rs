@@ -380,8 +380,8 @@ pub(crate) const DIAGNOSTIC_CODES: &[&str] = &[
 ];
 
 /// The node `type` values the graph form defines (`docs/en/workflows.md`).
-const KNOWN_TYPES: [&str; 7] =
-    ["action", "condition", "wait", "set", "subflow", "approval", "form"];
+const KNOWN_TYPES: [&str; 9] =
+    ["action", "condition", "wait", "set", "subflow", "approval", "form", "parallel", "join"];
 
 /// The allowed top-level keys; anything else is a typo the caller must see.
 const ALLOWED_TOP_LEVEL: [&str; 10] = [
@@ -455,6 +455,7 @@ pub(crate) struct ActionNode {
 struct ParsedNode {
     id: String,
     index: usize,
+    node_type: String,
     action: Option<String>,
 }
 
@@ -678,7 +679,7 @@ fn parse_node(
     check_node_fields(&id, index, &node_type, object, catalog, violations);
 
     let action = object.get("action").and_then(Value::as_str).map(str::to_owned);
-    Some(ParsedNode { id, index, action })
+    Some(ParsedNode { id, index, node_type, action })
 }
 
 /// The per-type field checks [`parse_node`] runs after identity is established:
@@ -698,6 +699,17 @@ fn check_node_fields(
     if node_type == "form" {
         check_form_node(id, index, object, violations);
         check_form_extensions(id, index, object, catalog, violations);
+    }
+
+    if node_type == "join"
+        && let Some(wait_for) = object.get("wait_for")
+        && wait_for.as_str() != Some("all")
+    {
+        violations.push(violation(
+            INPUT_TYPE,
+            format!("/nodes/{index}/wait_for"),
+            format!("node '{id}': join wait_for must be 'all'"),
+        ));
     }
 
     for field in ["inputs", "values"] {
@@ -1086,6 +1098,7 @@ fn allowed_keys(node_type: &str) -> &'static [&'static str] {
         "subflow" => &["template", "inputs"],
         "approval" => &["assignees", "timeout"],
         "form" => &["form", "timeout", "prefill", "checks"],
+        "join" => &["wait_for"],
         _ => &[],
     }
 }
@@ -3861,6 +3874,7 @@ fn check_graph_rules(
     for node in parsed_nodes {
         check_node_edges(node, parsed_edges, violations);
     }
+    check_parallel_regions(parsed_nodes, parsed_edges, violations);
 }
 
 /// The `unknown_start` check. Returns whether `start` names a known node, so
@@ -3967,6 +3981,10 @@ fn check_node_edges(
     parsed_edges: &[ParsedEdge],
     violations: &mut Vec<Violation>,
 ) {
+    if node.node_type == "parallel" {
+        check_parallel_node_edges(node, parsed_edges, violations);
+        return;
+    }
     let (defaults, total) = parsed_edges
         .iter()
         .filter(|edge| edge.from == node.id)
@@ -3991,6 +4009,92 @@ fn check_node_edges(
                 node.id
             ),
         ));
+    }
+}
+
+fn check_parallel_node_edges(
+    node: &ParsedNode,
+    parsed_edges: &[ParsedEdge],
+    violations: &mut Vec<Violation>,
+) {
+    let outgoing: Vec<&ParsedEdge> =
+        parsed_edges.iter().filter(|edge| edge.from == node.id).collect();
+    if outgoing.len() < 2 {
+        violations.push(violation(
+            MISSING_DEFAULT_EDGE,
+            format!("/nodes/{}", node.index),
+            format!("parallel node '{}' requires at least 2 outgoing branches", node.id),
+        ));
+    }
+    let mut targets = BTreeSet::new();
+    for edge in outgoing {
+        if !edge.unconditional {
+            violations.push(violation(
+                INVALID_EDGE_WHEN,
+                format!("/nodes/{}", node.index),
+                format!("parallel node '{}' outgoing edges must be unconditional", node.id),
+            ));
+        }
+        match edge.to.as_deref() {
+            None => violations.push(violation(
+                INVALID_EDGE_TO,
+                format!("/nodes/{}", node.index),
+                format!("parallel node '{}' outgoing edges must target a node", node.id),
+            )),
+            Some(target) if !targets.insert(target) => violations.push(violation(
+                MULTIPLE_DEFAULT_EDGES,
+                format!("/nodes/{}", node.index),
+                format!("parallel node '{}' branches must target distinct nodes", node.id),
+            )),
+            Some(_) => {}
+        }
+    }
+}
+
+fn check_parallel_regions(
+    parsed_nodes: &[ParsedNode],
+    parsed_edges: &[ParsedEdge],
+    violations: &mut Vec<Violation>,
+) {
+    let node_types: BTreeMap<&str, &str> =
+        parsed_nodes.iter().map(|n| (n.id.as_str(), n.node_type.as_str())).collect();
+    for node in parsed_nodes.iter().filter(|n| n.node_type == "parallel") {
+        let mut joins = BTreeSet::new();
+        let mut loops_to_self = false;
+        for edge in parsed_edges.iter().filter(|e| e.from == node.id) {
+            let Some(entry) = edge.to.as_deref() else { continue };
+            let mut visited = BTreeSet::from([entry]);
+            let mut stack = vec![entry];
+            while let Some(cur) = stack.pop() {
+                if cur == node.id {
+                    loops_to_self = true;
+                    continue;
+                }
+                if node_types.get(cur).copied() == Some("join") {
+                    joins.insert(cur);
+                    continue;
+                }
+                for next in
+                    parsed_edges.iter().filter(|e| e.from == cur).filter_map(|e| e.to.as_deref())
+                {
+                    if next == node.id {
+                        loops_to_self = true;
+                    } else if visited.insert(next) {
+                        stack.push(next);
+                    }
+                }
+            }
+        }
+        if loops_to_self || joins.len() > 1 {
+            violations.push(violation(
+                CLOSED_CYCLE,
+                format!("/nodes/{}", node.index),
+                format!(
+                    "parallel node '{}' branches must not loop back to fork or target multiple joins",
+                    node.id
+                ),
+            ));
+        }
     }
 }
 
@@ -4182,9 +4286,94 @@ fn update_single_node_dominator<'a>(
     common
 }
 
+fn branch_dominates_target<'a>(
+    entry: &'a str,
+    join_id: &'a str,
+    edges: &'a [Value],
+) -> BTreeSet<&'a str> {
+    let mut region = BTreeSet::from([entry]);
+    let mut stack = vec![entry];
+    while let Some(cur) = stack.pop() {
+        if cur == join_id {
+            continue;
+        }
+        for edge in edges {
+            if edge["from"].as_str() == Some(cur)
+                && let Some(target) = edge["to"].as_str()
+                && region.insert(target)
+            {
+                stack.push(target);
+            }
+        }
+    }
+    if !region.contains(join_id) {
+        return BTreeSet::new();
+    }
+    let mut doms: BTreeMap<&'a str, BTreeSet<&'a str>> = region
+        .iter()
+        .map(|id| (*id, if *id == entry { BTreeSet::from([*id]) } else { region.clone() }))
+        .collect();
+    loop {
+        let mut changed = false;
+        for id in &region {
+            if *id == entry {
+                continue;
+            }
+            let mut preds = edges
+                .iter()
+                .filter(|edge| edge["to"].as_str() == Some(*id))
+                .filter_map(|edge| edge["from"].as_str())
+                .filter(|from| region.contains(from) && *from != join_id)
+                .filter_map(|from| doms.get(from));
+            let mut common = preds.next().cloned().unwrap_or_default();
+            for p in preds {
+                common.retain(|x| p.contains(x));
+            }
+            common.insert(id);
+            if doms.get(id) != Some(&common) {
+                doms.insert(id, common);
+                changed = true;
+            }
+        }
+        if !changed {
+            return doms.remove(join_id).unwrap_or_default();
+        }
+    }
+}
+
+fn join_guaranteed_nodes<'a>(
+    nodes: &'a [Value],
+    edges: &'a [Value],
+    dominators: &BTreeMap<&'a str, BTreeSet<&'a str>>,
+) -> BTreeMap<&'a str, BTreeSet<&'a str>> {
+    let mut extra: BTreeMap<&'a str, BTreeSet<&'a str>> = BTreeMap::new();
+    let joins: BTreeSet<&str> = nodes
+        .iter()
+        .filter(|n| n["type"].as_str() == Some("join"))
+        .filter_map(|n| n["id"].as_str())
+        .collect();
+    for node in nodes.iter().filter(|n| n["type"].as_str() == Some("parallel")) {
+        let Some(p_id) = node["id"].as_str() else { continue };
+        for join_id in &joins {
+            if !dominators.get(join_id).is_some_and(|dom| dom.contains(p_id)) {
+                continue;
+            }
+            let entry = extra.entry(*join_id).or_default();
+            for edge in edges {
+                if edge["from"].as_str() == Some(p_id)
+                    && let Some(branch_entry) = edge["to"].as_str()
+                {
+                    entry.extend(branch_dominates_target(branch_entry, join_id, edges));
+                }
+            }
+        }
+    }
+    extra
+}
+
 fn structural_dominators<'a>(
     nodes: &'a [Value],
-    edges: &[Value],
+    edges: &'a [Value],
     start: &str,
 ) -> BTreeMap<&'a str, BTreeSet<&'a str>> {
     let ids: BTreeSet<_> = nodes.iter().filter_map(|node| node["id"].as_str()).collect();
@@ -4205,9 +4394,21 @@ fn structural_dominators<'a>(
             }
         }
         if !changed {
-            return dominators;
+            break;
         }
     }
+    let join_extras = join_guaranteed_nodes(nodes, edges, &dominators);
+    if !join_extras.is_empty() {
+        for dom_set in dominators.values_mut() {
+            let snapshot: Vec<&str> = dom_set.iter().copied().collect();
+            for ancestor in snapshot {
+                if let Some(bonus) = join_extras.get(ancestor) {
+                    dom_set.extend(bonus.iter().copied());
+                }
+            }
+        }
+    }
+    dominators
 }
 
 fn collect_strings(value: &Value, pointer: &str, found: &mut Vec<(String, String)>) {
@@ -6089,22 +6290,14 @@ mod tests {
     }
 
     fn catalog_from_fixture(value: &Value) -> ActionCatalog {
-        let actions = value
-            .get("actions")
-            .and_then(Value::as_object)
-            .map(|map| {
-                map.iter()
-                    .map(|(name, schema)| (name.clone(), schema.clone()))
-                    .collect::<BTreeMap<_, _>>()
-            })
-            .unwrap_or_default();
-        let secrets = value
-            .get("secrets")
-            .and_then(Value::as_array)
-            .map(|names| {
-                names.iter().filter_map(Value::as_str).map(str::to_owned).collect::<BTreeSet<_>>()
-            })
-            .unwrap_or_default();
+        let actions = value.get("actions").and_then(Value::as_object).map_or_default(|map| {
+            map.iter()
+                .map(|(name, schema)| (name.clone(), schema.clone()))
+                .collect::<BTreeMap<_, _>>()
+        });
+        let secrets = value.get("secrets").and_then(Value::as_array).map_or_default(|names| {
+            names.iter().filter_map(Value::as_str).map(str::to_owned).collect::<BTreeSet<_>>()
+        });
         input_catalog(actions, secrets)
     }
 
@@ -6270,7 +6463,7 @@ mod tests {
                 "unknown_node_type",
                 "/nodes/0/type",
                 "node 'a' has unknown type 'frobnicate'; known types: action, condition, wait, \
-                 set, subflow, approval, form",
+                 set, subflow, approval, form, parallel, join",
             )
         );
     }
@@ -8217,5 +8410,64 @@ mod tests {
                 "{channels}: {violations:?}"
             );
         }
+    }
+
+    #[test]
+    fn parallel_and_join_validate_branches_and_join_output_dominance() {
+        let valid = json!({
+            "schema_version": 1,
+            "start": "fork",
+            "nodes": [
+                { "id": "fork", "type": "parallel" },
+                { "id": "a", "type": "action", "action": "directory.create_user" },
+                { "id": "b", "type": "action", "action": "directory.create_user" },
+                { "id": "sync", "type": "join", "wait_for": "all" },
+                {
+                    "id": "finish",
+                    "type": "set",
+                    "values": { "combined": "{{ steps.a.output.ok }}-{{ steps.b.output.ok }}" }
+                }
+            ],
+            "edges": [
+                { "from": "fork", "to": "a" },
+                { "from": "fork", "to": "b" },
+                { "from": "a", "to": "sync" },
+                { "from": "b", "to": "sync" },
+                { "from": "sync", "to": "finish" },
+                { "from": "finish", "to": null }
+            ]
+        });
+        assert!(validate(&valid).is_ok());
+
+        let too_few = json!({
+            "schema_version": 1,
+            "start": "fork",
+            "nodes": [
+                { "id": "fork", "type": "parallel" },
+                { "id": "a", "type": "action", "action": "directory.create_user" }
+            ],
+            "edges": [
+                { "from": "fork", "to": "a" },
+                { "from": "a", "to": null }
+            ]
+        });
+        assert!(rejected(&too_few).iter().any(|v| v.path == "/nodes/0"));
+
+        let conditional_fork = json!({
+            "schema_version": 1,
+            "start": "fork",
+            "nodes": [
+                { "id": "fork", "type": "parallel" },
+                { "id": "a", "type": "action", "action": "directory.create_user" },
+                { "id": "b", "type": "action", "action": "directory.create_user" }
+            ],
+            "edges": [
+                { "from": "fork", "to": "a", "when": "true" },
+                { "from": "fork", "to": "b" },
+                { "from": "a", "to": null },
+                { "from": "b", "to": null }
+            ]
+        });
+        assert!(rejected(&conditional_fork).iter().any(|v| v.code == "invalid_edge_when"));
     }
 }

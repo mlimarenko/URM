@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '@/i18n/I18nProvider';
 import { SaveGuardContext, type SaveGuard } from './save-guard';
@@ -91,27 +92,24 @@ describe('shared when visual editor', () => {
       expect.objectContaining({ when: 'form.count >= -3' }),
     );
   });
-  it('uses human enum labels, excludes secrets, and writes the same bare typed string', () => {
+  it('uses human enum labels, excludes secrets, and writes the same bare typed string', async () => {
     const dispatch = vi.fn();
     render(
       <I18nProvider>
         <Harness initial='form.team == "ops"' dispatch={dispatch} />
       </I18nProvider>,
     );
-    expect(screen.getByRole('option', { name: 'Эксплуатация' })).toHaveValue('ops');
+    await userEvent.click(screen.getByRole('combobox', { name: 'Ветка: Значение' }));
+    expect(screen.getByRole('option', { name: 'Эксплуатация' })).toBeInTheDocument();
     expect(screen.queryByRole('option', { name: 'Пароль' })).not.toBeInTheDocument();
-    fireEvent.change(screen.getByRole('combobox', { name: 'Ветка: Значение' }), {
-      target: { value: 'hr' },
-    });
+    await userEvent.click(screen.getByRole('option', { name: 'Кадры' }));
     expect(dispatch).toHaveBeenLastCalledWith(
       expect.objectContaining({ type: 'setEdgeWhen', index: 2, when: 'form.team == "hr"' }),
     );
-    fireEvent.change(screen.getByRole('combobox', { name: 'Ветка: Поле формы' }), {
-      target: { value: 'enabled' },
-    });
-    fireEvent.change(screen.getByRole('combobox', { name: 'Ветка: Значение' }), {
-      target: { value: 'False' },
-    });
+    await userEvent.click(screen.getByRole('combobox', { name: 'Ветка: Поле формы' }));
+    await userEvent.click(screen.getByRole('option', { name: 'Включён' }));
+    await userEvent.click(screen.getByRole('combobox', { name: 'Ветка: Значение' }));
+    await userEvent.click(screen.getByRole('option', { name: 'Нет' }));
     expect(dispatch).toHaveBeenLastCalledWith(
       expect.objectContaining({ when: 'form.enabled == False' }),
     );

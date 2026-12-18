@@ -1,13 +1,6 @@
 import type { ReactNode } from 'react';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { useText } from '@/i18n/messages';
-import { useNarrowLayout } from './hooks/use-narrow-layout';
-
-/**
- * Инспектор узкого экрана: то же содержимое, что и на широком экране, но в
- * выезжающей панели Sheet. Компонент активен только до 1024 px — на широком
- * экране место инспектора занимает боковая колонка страницы.
- */
 
 export interface NarrowInspectorSheetProps {
   open: boolean;
@@ -27,8 +20,6 @@ export function NarrowInspectorSheet({
   children,
 }: Readonly<NarrowInspectorSheetProps>) {
   const t = useText();
-  const narrow = useNarrowLayout();
-  if (!narrow) return null;
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>

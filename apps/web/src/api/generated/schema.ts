@@ -1911,6 +1911,7 @@ export interface Components {
       target: string;
     };
     AuthMethods: {
+      end_session_endpoint?: string | null;
       local: boolean;
       oidc: boolean;
     };

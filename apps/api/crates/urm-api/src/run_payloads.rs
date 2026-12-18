@@ -479,10 +479,19 @@ mod retention_tests {
         let (stopped_done, stopped_run) = operation(tx, actor, source, true).await;
         attempt(tx, stopped, first_item, 0, Some(unknown)).await;
         attempt(tx, stopped, second_item, 0, Some(stopped_done)).await;
+        mark_round_stopped(tx, stopped).await;
+        mark_operation_unknown(tx, unknown).await;
+        succeed(tx, stopped_done).await;
+        assert_hold_reason(tx, stopped_done, stopped, "selection_stopped").await;
+        assert_hold_reason(tx, unknown, stopped, "operation_unfinished").await;
+        StoppedSelection { unknown, unknown_run, stopped_run }
+    }
+
+    async fn mark_round_stopped(tx: &mut Transaction<'_>, batch_id: Uuid) {
         let round: Uuid = sqlx::query_scalar(
             "insert into resource_batch_round(batch_id,ordinal) values($1,0) returning id",
         )
-        .bind(stopped)
+        .bind(batch_id)
         .fetch_one(&mut **tx)
         .await
         .expect("round");
@@ -491,14 +500,28 @@ mod retention_tests {
             .execute(&mut **tx)
             .await
             .expect("stop");
-        sqlx::query("update resource_operation set status='running',lease_id=gen_random_uuid(),lease_expires_at=now()+interval '1 minute' where id=$1").bind(unknown).execute(&mut **tx).await.expect("lease");
-        sqlx::query("update resource_operation set status='unknown',error='{\"code\":\"effect_unknown\"}',completed_at=now() where id=$1").bind(unknown).execute(&mut **tx).await.expect("unknown");
-        succeed(tx, stopped_done).await;
-        let reason: String = sqlx::query_scalar("select reason from resource_batch_operation_payload_hold where operation_id=$1 and batch_id=$2").bind(stopped_done).bind(stopped).fetch_one(&mut **tx).await.expect("stopped hold");
-        assert_eq!(reason, "selection_stopped");
-        let reason: String = sqlx::query_scalar("select reason from resource_batch_operation_payload_hold where operation_id=$1 and batch_id=$2").bind(unknown).bind(stopped).fetch_one(&mut **tx).await.expect("unknown hold");
-        assert_eq!(reason, "operation_unfinished");
-        StoppedSelection { unknown, unknown_run, stopped_run }
+    }
+
+    async fn mark_operation_unknown(tx: &mut Transaction<'_>, op: Uuid) {
+        sqlx::query("update resource_operation set status='running',lease_id=gen_random_uuid(),lease_expires_at=now()+interval '1 minute' where id=$1").bind(op).execute(&mut **tx).await.expect("lease");
+        sqlx::query("update resource_operation set status='unknown',error='{\"code\":\"effect_unknown\"}',completed_at=now() where id=$1").bind(op).execute(&mut **tx).await.expect("unknown");
+    }
+
+    async fn assert_hold_reason(
+        tx: &mut Transaction<'_>,
+        op: Uuid,
+        batch_id: Uuid,
+        expected: &str,
+    ) {
+        let reason: String = sqlx::query_scalar(
+            "select reason from resource_batch_operation_payload_hold where operation_id=$1 and batch_id=$2",
+        )
+        .bind(op)
+        .bind(batch_id)
+        .fetch_one(&mut **tx)
+        .await
+        .expect("hold reason");
+        assert_eq!(reason, expected);
     }
 
     /// What a stopped selection and an unknown effect leave persisted for the
@@ -524,67 +547,20 @@ mod retention_tests {
         let (failed, failed_run) = operation(tx, actor, source, true).await;
         let failed_attempt = attempt(tx, retries, failed_item, 0, Some(failed)).await;
         let planning_attempt = attempt(tx, retries, planning_item, 0, None).await;
-        let round: Uuid = sqlx::query_scalar(
-            "insert into resource_batch_round(batch_id,ordinal) values($1,0) returning id",
+        complete_retry_round(tx, retries, failed, failed_item, failed_attempt).await;
+        let planning_before = load_null_operation_attempt(tx, planning_attempt).await;
+        let (replacement, replacement_run) =
+            replace_failed_item(tx, actor, source, retries, failed_item).await;
+        let (planning_replacement, planning_run) =
+            complete_planning_replacement(tx, actor, source, retries, planning_item).await;
+        assert_eq!(count_retry_holds(tx, retries).await, 0);
+        let link_shapes = verify_retry_link_shapes(
+            tx,
+            (unknown, unknown_run),
+            (failed, failed_run),
+            (planning_replacement, planning_run),
         )
-        .bind(retries)
-        .fetch_one(&mut **tx)
-        .await
-        .expect("round");
-        sqlx::query("update resource_operation set status='failed',error='{\"code\":\"permission_denied\"}',completed_at=now() where id=$1").bind(failed).execute(&mut **tx).await.expect("failed plan");
-        let reason: String = sqlx::query_scalar("select reason from resource_batch_operation_payload_hold where operation_id=$1 and batch_id=$2").bind(failed).bind(retries).fetch_one(&mut **tx).await.expect("planned round hold");
-        assert_eq!(reason, "round_unfinished");
-        sqlx::query("insert into resource_batch_round_member(batch_id,round_id,item_id,attempt_id) values($1,$2,$3,$4)")
-            .bind(retries).bind(round).bind(failed_item).bind(failed_attempt).execute(&mut **tx).await.expect("member");
-        sqlx::query(
-            "update resource_batch_round set state='confirmed',confirmed_at=now() where id=$1",
-        )
-        .bind(round)
-        .execute(&mut **tx)
-        .await
-        .expect("confirm");
-        let reason: String = sqlx::query_scalar("select reason from resource_batch_operation_payload_hold where operation_id=$1 and batch_id=$2").bind(failed).bind(retries).fetch_one(&mut **tx).await.expect("confirmed round hold");
-        assert_eq!(reason, "round_unfinished");
-        sqlx::query(
-            "update resource_batch_round set state='completed',completed_at=now() where id=$1",
-        )
-        .bind(round)
-        .execute(&mut **tx)
-        .await
-        .expect("complete");
-        let reason: String = sqlx::query_scalar("select reason from resource_batch_operation_payload_hold where operation_id=$1 and batch_id=$2").bind(failed).bind(retries).fetch_one(&mut **tx).await.expect("retry hold");
-        assert_eq!(reason, "retry_unfinished");
-        let planning_before: Value =
-            sqlx::query_scalar("select to_jsonb(a) from resource_batch_attempt a where id=$1")
-                .bind(planning_attempt)
-                .fetch_one(&mut **tx)
-                .await
-                .expect("planning failure");
-        assert!(planning_before["operation_id"].is_null());
-        let (replacement, replacement_run) = operation(tx, actor, source, false).await;
-        attempt(tx, retries, failed_item, 1, Some(replacement)).await;
-        succeed(tx, replacement).await;
-        let held: bool = sqlx::query_scalar("select exists(select 1 from resource_batch_operation_payload_hold where operation_id=$1 and batch_id=$2 and reason='retry_unfinished')")
-            .bind(replacement).bind(retries).fetch_one(&mut **tx).await.expect("planning hold");
-        assert!(held);
-        let (planning_replacement, planning_run) = operation(tx, actor, source, false).await;
-        attempt(tx, retries, planning_item, 1, Some(planning_replacement)).await;
-        let execution_step: Uuid = sqlx::query_scalar("insert into run_step(run_id,node_id,phase,name,occurrence) values($1,'execute','execution','execute',1) returning id")
-            .bind(planning_run).fetch_one(&mut **tx).await.expect("execution step");
-        sqlx::query("update resource_operation o set status='running',lease_id=gen_random_uuid(),lease_expires_at=now()+interval '1 minute',temporal_workflow_id=r.temporal_workflow_id,execution_step_id=$2 from run r where o.id=$1 and r.id=$3")
-            .bind(planning_replacement).bind(execution_step).bind(planning_run).execute(&mut **tx).await.expect("bind execution step");
-        sqlx::query("update resource_operation set status='succeeded',result='{\"result\":\"keep\"}',completed_at=now() where id=$1")
-            .bind(planning_replacement).execute(&mut **tx).await.expect("execution success");
-        let holds: i64 = sqlx::query_scalar(
-            "select count(*) from resource_batch_operation_payload_hold where batch_id=$1",
-        )
-        .bind(retries)
-        .fetch_one(&mut **tx)
-        .await
-        .expect("completed replacements");
-        assert_eq!(holds, 0);
-        let link_shapes: bool = sqlx::query_scalar("select exists(select 1 from resource_operation o join run r on r.temporal_run_id=o.temporal_run_id where o.id=$1 and r.id=$2) and exists(select 1 from resource_operation o join resource_operation_intent i on i.operation_id=o.id join run_step s on s.id=i.step_id where o.id=$3 and o.temporal_run_id is null and i.run_id=$4 and s.run_id=$4) and exists(select 1 from resource_operation o join run_step s on s.id=o.execution_step_id where o.id=$5 and s.run_id=$6)")
-            .bind(unknown).bind(unknown_run).bind(failed).bind(failed_run).bind(planning_replacement).bind(planning_run).fetch_one(&mut **tx).await.expect("resource linkage paths");
+        .await;
         assert!(link_shapes);
         RetryRetention {
             batch: retries,
@@ -597,6 +573,126 @@ mod retention_tests {
             replacement_run,
             planning_run,
         }
+    }
+
+    async fn load_null_operation_attempt(
+        tx: &mut Transaction<'_>,
+        planning_attempt: Uuid,
+    ) -> Value {
+        let planning_before: Value =
+            sqlx::query_scalar("select to_jsonb(a) from resource_batch_attempt a where id=$1")
+                .bind(planning_attempt)
+                .fetch_one(&mut **tx)
+                .await
+                .expect("planning failure");
+        assert!(planning_before["operation_id"].is_null());
+        planning_before
+    }
+
+    async fn replace_failed_item(
+        tx: &mut Transaction<'_>,
+        actor: Uuid,
+        source: Uuid,
+        retries: Uuid,
+        failed_item: Uuid,
+    ) -> (Uuid, Uuid) {
+        let (replacement, replacement_run) = operation(tx, actor, source, false).await;
+        attempt(tx, retries, failed_item, 1, Some(replacement)).await;
+        succeed(tx, replacement).await;
+        assert_hold_reason(tx, replacement, retries, "retry_unfinished").await;
+        (replacement, replacement_run)
+    }
+
+    async fn count_retry_holds(tx: &mut Transaction<'_>, retries: Uuid) -> i64 {
+        sqlx::query_scalar(
+            "select count(*) from resource_batch_operation_payload_hold where batch_id=$1",
+        )
+        .bind(retries)
+        .fetch_one(&mut **tx)
+        .await
+        .expect("completed replacements")
+    }
+
+    async fn complete_planning_replacement(
+        tx: &mut Transaction<'_>,
+        actor: Uuid,
+        source: Uuid,
+        retries: Uuid,
+        planning_item: Uuid,
+    ) -> (Uuid, Uuid) {
+        let (planning_replacement, planning_run) = operation(tx, actor, source, false).await;
+        attempt(tx, retries, planning_item, 1, Some(planning_replacement)).await;
+        finish_planning_replacement(tx, planning_replacement, planning_run).await;
+        (planning_replacement, planning_run)
+    }
+
+    async fn verify_retry_link_shapes(
+        tx: &mut Transaction<'_>,
+        unknown: (Uuid, Uuid),
+        failed: (Uuid, Uuid),
+        planning: (Uuid, Uuid),
+    ) -> bool {
+        sqlx::query_scalar(
+            "select exists(select 1 from resource_operation o join run r on r.temporal_run_id=o.temporal_run_id where o.id=$1 and r.id=$2) and exists(select 1 from resource_operation o join resource_operation_intent i on i.operation_id=o.id join run_step s on s.id=i.step_id where o.id=$3 and o.temporal_run_id is null and i.run_id=$4 and s.run_id=$4) and exists(select 1 from resource_operation o join run_step s on s.id=o.execution_step_id where o.id=$5 and s.run_id=$6)",
+        )
+        .bind(unknown.0)
+        .bind(unknown.1)
+        .bind(failed.0)
+        .bind(failed.1)
+        .bind(planning.0)
+        .bind(planning.1)
+        .fetch_one(&mut **tx)
+        .await
+        .expect("resource linkage paths")
+    }
+
+    async fn complete_retry_round(
+        tx: &mut Transaction<'_>,
+        retries: Uuid,
+        failed: Uuid,
+        failed_item: Uuid,
+        failed_attempt: Uuid,
+    ) {
+        let round: Uuid = sqlx::query_scalar(
+            "insert into resource_batch_round(batch_id,ordinal) values($1,0) returning id",
+        )
+        .bind(retries)
+        .fetch_one(&mut **tx)
+        .await
+        .expect("round");
+        sqlx::query("update resource_operation set status='failed',error='{\"code\":\"permission_denied\"}',completed_at=now() where id=$1").bind(failed).execute(&mut **tx).await.expect("failed plan");
+        assert_hold_reason(tx, failed, retries, "round_unfinished").await;
+        sqlx::query("insert into resource_batch_round_member(batch_id,round_id,item_id,attempt_id) values($1,$2,$3,$4)")
+            .bind(retries).bind(round).bind(failed_item).bind(failed_attempt).execute(&mut **tx).await.expect("member");
+        sqlx::query(
+            "update resource_batch_round set state='confirmed',confirmed_at=now() where id=$1",
+        )
+        .bind(round)
+        .execute(&mut **tx)
+        .await
+        .expect("confirm");
+        assert_hold_reason(tx, failed, retries, "round_unfinished").await;
+        sqlx::query(
+            "update resource_batch_round set state='completed',completed_at=now() where id=$1",
+        )
+        .bind(round)
+        .execute(&mut **tx)
+        .await
+        .expect("complete");
+        assert_hold_reason(tx, failed, retries, "retry_unfinished").await;
+    }
+
+    async fn finish_planning_replacement(
+        tx: &mut Transaction<'_>,
+        planning_replacement: Uuid,
+        planning_run: Uuid,
+    ) {
+        let execution_step: Uuid = sqlx::query_scalar("insert into run_step(run_id,node_id,phase,name,occurrence) values($1,'execute','execution','execute',1) returning id")
+            .bind(planning_run).fetch_one(&mut **tx).await.expect("execution step");
+        sqlx::query("update resource_operation o set status='running',lease_id=gen_random_uuid(),lease_expires_at=now()+interval '1 minute',temporal_workflow_id=r.temporal_workflow_id,execution_step_id=$2 from run r where o.id=$1 and r.id=$3")
+            .bind(planning_replacement).bind(execution_step).bind(planning_run).execute(&mut **tx).await.expect("bind execution step");
+        sqlx::query("update resource_operation set status='succeeded',result='{\"result\":\"keep\"}',completed_at=now() where id=$1")
+            .bind(planning_replacement).execute(&mut **tx).await.expect("execution success");
     }
 
     /// What the retry round leaves persisted: the batch, its replacement
@@ -627,15 +723,53 @@ mod retention_tests {
         let (unknown_run, stopped_run, failed_run) =
             (retry.unknown_run, retry.stopped_run, retry.failed_run);
         let (replacement_run, planning_run) = (retry.replacement_run, retry.planning_run);
-        let operation_before: Value =
+        let (operation_before, history_before) =
+            snapshot_retained_history(tx, replacement, retries).await;
+        assert_retained_cleanup_blocked(
+            tx,
+            actor,
+            &[unknown_run, stopped_run, failed_run, replacement_run, planning_run],
+        )
+        .await;
+        let (operation_after, history_after) =
+            snapshot_retained_history(tx, replacement, retries).await;
+        let planning_after: Value =
+            sqlx::query_scalar("select to_jsonb(a) from resource_batch_attempt a where id=$1")
+                .bind(planning_attempt)
+                .fetch_one(&mut **tx)
+                .await
+                .expect("planning history");
+        assert_eq!(operation_before, operation_after);
+        assert_eq!(planning_before, planning_after);
+        assert_eq!(history_before, history_after);
+        let retained_input: bool = sqlx::query_scalar(
+            "select exists(select 1 from run_step where run_id=$1 and accepted_inputs is not null)",
+        )
+        .bind(failed_run)
+        .fetch_one(&mut **tx)
+        .await
+        .expect("accepted input");
+        assert!(retained_input);
+    }
+
+    async fn snapshot_retained_history(
+        tx: &mut Transaction<'_>,
+        replacement: Uuid,
+        retries: Uuid,
+    ) -> (Value, Value) {
+        let op: Value =
             sqlx::query_scalar("select to_jsonb(o) from resource_operation o where id=$1")
                 .bind(replacement)
                 .fetch_one(&mut **tx)
                 .await
                 .expect("operation payload");
-        let history_before: Value = sqlx::query_scalar("select jsonb_build_object('batch',(select to_jsonb(b) from resource_batch b where id=$1),'items',(select jsonb_agg(to_jsonb(i) order by i.ordinal) from resource_batch_item i where batch_id=$1),'attempts',(select jsonb_agg(to_jsonb(a) order by a.item_id,a.ordinal) from resource_batch_attempt a where batch_id=$1),'rounds',(select jsonb_agg(to_jsonb(r) order by r.ordinal) from resource_batch_round r where batch_id=$1))")
+        let hist: Value = sqlx::query_scalar("select jsonb_build_object('batch',(select to_jsonb(b) from resource_batch b where id=$1),'items',(select jsonb_agg(to_jsonb(i) order by i.ordinal) from resource_batch_item i where batch_id=$1),'attempts',(select jsonb_agg(to_jsonb(a) order by a.item_id,a.ordinal) from resource_batch_attempt a where batch_id=$1),'rounds',(select jsonb_agg(to_jsonb(r) order by r.ordinal) from resource_batch_round r where batch_id=$1))")
             .bind(retries).fetch_one(&mut **tx).await.expect("batch history");
-        for run in [unknown_run, stopped_run, failed_run, replacement_run, planning_run] {
+        (op, hist)
+    }
+
+    async fn assert_retained_cleanup_blocked(tx: &mut Transaction<'_>, actor: Uuid, runs: &[Uuid]) {
+        for &run in runs {
             let reason: Option<String> =
                 sqlx::query_scalar("select run_payload_cleanup_unavailable_reason($1)")
                     .bind(run)
@@ -655,31 +789,6 @@ mod retention_tests {
                 .is_err()
             );
         }
-        let operation_after: Value =
-            sqlx::query_scalar("select to_jsonb(o) from resource_operation o where id=$1")
-                .bind(replacement)
-                .fetch_one(&mut **tx)
-                .await
-                .expect("operation payload");
-        let planning_after: Value =
-            sqlx::query_scalar("select to_jsonb(a) from resource_batch_attempt a where id=$1")
-                .bind(planning_attempt)
-                .fetch_one(&mut **tx)
-                .await
-                .expect("planning history");
-        let history_after: Value = sqlx::query_scalar("select jsonb_build_object('batch',(select to_jsonb(b) from resource_batch b where id=$1),'items',(select jsonb_agg(to_jsonb(i) order by i.ordinal) from resource_batch_item i where batch_id=$1),'attempts',(select jsonb_agg(to_jsonb(a) order by a.item_id,a.ordinal) from resource_batch_attempt a where batch_id=$1),'rounds',(select jsonb_agg(to_jsonb(r) order by r.ordinal) from resource_batch_round r where batch_id=$1))")
-            .bind(retries).fetch_one(&mut **tx).await.expect("batch history");
-        assert_eq!(operation_before, operation_after);
-        assert_eq!(planning_before, planning_after);
-        assert_eq!(history_before, history_after);
-        let retained_input: bool = sqlx::query_scalar(
-            "select exists(select 1 from run_step where run_id=$1 and accepted_inputs is not null)",
-        )
-        .bind(failed_run)
-        .fetch_one(&mut **tx)
-        .await
-        .expect("accepted input");
-        assert!(retained_input);
     }
 
     async fn template_fixture(tx: &mut Transaction<'_>, actor: Uuid, dry: bool) -> (Uuid, Uuid) {
@@ -1263,55 +1372,7 @@ mod retention_tests {
         seed: Uuid,
         consumed: bool,
     ) {
-        let request = Uuid::new_v4();
-        let temporal = format!("retention-decision-{request}");
-        sqlx::query("insert into template_run_request(id,template_id,template_name,template_revision,dry_run,requested_by_principal_id,body,variables,install_vars,execution_manifest,status,temporal_run_id) select $2,template_id,template_name,template_revision,false,requested_by_principal_id,body,variables,install_vars,execution_manifest,'started',$3 from template_run_request where id=$1")
-            .bind(seed).bind(request).bind(&temporal).execute(&mut **tx).await.expect("request");
-        let run: Uuid = sqlx::query_scalar("insert into run(temporal_workflow_id,temporal_run_id,workflow_type,status,started_at,template_run_request_id,template_name,template_revision) select $2,$2,'urm.run-template','running',now(),id,template_name,template_revision from template_run_request where id=$1 returning id")
-            .bind(request).bind(&temporal).fetch_one(&mut **tx).await.expect("run");
-        let wait: Uuid = sqlx::query_scalar("insert into run_decision_wait(run_id,template_run_request_id,node_id,occurrence,kind,status,revision,action,decision_id,decision_revision,decided_by_principal_id,decided_at) values($1,$2,'pause',1,'pause','decided',2,'resume',gen_random_uuid(),1,$3,now()) returning id")
-            .bind(run).bind(request).bind(actor).fetch_one(&mut **tx).await.expect("accepted decision");
-        sqlx::query("savepoint decision_identity").execute(&mut **tx).await.expect("savepoint");
-        assert!(
-            sqlx::query("update run_decision_wait set action='skip' where id=$1")
-                .bind(wait)
-                .execute(&mut **tx)
-                .await
-                .is_err()
-        );
-        sqlx::query("rollback to savepoint decision_identity")
-            .execute(&mut **tx)
-            .await
-            .expect("rollback");
-        if consumed {
-            sqlx::query("update run_decision_wait set status='completed',revision=3 where id=$1")
-                .bind(wait)
-                .execute(&mut **tx)
-                .await
-                .expect("consume decision");
-        }
-        sqlx::query("update run set status='succeeded',finished_at=now() where id=$1")
-            .bind(run)
-            .execute(&mut **tx)
-            .await
-            .expect("finish run");
-        sqlx::query("update template_run_request set status='succeeded' where id=$1")
-            .bind(request)
-            .execute(&mut **tx)
-            .await
-            .expect("finish request");
-        sqlx::query("savepoint terminal_decision").execute(&mut **tx).await.expect("savepoint");
-        assert!(
-            sqlx::query("update run_decision_wait set revision=revision+1 where id=$1")
-                .bind(wait)
-                .execute(&mut **tx)
-                .await
-                .is_err()
-        );
-        sqlx::query("rollback to savepoint terminal_decision")
-            .execute(&mut **tx)
-            .await
-            .expect("rollback");
+        let (run, wait) = seed_decision_retention_run(tx, actor, seed, consumed).await;
         let before: Value =
             sqlx::query_scalar("select to_jsonb(d) from run_decision_wait d where id=$1")
                 .bind(wait)
@@ -1349,6 +1410,69 @@ mod retention_tests {
                 .expect("cleanup after reconciliation")
             );
         }
+    }
+
+    async fn seed_decision_retention_run(
+        tx: &mut Transaction<'_>,
+        actor: Uuid,
+        seed: Uuid,
+        consumed: bool,
+    ) -> (Uuid, Uuid) {
+        let request = Uuid::new_v4();
+        let temporal = format!("retention-decision-{request}");
+        sqlx::query("insert into template_run_request(id,template_id,template_name,template_revision,dry_run,requested_by_principal_id,body,variables,install_vars,execution_manifest,status,temporal_run_id) select $2,template_id,template_name,template_revision,false,requested_by_principal_id,body,variables,install_vars,execution_manifest,'started',$3 from template_run_request where id=$1")
+            .bind(seed).bind(request).bind(&temporal).execute(&mut **tx).await.expect("request");
+        let run: Uuid = sqlx::query_scalar("insert into run(temporal_workflow_id,temporal_run_id,workflow_type,status,started_at,template_run_request_id,template_name,template_revision) select $2,$2,'urm.run-template','running',now(),id,template_name,template_revision from template_run_request where id=$1 returning id")
+            .bind(request).bind(&temporal).fetch_one(&mut **tx).await.expect("run");
+        let wait: Uuid = sqlx::query_scalar("insert into run_decision_wait(run_id,template_run_request_id,node_id,occurrence,kind,status,revision,action,decision_id,decision_revision,decided_by_principal_id,decided_at) values($1,$2,'pause',1,'pause','decided',2,'resume',gen_random_uuid(),1,$3,now()) returning id")
+            .bind(run).bind(request).bind(actor).fetch_one(&mut **tx).await.expect("accepted decision");
+        sqlx::query("savepoint decision_identity").execute(&mut **tx).await.expect("savepoint");
+        assert!(
+            sqlx::query("update run_decision_wait set action='skip' where id=$1")
+                .bind(wait)
+                .execute(&mut **tx)
+                .await
+                .is_err()
+        );
+        rollback_savepoint(tx, "decision_identity").await;
+        if consumed {
+            sqlx::query("update run_decision_wait set status='completed',revision=3 where id=$1")
+                .bind(wait)
+                .execute(&mut **tx)
+                .await
+                .expect("consume decision");
+        }
+        mark_decision_run_finished(tx, run, request).await;
+        sqlx::query("savepoint terminal_decision").execute(&mut **tx).await.expect("savepoint");
+        assert!(
+            sqlx::query("update run_decision_wait set revision=revision+1 where id=$1")
+                .bind(wait)
+                .execute(&mut **tx)
+                .await
+                .is_err()
+        );
+        rollback_savepoint(tx, "terminal_decision").await;
+        (run, wait)
+    }
+
+    async fn rollback_savepoint(tx: &mut Transaction<'_>, name: &str) {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("rollback to savepoint {name}")))
+            .execute(&mut **tx)
+            .await
+            .expect("rollback");
+    }
+
+    async fn mark_decision_run_finished(tx: &mut Transaction<'_>, run: Uuid, request: Uuid) {
+        sqlx::query("update run set status='succeeded',finished_at=now() where id=$1")
+            .bind(run)
+            .execute(&mut **tx)
+            .await
+            .expect("finish run");
+        sqlx::query("update template_run_request set status='succeeded' where id=$1")
+            .bind(request)
+            .execute(&mut **tx)
+            .await
+            .expect("finish request");
     }
 
     #[tokio::test]

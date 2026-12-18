@@ -890,6 +890,9 @@ MARK_TEMPLATE_RUN_STARTED_ACTIVITY = "mark_template_run_started"
 #: Bounded poll interval of a durable decision wait. The timer is deterministic
 #: workflow time, so a worker restart replays the same wakeups; a decision is
 #: still read from the API, never inferred from the timer.
+#: Fallback wait interval inside ``RunTemplate._await_decision`` when the
+#: ``decision_changed`` signal arrives cleanly or is delayed.
+DECISION_SIGNAL_FALLBACK_INTERVAL = timedelta(minutes=5)
 DECISION_POLL_INTERVAL = timedelta(seconds=2)
 
 DecisionKind = Literal["approval", "pause"]
@@ -1022,6 +1025,8 @@ class ExecuteActionInput(BaseModel):
     phase: RunStepPhase = "execution"
     #: Literal label from the immutable graph; never part of executable identity.
     name: str | None = None
+    #: Forward step outputs supplied only to compensation handlers.
+    prior_outputs: dict[str, Any] | None = None
 
 
 class JournalStepOpen(BaseModel):

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ProcessBody } from '@/api';
 import { layoutBody } from './auto-layout';
+import { displayPositions, docToBody } from './body-layout';
 import {
   HISTORY_LIMIT,
   canRedo,
@@ -570,6 +571,88 @@ describe('deleteSelection', () => {
 });
 
 describe('autoLayout', () => {
+  it('reserves author pins before placing a missing step and keeps them when editing a name', () => {
+    const start = { x: 16, y: 112 };
+    const end = { x: 600, y: 400 };
+    const initial = initialEditorState({
+      ...body,
+      nodes: [
+        { id: 'a', type: 'action', ui: start },
+        { id: 'b', type: 'action' },
+        { id: 'c', type: 'action', ui: end },
+      ],
+      edges: [
+        { from: 'a', to: 'b' },
+        { from: 'b', to: 'c' },
+      ],
+    });
+    expect(initial.doc.layout).toBe('manual');
+    expect(position(initial, 'b')).not.toEqual(start);
+    const changed = editorReducer(initial, {
+      type: 'updateNode',
+      id: 'b',
+      patch: { name: 'Проверить' },
+    });
+    expect(docToBody(changed.doc).nodes.map((node) => node.ui)).toEqual([
+      start,
+      position(initial, 'b'),
+      end,
+    ]);
+  });
+
+  it('does not save the screen projection of coincident pins on an ordinary edit', () => {
+    const pins = body.nodes.map((node) => ({ ...node, ui: { x: 0, y: 0 } }));
+    const initial = initialEditorState({ ...body, nodes: pins });
+    const changed = editorReducer(initial, {
+      type: 'updateNode',
+      id: 'a',
+      patch: { name: 'Старт' },
+    });
+    expect(changed.doc.layout).toBe('projected');
+    expect(docToBody(changed.doc).nodes.map((node) => node.ui)).toEqual(
+      pins.map((node) => node.ui),
+    );
+  });
+
+  it('preserves a palette insertion next to a projected chain across save, resize and undo', () => {
+    const ui = { x: 0, y: 0 };
+    const initial = initialEditorState({
+      ...body,
+      nodes: body.nodes.slice(0, 2).map((node) => ({ ...node, ui })),
+    });
+    const at = { x: 272, y: 112 };
+    const added = editorReducer(initial, { type: 'addNode', kind: 'wait', at, after: 'a' });
+    const saved = docToBody(added.doc);
+    expect(saved.nodes.map((node) => node.ui)).toEqual([ui, at, ui]);
+    for (const doc of [added.doc, initialEditorState(saved).doc]) {
+      for (const width of [300, 1200]) {
+        const view = displayPositions(doc, new Map([['a', 92]]), width);
+        expect(view.wait_1).toEqual(at);
+        expect(view.a).not.toEqual(view.b);
+      }
+    }
+    expect(editorReducer(added, { type: 'undo' }).doc).toEqual(initial.doc);
+  });
+
+  it('starts a manual move from the visible measured layout and restores reflow on undo', () => {
+    const initial = initialEditorState(body);
+    const origin = layoutBody(body, new Map([['a', 194]]), 300);
+    expect(origin.b).not.toEqual(initial.doc.positions.b);
+    const moved = run(
+      [
+        { type: 'moveNodes', origin, ids: ['b'], dx: 8, dy: 0, phase: 'begin' },
+        { type: 'moveNodes', ids: ['b'], dx: 0, dy: 0, phase: 'end' },
+      ],
+      initial,
+    );
+    expect(moved.doc.layout).toBe('manual');
+    expect(moved.doc.positions.b).toEqual({ x: (origin.b?.x ?? 0) + 8, y: origin.b?.y });
+    expect(moved.doc.positions.c).toEqual(origin.c);
+    const undo = editorReducer(moved, { type: 'undo' });
+    expect(undo.doc).toEqual(initial.doc);
+    expect(editorReducer(undo, { type: 'redo' }).doc).toEqual(moved.doc);
+  });
+
   it('recomputes every position from the layered layout', () => {
     const moved = run([
       { type: 'moveNodes', ids: ['a'], dx: 320, dy: 320, phase: 'begin' },
@@ -578,6 +661,7 @@ describe('autoLayout', () => {
     const relaid = editorReducer(moved, { type: 'autoLayout' });
 
     expect(relaid.doc.positions).toEqual(layoutBody(body));
+    expect(relaid.doc.layout).toBe('auto');
   });
 });
 
@@ -590,5 +674,37 @@ describe('history cap', () => {
 
     expect(state.past).toHaveLength(HISTORY_LIMIT);
     expect(canUndo(state)).toBe(true);
+  });
+});
+
+describe('parallel, join, connectFrom, and insertOnEdge', () => {
+  it('adds join nodes with wait_for=all, wires connectFrom, and splits insertOnEdge', () => {
+    const start: ProcessBody = {
+      schema_version: 1,
+      start: 'a',
+      nodes: [
+        { id: 'a', type: 'action', action: 'directory.create_user' },
+        { id: 'b', type: 'set', values: {} },
+      ],
+      edges: [{ from: 'a', to: 'b', when: 'true' }],
+    };
+    const next = run(
+      [
+        { type: 'addNode', kind: 'parallel', insertOnEdge: 0 },
+        { type: 'addNode', kind: 'join', connectFrom: 'b' },
+      ],
+      initialEditorState(start),
+    );
+    expect(next.doc.body.nodes.map((node) => [node.id, node.type, node.wait_for])).toEqual([
+      ['a', 'action', undefined],
+      ['parallel_1', 'parallel', undefined],
+      ['b', 'set', undefined],
+      ['join_1', 'join', 'all'],
+    ]);
+    expect(next.doc.body.edges).toEqual([
+      { from: 'a', to: 'parallel_1', when: 'true' },
+      { from: 'parallel_1', to: 'b' },
+      { from: 'b', to: 'join_1' },
+    ]);
   });
 });

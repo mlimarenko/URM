@@ -372,6 +372,7 @@ pub(crate) async fn start_prepared_run(
             .map_err(TemplateRunsError::ResourceContext)?;
     }
     tx.commit().await.map_err(|error| TemplateRunsError::Database(error.to_string()))?;
+    state.wakeups.publish_dispatch(crate::wakeups::TOPIC_TEMPLATE_RUNS);
 
     Ok((
         StatusCode::ACCEPTED,
@@ -591,7 +592,11 @@ pub(crate) async fn dry_run_template(
     .await
     .map_err(|error| TemplateRunsError::Database(error.to_string()))?;
 
+    crate::wakeups::notify_dispatch(&mut tx, crate::wakeups::TOPIC_TEMPLATE_RUNS)
+        .await
+        .map_err(|error| TemplateRunsError::Database(error.to_string()))?;
     tx.commit().await.map_err(|error| TemplateRunsError::Database(error.to_string()))?;
+    state.wakeups.publish_dispatch(crate::wakeups::TOPIC_TEMPLATE_RUNS);
 
     crate::runs::run_detail_by_id(&state.pool, run_id)
         .await
@@ -1056,6 +1061,9 @@ pub(crate) async fn enqueue_run(
     if row.get::<Option<Uuid>, _>("schedule_id") != request.schedule_id {
         return Err(TemplateRunsError::FireKeyConflict);
     }
+    crate::wakeups::notify_dispatch(tx, crate::wakeups::TOPIC_TEMPLATE_RUNS)
+        .await
+        .map_err(|error| TemplateRunsError::Database(error.to_string()))?;
 
     Ok(EnqueuedTemplateRun {
         id: row.get("id"),

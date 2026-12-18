@@ -282,7 +282,7 @@ async function fillLdapGroup(name: string) {
 
 async function pickGroups(names: string[]) {
   for (const name of names) {
-    const opener = screen.getAllByRole('button', { name: 'Выберите группу доступа…' })[0];
+    const opener = screen.getAllByRole('button', { name: /Выберите группу доступа…/ })[0];
     if (!opener) throw new Error('Missing group picker');
     await userEvent.click(opener);
     await fillLdapGroup(name);
@@ -682,7 +682,7 @@ it.each(['back', 'close'] as const)(
     await pickGroups(['Alpha One', 'Alpha Two']);
     await leaveAndReopenPicker(path);
     await waitFor(() => {
-      expect(screen.getAllByRole('button', { name: 'Выберите группу доступа…' })).toHaveLength(2);
+      expect(screen.getAllByRole('button', { name: /Выберите группу доступа…/ })).toHaveLength(2);
     });
     expect(screen.getByLabelText('Note')).toHaveValue('keep');
     await userEvent.click(screen.getByRole('combobox', { name: 'Role' }));
@@ -779,7 +779,7 @@ async function checkGroupDraft(
   }
   renderWithProviders(<PickerHarness />);
   await userEvent.click(await screen.findByRole('button', { name: 'demo' }));
-  await userEvent.click(await screen.findByRole('button', { name: 'Выберите группу доступа…' }));
+  await userEvent.click(await screen.findByRole('button', { name: /Выберите группу доступа…/ }));
   await fillLdapGroup('Alpha');
   await waitFor(() => {
     expect(screen.getByRole('button', { name: 'Удалить Alpha' })).toBeVisible();
@@ -787,7 +787,7 @@ async function checkGroupDraft(
   if (origin !== 'automatic') {
     await userEvent.click(screen.getByRole('button', { name: 'Удалить Alpha' }));
     if (origin === 'manual') {
-      await userEvent.click(screen.getByRole('button', { name: 'Выберите группу доступа…' }));
+      await userEvent.click(screen.getByRole('button', { name: /Выберите группу доступа…/ }));
       await userEvent.click(await screen.findByRole('button', { name: /Alpha/ }));
       await userEvent.click(screen.getByRole('button', { name: 'Готово' }));
     }
@@ -797,7 +797,7 @@ async function checkGroupDraft(
         await screen.findByRole('button', { name: 'Сбросить черновик и загрузить новую версию' }),
       );
       await userEvent.click(
-        await screen.findByRole('button', { name: 'Выберите группу доступа…' }),
+        await screen.findByRole('button', { name: /Выберите группу доступа…/ }),
       );
       await fillLdapGroup('Alpha');
       await userEvent.click(screen.getByRole('button', { name: 'Проверить' }));
@@ -816,7 +816,7 @@ async function checkGroupDraft(
     });
   await userEvent.click(
     screen.getByRole('button', {
-      name: origin === 'manual' ? 'Изменить группу доступа' : 'Выберите группу доступа…',
+      name: origin === 'manual' ? /Изменить группу доступа/ : /Выберите группу доступа…/,
     }),
   );
   await openGroupSource();
@@ -1584,6 +1584,22 @@ describe('process launch form', () => {
     await userEvent.type(screen.getByLabelText('Count'), '0');
     await userEvent.type(screen.getByLabelText('Email'), 'invalid');
     await clickCheck();
+    expect(dryRunTemplate).not.toHaveBeenCalled();
+  });
+
+  it('focuses the visible trigger of a missing required enum answer', async () => {
+    mockLaunchForm({
+      type: 'object',
+      title: 'Launch',
+      properties: { role: { type: 'string', title: 'Role', enum: ['A', 'B'] } },
+      required: ['role'],
+      additionalProperties: false,
+    });
+    renderHarness();
+    const trigger = await screen.findByRole('combobox', { name: 'Role' });
+    await clickCheck();
+    expect(trigger).toHaveFocus();
+    expect(trigger).toHaveAttribute('aria-invalid', 'true');
     expect(dryRunTemplate).not.toHaveBeenCalled();
   });
 

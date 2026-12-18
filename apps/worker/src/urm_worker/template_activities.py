@@ -1915,7 +1915,7 @@ async def run_action(  # noqa: PLR0913 — identity/journal-контракт в�
     ``step_id=None`` (прямой вызов в юнит-тесте) оставляет сбор без доставки.
     ``attempt`` — номер попытки Temporal, которой отчитается шаг.
     """
-    spec = _pinned_action(request)
+    spec = await _pinned_action_async(request)
     post: PostLines | None = None
     post_tools: PostToolResults | None = None
     if temporal_run_id is not None and step_id is not None:
@@ -1965,7 +1965,7 @@ async def run_action(  # noqa: PLR0913 — identity/journal-контракт в�
                 if request.action == RESOURCE_PLAN_ACTION
                 else ctx.secret_resolver,
             )
-            spec = _pinned_action(request)
+            spec = await _pinned_action_async(request)
             result = await spec.invoke(ctx, inputs)
             outputs = await _SecretOutputWriter(
                 root=spec.outputs.model_json_schema(),
@@ -2031,7 +2031,8 @@ def _tool_result_post(
     return post
 
 
-def _pinned_action(request: ExecuteActionInput) -> ActionSpec:
+async def _pinned_action_async(request: ExecuteActionInput) -> ActionSpec:
+    """Resolve and verify a pinned forward action without blocking the event loop."""
     _require_process_action(request.action)
     if request.pin.name != request.action:
         raise ApplicationError(
@@ -2040,7 +2041,7 @@ def _pinned_action(request: ExecuteActionInput) -> ActionSpec:
             non_retryable=True,
         )
     try:
-        spec = find_action(request.action, expected=request.pin)
+        spec = await asyncio.to_thread(find_action, request.action, expected=request.pin)
     except (LookupError, PluginLoadError) as error:
         raise ApplicationError(
             "Код или схема действия отличаются от снимка заявки.",
@@ -2087,7 +2088,7 @@ async def run_compensation(  # noqa: PLR0913 — сигнатуру задаёт
             type="CompensationUnavailable",
             non_retryable=True,
         )
-    undo_spec = _pinned_undo(request.pin.undo)
+    undo_spec = await _pinned_undo_async(request.pin.undo)
     post: PostLines | None = None
     post_tools: PostToolResults | None = None
     if temporal_run_id is not None and step_id is not None:
@@ -2117,6 +2118,7 @@ async def run_compensation(  # noqa: PLR0913 — сигнатуру задаёт
         resolver=secret_resolver(api_url=api_url, internal_token=internal_token),
         token=token,
     )
+    ctx.prior_outputs = request.prior_outputs
     try:
         with capture_step_logs(collector):
             inputs = await resolve_action_inputs(
@@ -2126,7 +2128,6 @@ async def run_compensation(  # noqa: PLR0913 — сигнатуру задаёт
                 ),
                 secret_resolver=ctx.secret_resolver,
             )
-            undo_spec = _pinned_undo(request.pin.undo)
             result = await undo_spec.invoke(ctx, inputs)
             outputs = await _SecretOutputWriter(
                 root=undo_spec.outputs.model_json_schema(),
@@ -2151,10 +2152,11 @@ async def run_compensation(  # noqa: PLR0913 — сигнатуру задаёт
     )
 
 
-def _pinned_undo(expected: ActionExecutable) -> ActionSpec:
+async def _pinned_undo_async(expected: ActionExecutable) -> ActionSpec:
+    """Resolve and verify a pinned compensation action without blocking the event loop."""
     _require_process_action(expected.name)
     try:
-        spec = find_action(expected.name, expected=expected)
+        spec = await asyncio.to_thread(find_action, expected.name, expected=expected)
     except (LookupError, PluginLoadError) as error:
         raise ApplicationError(
             "Код компенсации отличается от снимка заявки.",
@@ -2996,6 +2998,15 @@ async def _deliver_run_form_hints(
         except (InternalApiError, httpx.HTTPError, ValueError, RPCError):
             result.failed += 1
             _LOGGER.warning("run form hint delivery failed; the batch continues")
+
+
+async def deliver_run_form_hints(client: Client, config: WorkerConfig) -> int:
+    """Deliver pending run form hints via workflow signals and return failure count."""
+    if config.internal_token is None:
+        return 0
+    summary = TemplateRunStartResult()
+    await _deliver_run_form_hints(client, config, summary)
+    return summary.failed
 
 
 async def _apply_dry_run_request(

@@ -4,10 +4,17 @@
 
 ## Try URM locally
 
-Install Git, Docker Engine with Compose v2, Python 3 and Make. Run these commands
-in Bash or zsh from the repository root. Compose builds the API with its SPA and
-a separate worker; Rust, Node.js and uv are not required on the host for these
-image builds.
+Install Git, Docker Engine with Compose v2, and Python 3. From a repository checkout you can either use the root installer:
+
+```sh
+sh install.sh --auth local
+# or external OIDC / PKCE:
+sh install.sh --auth oidc --oidc-issuer https://idp.example.com/realms/main --oidc-client-id urm --public-url https://urm.example.com
+# or the full synthetic sandbox (Keycloak, Samba AD, OpenLDAP, Stalwart, Mailpit):
+sh install.sh --auth harness
+```
+
+Or run Docker Compose manually in Bash or zsh:
 
 ```bash
 git clone https://github.com/mlimarenko/URM.git
@@ -53,20 +60,24 @@ your IdP and these settings in the private environment file:
 | Variable | Purpose |
 | --- | --- |
 | `URM_OIDC_ISSUER` | OIDC issuer reachable by the API and browser |
-| `URM_OIDC_CLIENT_ID`, `URM_OIDC_CLIENT_SECRET` | Registered client |
+| `URM_OIDC_CLIENT_ID`, `URM_OIDC_CLIENT_SECRET` | Registered client (omit secret for PKCE public clients) |
 | `URM_OIDC_REDIRECT_URI` | External URL ending in `/api/auth/callback` |
+| `URM_OIDC_SCOPES`, `URM_OIDC_GROUPS_CLAIM`, `URM_OIDC_DISPLAY_NAME_CLAIM` | Custom OIDC scopes and nested dotted claim paths |
 | `URM_BOOTSTRAP_ADMIN_GROUP` | Verified group for initial administration |
+| `URM_TRUSTED_PROXY_CIDRS` | Comma-separated proxy IPs/CIDRs trusted for `X-Forwarded-*` headers |
+| `URM_API_DB_MAX_CONNECTIONS` | Postgres connection pool cap (`1..=200`, default `10`) |
+| `URM_WORKER_WORKFLOW_CONCURRENCY`, `..._ACTIVITY_CONCURRENCY`, `..._SYNC_CONCURRENCY` | Temporal workflow/activity/sync worker concurrency |
+| `URM_WORKER_TEMPORAL_TLS_CA`, `..._CERT`, `..._KEY` | Optional TLS/mTLS PEM paths for Temporal gRPC |
 | `URM_SESSION_COOKIE_SECURE` | `true` when the browser uses HTTPS |
-| `URM_API_IMAGE`, `URM_WORKER_IMAGE` | Matching image pair, preferably pinned by digest |
+| `URM_API_IMAGE`, `URM_WORKER_IMAGE` | Matching image pair |
 | `API_HOST_PORT` | Published API port, default `8080` |
 
 Additional keys are listed in
 [`.env.example`](../../deploy/compose/.env.example). Do not replace the generated
-file with that list of empty values. The API also supports an explicitly
-configured local administrator (`URM_LOCAL_ADMIN_USERNAME`,
-`URM_LOCAL_ADMIN_PASSWORD`); Compose passes these environment variables to the
-API. There is no default administrator password. The main Compose file is
-configured for OIDC.
+file with that list of empty values. Compose passes blank OIDC pass-through
+values when unused so local-only (`URM_LOCAL_ADMIN_USERNAME`,
+`URM_LOCAL_ADMIN_PASSWORD`), external OIDC/PKCE, and `--profile harness` modes
+all work without editing the Compose file.
 
 ```bash
 docker compose --env-file deploy/compose/.env -f deploy/compose/docker-compose.yml --profile ops up -d --wait

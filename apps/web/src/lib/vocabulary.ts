@@ -128,6 +128,8 @@ const NODE_TYPE_KEYS: Record<ProcessNode['type'], MessageKey> = {
   subflow: 'nodeSubflow',
   approval: 'nodeApproval',
   form: 'nodeForm',
+  parallel: 'nodeParallel',
+  join: 'nodeJoin',
 };
 
 export function nodeTypeLabel(type: string, language: Language = 'ru'): string {

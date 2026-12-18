@@ -110,6 +110,9 @@ function Harness({ body: initial, readOnly, statuses, initialViewport, selection
       <output data-testid="past">{String(state.past.length)}</output>
       <output data-testid="selected">{state.selection.nodeIds.join(',')}</output>
       <output data-testid="nodes">{state.doc.body.nodes.map((node) => node.id).join(',')}</output>
+      <output data-testid="actions">
+        {state.doc.body.nodes.map((node) => `${node.id}:${node.action ?? ''}`).join(',')}
+      </output>
       <output data-testid="edges">
         {state.doc.body.edges
           .map((edge) => `${edge.from}->${edge.to ?? 'null'}${edge.when ? `?${edge.when}` : ''}`)
@@ -160,7 +163,10 @@ it('marks only a leaf as finish, not a branch that still has a continuation', ()
     },
     readOnly: true,
   });
-  expect(screen.getAllByText('Финиш')).toHaveLength(1);
+  expect(screen.getByTestId('canvas-node-a')).not.toHaveTextContent('Финиш');
+  expect(screen.getByTestId('canvas-node-b')).toHaveTextContent('Финиш');
+  expect(screen.getByTestId('canvas-edge-finish-0')).toHaveTextContent('Финиш');
+  expect(screen.queryByTestId('canvas-edge-finish-2')).toBeNull();
 });
 
 it.each([true, false])(
@@ -227,7 +233,7 @@ beforeEach(() => {
   );
 });
 
-it('fits every published card once after measurement without editing the body or refitting inspection and pan', () => {
+it('refits on inspector resize until the user pans, without editing the body', () => {
   let measure: ((width: number, height: number) => void) | undefined;
   vi.stubGlobal(
     'ResizeObserver',
@@ -288,12 +294,13 @@ it('fits every published card once after measurement without editing the body or
   act(() => {
     measure?.(700, 400);
   });
-  expect(plane.style.transform).toBe(initial);
+  const resized = plane.style.transform;
+  expect(resized).not.toBe(initial);
   pointer('pointerdown', canvas, { button: 1, clientX: 400, clientY: 200 });
   pointer('pointermove', window, { clientX: 460, clientY: 220 });
   pointer('pointerup', window, { clientX: 460, clientY: 220 });
   const panned = plane.style.transform;
-  expect(panned).not.toBe(initial);
+  expect(panned).not.toBe(resized);
   act(() => {
     measure?.(1200, 400);
   });
@@ -419,7 +426,7 @@ describe('canvas multi-touch', () => {
 
   it('does not count the inline edge editor as a camera contact', () => {
     renderCanvas({ body: bodyWithEdge('true'), initialViewport: { x: 0, y: 0, zoom: 1 } });
-    fireEvent.doubleClick(screen.getByTestId('canvas-edge-label-0'));
+    fireEvent.click(screen.getByTestId('canvas-edge-label-0'));
     const input = screen.getByTestId('edge-when-input');
     const canvas = screen.getByTestId('canvas');
     touch('pointerdown', input, 1, 100);
@@ -527,6 +534,20 @@ describe('keyboard focus transitions', () => {
     pointer('pointermove', window, { clientX: 2400, clientY: 0 });
     pointer('pointerup', window, { clientX: 2400, clientY: 0 });
     expect(screen.getByTestId('canvas-node-b')).toHaveFocus();
+    expect(screen.getByTestId('past')).toHaveTextContent('0');
+  });
+
+  it('returns to the opener on Escape without moving the selection or editing a step', async () => {
+    renderCanvas({ body, selection: { nodeIds: ['a'], edgeIndexes: [] } });
+    const opener = screen.getByTestId('canvas-node-a');
+    opener.focus();
+    for (const keys of ['{Escape}', '{Tab}{Escape}']) {
+      await userEvent.keyboard('{Control>}f{/Control}');
+      expect(screen.getByTestId('graph-search-input')).toHaveFocus();
+      await userEvent.keyboard(keys);
+      expect(opener).toHaveFocus();
+      expect(opener).toHaveAttribute('aria-pressed', 'true');
+    }
     expect(screen.getByTestId('past')).toHaveTextContent('0');
   });
 
@@ -720,6 +741,28 @@ describe('canvas palette drop', () => {
     expect(screen.getByTestId('past').textContent).toBe('1');
     expect(screen.getByTestId('pos-a').textContent).toBe('16,16');
   });
+
+  it('preserves action payloads and supports parallel drop, card connect drop, and edge split drop', () => {
+    renderCanvas({ body: bodyWithEdge(), initialViewport: { x: 0, y: 0, zoom: 1 } });
+
+    dropWithData(
+      screen.getByTestId('canvas'),
+      JSON.stringify({ kind: 'action', action: 'directory.ldap.create_user' }),
+      120,
+      120,
+    );
+    expect(screen.getByTestId('actions').textContent).toContain(
+      'action_1:directory.ldap.create_user',
+    );
+
+    dropWithData(
+      screen.getByTestId('canvas-edge-hit-0'),
+      JSON.stringify({ kind: 'parallel' }),
+      160,
+      48,
+    );
+    expect(screen.getByTestId('edges').textContent).toContain('a->parallel_1,parallel_1->b');
+  });
 });
 
 describe('canvas edge selection', () => {
@@ -734,10 +777,32 @@ describe('canvas edge selection', () => {
 });
 
 describe('canvas edge label', () => {
-  it('edits the when condition inline', () => {
+  it('keeps the original predicate on cancel and exposes it for inspection in read-only mode', async () => {
+    const when = "steps.confirm.output.confirm == true and form.field == 'telephone_numbers'";
+    const view = renderCanvas({ body: bodyWithEdge(when) });
+    const label = screen.getByTestId('canvas-edge-label-0');
+    expect(label).toHaveTextContent('telephone_numbers');
+    expect(label).toHaveAccessibleName(when);
+    label.focus();
+    await userEvent.keyboard('{Enter}');
+    const input = screen.getByTestId('edge-when-input');
+    expect(input).toHaveValue(when);
+    fireEvent.change(input, { target: { value: 'discard' } });
+    await userEvent.keyboard('{Escape}');
+    expect(screen.getByTestId('canvas-edge-label-0')).toHaveFocus();
+    expect(screen.getByTestId('past')).toHaveTextContent('0');
+    view.unmount();
+    renderCanvas({ body: bodyWithEdge(when), readOnly: true });
+    await userEvent.click(screen.getByTestId('canvas-edge-label-0'));
+    expect(screen.queryByTestId('edge-when-input')).not.toBeInTheDocument();
+    expect(screen.getByTestId('edges-selected')).toHaveTextContent('0');
+    expect(screen.getByTestId('past')).toHaveTextContent('0');
+  });
+
+  it('edits the when condition inline', async () => {
     renderCanvas({ body: bodyWithEdge('approved'), initialViewport: { x: 0, y: 0, zoom: 1 } });
 
-    fireEvent.doubleClick(screen.getByTestId('canvas-edge-label-0'));
+    await userEvent.dblClick(screen.getByTestId('canvas-edge-label-0'));
     const input = screen.getByTestId('edge-when-input');
     fireEvent.change(input, { target: { value: 'rejected' } });
     fireEvent.keyDown(input, { key: 'Enter' });

@@ -8,6 +8,8 @@ import {
   type JsonObject,
 } from '@/components/forms/schema-model';
 import { Button } from '@/components/ui/button';
+import { EnumSelect } from '@/components/forms/enum-select';
+import { optionsWithCurrent } from '@/components/forms/enum-select-options';
 import {
   Dialog,
   DialogContent,
@@ -234,8 +236,12 @@ export function SubflowInspector({
     setChoice(null);
   };
   const selected = node.template ?? '';
-  const available = children.options.some((item) => item.name === selected);
   const current = children.options.find((item) => item.name === selected);
+  const templateChoice = optionsWithCurrent({
+    choices: children.options.map((item) => item.name),
+    current: selected,
+    labels: children.options.map((item) => `${item.display_title} (${item.name})`),
+  });
   const properties = schemaObject(child?.inputsSchema.properties);
   const unknownInputs = unknownInputKeys(node, properties);
   const unmatched = unmatchedInputViolations(properties, fieldViolations);
@@ -243,27 +249,23 @@ export function SubflowInspector({
     <div className="flex min-w-0 flex-col gap-3">
       <label className="flex min-w-0 flex-col gap-1 text-xs" htmlFor={`${node.id}-child-template`}>
         {t('childSelect')}
-        <select
-          id={`${node.id}-child-template`}
-          className="h-9 min-w-0 w-full rounded-md border border-input bg-background px-2 text-sm"
+        <EnumSelect
+          options={['', ...templateChoice.options]}
+          labels={[t('childChoose'), ...templateChoice.labels]}
           value={selected}
-          aria-invalid={templateErrors.length > 0}
-          aria-describedby={templateErrors.length ? templateErrorId : undefined}
-          onChange={(event) => {
-            const name = event.target.value;
+          label={t('childSelect')}
+          placeholder={t('childChoose')}
+          attributes={{
+            id: `${node.id}-child-template`,
+            'aria-invalid': templateErrors.length > 0,
+            'aria-describedby': templateErrors.length ? templateErrorId : undefined,
+          }}
+          onChange={(name) => {
             if (!name || name === selected) return;
             if (Object.keys(node.inputs ?? {}).length) setChoice(name);
             else apply(name);
           }}
-        >
-          <option value="">{t('childChoose')}</option>
-          {selected && !available ? <option value={selected}>{selected}</option> : null}
-          {children.options.map((item) => (
-            <option value={item.name} key={item.name}>
-              {item.display_title} ({item.name})
-            </option>
-          ))}
-        </select>
+        />
       </label>
       <FieldDiagnostics id={templateErrorId} violations={templateErrors} />
       {children.pending ? (

@@ -55,6 +55,7 @@ from urm_worker.sync_contract import (
     PUSH_SNAPSHOT_ACTIVITY,
     READ_DIRECTORY_ACTIVITY,
     READ_MAILBOXES_ACTIVITY,
+    SYNC_SOURCE_DIRECT_ACTIVITY,
     SYNC_SOURCE_WORKFLOW,
     MailboxBatch,
     MailboxRecord,
@@ -419,6 +420,15 @@ async def _fake_push_snapshot(batch: SyncBatch) -> SyncResult:
     )
 
 
+@activity.defn(name=SYNC_SOURCE_DIRECT_ACTIVITY)
+async def _fake_sync_direct(source_id: str) -> SyncResult:
+    source = await _fake_load_source(source_id)
+    batch = await _fake_read_directory(
+        SourceReadInput(source=source, node_id=READ_DIRECTORY_ACTIVITY, max_attempts=3)
+    )
+    return await _fake_push_snapshot(batch)
+
+
 @activity.defn(name=LOAD_SOURCE_ACTIVITY)
 async def _missing_source(source_id: str) -> SourceRecord:
     message = f"источник {source_id} больше не существует"
@@ -440,6 +450,7 @@ async def test_workflow_reads_the_source_then_the_directory_then_pushes(
             _fake_load_source,
             _fake_read_directory,
             _fake_push_snapshot,
+            _fake_sync_direct,
         ],
     ):
         result = await temporal_env.client.execute_workflow(
@@ -505,6 +516,14 @@ async def test_missing_ldap_identity_stops_workflow_before_push(
         pushed.append(True)
         return SyncResult()
 
+    @activity.defn(name=SYNC_SOURCE_DIRECT_ACTIVITY)
+    async def sync_direct(source_id: str) -> SyncResult:
+        source = await _fake_load_source(source_id)
+        batch = await read_directory(
+            SourceReadInput(source=source, node_id=READ_DIRECTORY_ACTIVITY, max_attempts=3)
+        )
+        return await push_snapshot(batch)
+
     task_queue = f"urm-sync-no-id-{uuid.uuid4()}"
     async with Worker(
         temporal_env.client,
@@ -516,6 +535,7 @@ async def test_missing_ldap_identity_stops_workflow_before_push(
             _fake_load_source,
             read_directory,
             push_snapshot,
+            sync_direct,
         ],
     ):
         with pytest.raises(WorkflowFailureError):
@@ -563,6 +583,19 @@ async def test_workflow_dispatches_a_mail_source_to_the_mail_activities(
         message = "a mail source must not read the directory"
         raise AssertionError(message)
 
+    @activity.defn(name=SYNC_SOURCE_DIRECT_ACTIVITY)
+    async def sync_direct(source_id: str) -> SyncResult:
+        source = await _fake_load_mail_source(source_id)
+        if source.kind == MAIL_STALWART:
+            batch = await read_mailboxes(
+                SourceReadInput(source=source, node_id=READ_MAILBOXES_ACTIVITY, max_attempts=3)
+            )
+            return await push_mailboxes(batch)
+        people = await read_directory(
+            SourceReadInput(source=source, node_id=READ_DIRECTORY_ACTIVITY, max_attempts=3)
+        )
+        return await _fake_push_snapshot(people)
+
     task_queue = f"urm-sync-mail-{uuid.uuid4()}"
     async with Worker(
         temporal_env.client,
@@ -575,6 +608,7 @@ async def test_workflow_dispatches_a_mail_source_to_the_mail_activities(
             read_mailboxes,
             push_mailboxes,
             read_directory,
+            sync_direct,
         ],
     ):
         result = await temporal_env.client.execute_workflow(
@@ -592,6 +626,12 @@ async def test_workflow_dispatches_a_mail_source_to_the_mail_activities(
 async def test_a_source_deleted_between_runs_fails_the_workflow_instead_of_syncing_nothing(
     temporal_env: WorkflowEnvironment,
 ) -> None:
+    @activity.defn(name=SYNC_SOURCE_DIRECT_ACTIVITY)
+    async def missing_direct(source_id: str) -> SyncResult:
+        source = await _missing_source(source_id)
+        del source
+        return SyncResult()
+
     task_queue = f"urm-sync-missing-{uuid.uuid4()}"
     workflow_id = f"sync-missing-{uuid.uuid4()}"
     async with Worker(
@@ -604,6 +644,7 @@ async def test_a_source_deleted_between_runs_fails_the_workflow_instead_of_synci
             _missing_source,
             _fake_read_directory,
             _fake_push_snapshot,
+            missing_direct,
         ],
     ):
         with pytest.raises(WorkflowFailureError):
@@ -876,6 +917,7 @@ async def test_a_real_workflow_reports_running_then_succeeded(
             _fake_load_source,
             _fake_read_directory,
             _fake_push_snapshot,
+            _fake_sync_direct,
             reporting.report_run,
         ],
     ):
@@ -989,6 +1031,14 @@ async def test_a_failed_directory_read_never_pushes_an_empty_replacement(
         pushed.append(batch)
         return SyncResult()
 
+    @activity.defn(name=SYNC_SOURCE_DIRECT_ACTIVITY)
+    async def sync_direct(source_id: str) -> SyncResult:
+        source = await _fake_load_source(source_id)
+        batch = await read_directory(
+            SourceReadInput(source=source, node_id=READ_DIRECTORY_ACTIVITY, max_attempts=3)
+        )
+        return await push_snapshot(batch)
+
     task_queue = f"urm-sync-empty-{uuid.uuid4()}"
     async with Worker(
         temporal_env.client,
@@ -998,6 +1048,7 @@ async def test_a_failed_directory_read_never_pushes_an_empty_replacement(
             _fake_load_source,
             read_directory,
             push_snapshot,
+            sync_direct,
             reporting.report_run,
             _admitted_run_steps,
         ],
@@ -1049,6 +1100,7 @@ async def test_workflow_reports_only_stages_not_owned_by_the_read_activity(
             _fake_load_source,
             _fake_read_directory,
             _fake_push_snapshot,
+            _fake_sync_direct,
             reporting.report_run,
             capture_steps,
         ],
@@ -1062,11 +1114,9 @@ async def test_workflow_reports_only_stages_not_owned_by_the_read_activity(
 
     assert captured, "a run must report its steps"
     names = [step["name"] for step in captured[-1]["steps"]]
-    # The actual read activity owns its journal; workflow summary reports must
-    # not race a second writer for that stage.
-    assert names == ["urm.load-source", "urm.push-snapshot"]
-    assert [step["status"] for step in captured[-1]["steps"]] == ["succeeded"] * 2
-    assert captured[-1]["steps"][1]["detail"] == "accounts=2, groups=1, memberships=1"
+    assert names == [SYNC_SOURCE_DIRECT_ACTIVITY]
+    assert [step["status"] for step in captured[-1]["steps"]] == ["succeeded"]
+    assert captured[-1]["steps"][0]["detail"] == "accounts=2, groups=1, memberships=1, mailboxes=0"
     assert captured[-1]["steps"][0]["finished_at"] is not None
 
 
@@ -1102,6 +1152,7 @@ async def test_a_failed_step_report_does_not_fail_the_workflow(
             _fake_load_source,
             _fake_read_directory,
             _fake_push_snapshot,
+            _fake_sync_direct,
             reporting.report_run,
             failing_steps,
         ],

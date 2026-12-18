@@ -5,37 +5,50 @@ from __future__ import annotations
 import asyncio
 import logging
 import signal
+from contextlib import suppress
 
 from temporalio.client import Client
-from temporalio.service import RPCError
+from temporalio.service import RPCError, RPCStatusCode
 
 from urm_worker.config import WorkerConfig
+from urm_worker.dispatcher import DispatchLoop
 from urm_worker.grant_lifecycle import reconcile_grant_lifecycle_schedule
 from urm_worker.health import HealthServer
 from urm_worker.internal_api import (
     CatalogSyncError,
     InternalApiError,
     ManifestRegistrationError,
+    close_shared_clients,
+    configure_api_client,
     register_manifest,
     sync_catalog,
 )
 from urm_worker.notification_delivery import reconcile_notification_delivery_schedule
-from urm_worker.people_lifecycle import reconcile_people_create_schedule
-from urm_worker.person_offboarding import reconcile_offboarding_schedule
-from urm_worker.plugins import load_manifest
-from urm_worker.resource_operation_runs import reconcile_resource_operation_schedule
-from urm_worker.resource_reads import reconcile_resource_read_schedule
-from urm_worker.sync import reconcile_schedules, reconcile_sync_request_schedule
-from urm_worker.template_activities import reconcile_template_run_drain_schedule
-from urm_worker.template_schedules import (
-    reconcile_template_schedule_reconcile_schedule,
-    reconcile_template_schedules,
-)
-from urm_worker.temporal import workflow_worker
+from urm_worker.people_contract import PEOPLE_CREATE_SCHEDULE_ID
+from urm_worker.person_offboarding_contract import DRAIN_OFFBOARDING_SCHEDULE_ID
+from urm_worker.plugins import configure_plugin_directory, load_manifest
+from urm_worker.resource_operation_contract import RESOURCE_OPERATION_SCHEDULE_ID
+from urm_worker.resource_read_contract import RESOURCE_READS_SCHEDULE_ID
+from urm_worker.sync import reconcile_schedules
+from urm_worker.sync_contract import SYNC_REQUESTS_SCHEDULE_ID
+from urm_worker.template_contract import DRAIN_TEMPLATE_RUNS_SCHEDULE_ID
+from urm_worker.template_schedule_contract import TEMPLATE_SCHEDULE_RECONCILE_SCHEDULE_ID
+from urm_worker.template_schedules import reconcile_template_schedules
+from urm_worker.temporal import workflow_worker_pools
 
 _LOGGER = logging.getLogger("urm_worker")
 
 _SHUTDOWN_SIGNALS = (signal.SIGTERM, signal.SIGINT)
+_MANIFEST_RETRY_DELAYS = (1.0, 2.0, 4.0)
+_OBSOLETE_POLL_SCHEDULE_IDS = (
+    DRAIN_TEMPLATE_RUNS_SCHEDULE_ID,
+    SYNC_REQUESTS_SCHEDULE_ID,
+    PEOPLE_CREATE_SCHEDULE_ID,
+    DRAIN_OFFBOARDING_SCHEDULE_ID,
+    TEMPLATE_SCHEDULE_RECONCILE_SCHEDULE_ID,
+    RESOURCE_READS_SCHEDULE_ID,
+    RESOURCE_OPERATION_SCHEDULE_ID,
+)
 
 
 def _install_shutdown_handlers(stop: asyncio.Event) -> None:
@@ -69,20 +82,42 @@ async def _register_plugin_manifest(config: WorkerConfig) -> None:
                 "actions": len(manifest.actions),
             },
         )
-    try:
-        summary = await register_manifest(
-            manifest,
-            api_url=str(config.api_url),
-            internal_token=config.internal_token,
-        )
-    except ManifestRegistrationError:
-        _LOGGER.exception("plugin manifest registration failed")
-        return
+    for attempt in range(len(_MANIFEST_RETRY_DELAYS) + 1):
+        try:
+            summary = await register_manifest(
+                manifest,
+                api_url=str(config.api_url),
+                internal_token=config.internal_token,
+            )
+            break
+        except ManifestRegistrationError:
+            if attempt >= len(_MANIFEST_RETRY_DELAYS):
+                _LOGGER.exception("plugin manifest registration failed")
+                return
+            _LOGGER.warning(
+                "plugin manifest registration failed; retrying",
+                extra={"attempt": attempt + 1},
+            )
+            await asyncio.sleep(_MANIFEST_RETRY_DELAYS[attempt])
 
     _LOGGER.info(
         "plugin manifest registered",
         extra={"providers": summary.providers, "actions": summary.actions},
     )
+
+
+async def _delete_obsolete_poll_schedules(client: Client) -> None:
+    """Remove legacy 1s/30s polling schedules replaced by event-driven DispatchLoop."""
+    for schedule_id in _OBSOLETE_POLL_SCHEDULE_IDS:
+        try:
+            await client.get_schedule_handle(schedule_id).delete()
+            _LOGGER.info("removed obsolete polling schedule", extra={"schedule_id": schedule_id})
+        except RPCError as error:
+            if error.status != RPCStatusCode.NOT_FOUND:
+                _LOGGER.warning(
+                    "failed removing obsolete schedule",
+                    extra={"schedule_id": schedule_id},
+                )
 
 
 async def _sync_catalog(config: WorkerConfig) -> None:
@@ -138,36 +173,6 @@ async def _reconcile_sync_schedules(client: Client, config: WorkerConfig) -> Non
     _LOGGER.info("sync schedules reconciled", extra={"schedules": len(schedules)})
 
 
-async def _reconcile_sync_request_schedule(client: Client, config: WorkerConfig) -> None:
-    """Завести расписание разбора заявок «синхронизировать сейчас».
-
-    Деградирует так же, как сверка синхронизации: недоступный Temporal не
-    мешает воркеру обслуживать очередь, а API-ошибки уже пойманы внутри
-    сверки расписаний.
-    """
-    try:
-        scheduled = await reconcile_sync_request_schedule(client, config)
-    except RPCError:
-        _LOGGER.exception("sync request schedule reconciliation failed")
-        return
-    _LOGGER.info("sync request schedule reconciled", extra={"scheduled": scheduled})
-
-
-async def _reconcile_template_run_drain_schedule(client: Client, config: WorkerConfig) -> None:
-    """Завести расписание разбора заявок на запуск шаблона.
-
-    Деградирует так же, как расписание заявок синхронизации: недоступный
-    Temporal не мешает воркеру обслуживать очередь, а без внутреннего токена
-    заводить нечего.
-    """
-    try:
-        scheduled = await reconcile_template_run_drain_schedule(client, config)
-    except RPCError:
-        _LOGGER.exception("template run schedule reconciliation failed")
-        return
-    _LOGGER.info("template run schedule reconciled", extra={"scheduled": scheduled})
-
-
 async def _reconcile_template_schedules(client: Client, config: WorkerConfig) -> None:
     """Сверить расписания шаблонов при старте.
 
@@ -183,25 +188,6 @@ async def _reconcile_template_schedules(client: Client, config: WorkerConfig) ->
     _LOGGER.info("template schedules reconciled", extra={"result": result.model_dump()})
 
 
-async def _reconcile_template_schedule_reconcile_schedule(
-    client: Client, config: WorkerConfig
-) -> None:
-    """Завести расписание периодической сверки расписаний шаблонов.
-
-    Деградирует так же, как расписание заявок синхронизации: недоступный
-    Temporal не мешает воркеру обслуживать очередь, а без внутреннего токена
-    заводить нечего.
-    """
-    try:
-        scheduled = await reconcile_template_schedule_reconcile_schedule(client, config)
-    except RPCError:
-        _LOGGER.exception("template schedule reconciliation schedule failed")
-        return
-    _LOGGER.info(
-        "template schedule reconciliation schedule reconciled", extra={"scheduled": scheduled}
-    )
-
-
 async def _reconcile_grant_lifecycle_schedule(client: Client, config: WorkerConfig) -> None:
     """Завести расписание жизненного цикла, если настроен транспорт.
 
@@ -215,36 +201,6 @@ async def _reconcile_grant_lifecycle_schedule(client: Client, config: WorkerConf
         _LOGGER.exception("grant lifecycle schedule reconciliation failed")
         return
     _LOGGER.info("grant lifecycle schedule reconciled", extra={"scheduled": scheduled})
-
-
-async def _reconcile_people_create_schedule(client: Client, config: WorkerConfig) -> None:
-    """Завести расписание создания учёток.
-
-    Деградирует так же, как сверка синхронизации: недоступный API не мешает
-    воркеру обслуживать очередь. Без внутреннего токена расписание не заводится
-    вовсе — воркфлоу остаётся спящим.
-    """
-    try:
-        scheduled = await reconcile_people_create_schedule(client, config)
-    except (InternalApiError, RPCError):
-        _LOGGER.exception("people create schedule reconciliation failed")
-        return
-    _LOGGER.info("people create schedule reconciled", extra={"scheduled": scheduled})
-
-
-async def _reconcile_offboarding_schedule(client: Client, config: WorkerConfig) -> None:
-    """Завести расписание разбора заявок на отключение.
-
-    Деградирует так же, как расписание создания учёток: недоступный API не
-    мешает воркеру обслуживать очередь. Без внутреннего токена расписание не
-    заводится вовсе — воркфлоу остаётся спящим.
-    """
-    try:
-        scheduled = await reconcile_offboarding_schedule(client, config)
-    except (InternalApiError, RPCError):
-        _LOGGER.exception("person offboarding schedule reconciliation failed")
-        return
-    _LOGGER.info("person offboarding schedule reconciled", extra={"scheduled": scheduled})
 
 
 async def _reconcile_notification_delivery_schedule(client: Client, config: WorkerConfig) -> None:
@@ -264,6 +220,11 @@ async def main(config: WorkerConfig, stop: asyncio.Event | None = None) -> None:
     graceful shutdown воркера (дорабатывает взятые задачи), потом гасится
     health-сервер.
     """
+    configure_api_client(
+        timeout_seconds=config.api_timeout_seconds,
+        ca_file=config.api_ca_file,
+    )
+    configure_plugin_directory(config.plugin_dir)
     host, port = config.health_endpoint
     health = HealthServer(host, port)
     health.start()
@@ -272,24 +233,25 @@ async def main(config: WorkerConfig, stop: asyncio.Event | None = None) -> None:
         _install_shutdown_handlers(shutdown)
     _LOGGER.info("worker started", extra={"health_port": health.port, **config.describe()})
     try:
-        async with workflow_worker(config) as client:
+        async with workflow_worker_pools(config) as client:
             await _register_plugin_manifest(config)
-            try:
-                await reconcile_resource_read_schedule(client, config)
-                await reconcile_resource_operation_schedule(client, config)
-            except RPCError:
-                _LOGGER.warning("resource schedule reconciliation failed")
             await _sync_catalog(config)
+            await _delete_obsolete_poll_schedules(client)
             await _reconcile_notification_delivery_schedule(client, config)
             await _reconcile_sync_schedules(client, config)
             await _reconcile_grant_lifecycle_schedule(client, config)
-            await _reconcile_people_create_schedule(client, config)
-            await _reconcile_offboarding_schedule(client, config)
-            await _reconcile_sync_request_schedule(client, config)
-            await _reconcile_template_run_drain_schedule(client, config)
             await _reconcile_template_schedules(client, config)
-            await _reconcile_template_schedule_reconcile_schedule(client, config)
-            await shutdown.wait()
+            dispatcher = DispatchLoop(client, config)
+            dispatch_task = asyncio.create_task(dispatcher.run(shutdown), name="urm-dispatch-loop")
+            health.set_ready(True)
+            try:
+                await shutdown.wait()
+            finally:
+                health.set_ready(False)
+                dispatch_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await dispatch_task
     finally:
+        await close_shared_clients()
         health.stop()
         _LOGGER.info("worker stopped")

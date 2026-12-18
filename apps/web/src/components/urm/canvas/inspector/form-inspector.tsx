@@ -17,6 +17,8 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import { FormDefinitionEditor } from '@/components/forms/form-definition-editor';
+import { EnumSelect } from '@/components/forms/enum-select';
+import { optionsWithCurrent } from '@/components/forms/enum-select-options';
 import {
   orderedProperties,
   schemaObject,
@@ -201,6 +203,11 @@ export function FormInspector({
               });
             };
             const projection = actionInputsProjection(definition);
+            const actionNames = eligible.map((action) => action.name);
+            const actionChoice = optionsWithCurrent({
+              choices: actionNames,
+              current: check.action,
+            });
             return (
               <div key={checkRows.key(check)} className="flex min-w-0 flex-col gap-2">
                 <Input
@@ -210,23 +217,16 @@ export function FormInspector({
                     update({ id: event.target.value });
                   }}
                 />
-                <select
-                  className="min-w-0 rounded-md border border-input bg-background p-2 text-sm"
-                  aria-label={t('lateFormChecks')}
+                <EnumSelect
+                  options={actionChoice.options}
+                  labels={actionChoice.labels}
                   value={check.action}
-                  onChange={(event) => {
-                    update({ action: event.target.value, inputs: {} });
+                  onChange={(next) => {
+                    update({ action: next, inputs: {} });
                   }}
-                >
-                  {!eligible.some((action) => action.name === check.action) ? (
-                    <option value={check.action}>{check.action}</option>
-                  ) : null}
-                  {eligible.map((action) => (
-                    <option key={action.name} value={action.name}>
-                      {action.name}
-                    </option>
-                  ))}
-                </select>
+                  label={t('lateFormChecks')}
+                  placeholder={t('lateFormChecks')}
+                />
                 {projection.schema ? (
                   <SchemaForm
                     registerInvalidDraft={registerInvalidDraft}

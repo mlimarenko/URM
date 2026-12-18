@@ -907,7 +907,7 @@ async def test_refused_rollback_never_marks_the_trace_compensated(
     execute = AsyncMock(side_effect=refusal)
     monkeypatch.setattr(workflow, "execute_activity", execute)
     trace: list[StepTrace] = []
-    await run_template._compensate([("a", pin.name, {}, 0)], trace, request)
+    await run_template._compensate([("a", pin.name, {}, {}, 0)], trace, request)
     assert len(trace) == 1
     assert trace[0].status == "failed"
     assert trace[0].detail is not None

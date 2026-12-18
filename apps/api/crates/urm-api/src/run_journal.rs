@@ -284,28 +284,7 @@ pub(crate) async fn open(
         require_human_form(&mut tx, run_id, &input).await?;
     }
     require_action_authority(&mut tx, &state, run_id, &input.node_id).await?;
-    if let Some(intent) = &input.accepted_inputs {
-        let is_plan: bool = sqlx::query_scalar(
-            "select exists(select 1 from run r join template_run_request q on q.id=r.template_run_request_id \
-             where r.id=$1 and r.workflow_type='urm.run-template' and not r.is_dry_run and not q.dry_run \
-             and q.execution_manifest->>'state'='pinned' and exists(select 1 from jsonb_array_elements(q.body->'nodes') n \
-             where n->>'id'=$2 and n->>'type'='action' and n->>'action'='resource.plan'))",
-        ).bind(run_id).bind(&input.node_id).fetch_one(&mut *tx).await?;
-        let public_values = serde_json::to_value(&intent.values).map_err(|_| {
-            InternalError::InvalidInput("invalid accepted resource intent".to_owned())
-        })?;
-        if !is_plan
-            || input.phase != "execution"
-            || input.max_attempts.is_none()
-            || contains_secret_uri(&public_values)
-            || intent.secret_refs.iter().any(|(name, value)| {
-                intent.values.contains_key(name)
-                    || value.strip_prefix("secret://").is_none_or(|suffix| suffix.trim().is_empty())
-            })
-        {
-            return Err(InternalError::InvalidInput("invalid accepted resource intent".to_owned()));
-        }
-    }
+    validate_accepted_intent(&mut tx, run_id, &input).await?;
     let accepted =
         input.accepted_inputs.as_ref().map(serde_json::to_value).transpose().map_err(|_| {
             InternalError::InvalidInput("invalid accepted resource intent".to_owned())
@@ -347,7 +326,9 @@ pub(crate) async fn open(
     let (next_seq, next_invocation, artifact_bytes) =
         cursors(&mut tx, step_id, input.attempt).await?;
     let attempt_id = attempt.get::<Uuid, _>("id").to_string();
+    crate::wakeups::notify_run(&mut tx, run_id).await.map_err(InternalError::from)?;
     tx.commit().await.map_err(InternalError::from)?;
+    state.wakeups.publish_run(run_id);
     Ok(Json(Opened {
         step_id: step_id.to_string(),
         attempt_id,
@@ -355,6 +336,40 @@ pub(crate) async fn open(
         next_invocation,
         artifact_bytes,
     }))
+}
+
+async fn validate_accepted_intent(
+    tx: &mut Transaction<'_>,
+    run_id: Uuid,
+    input: &OpenInput,
+) -> Result<(), InternalError> {
+    let Some(intent) = &input.accepted_inputs else {
+        return Ok(());
+    };
+    let is_plan: bool = sqlx::query_scalar(
+        "select exists(select 1 from run r join template_run_request q on q.id=r.template_run_request_id \
+         where r.id=$1 and r.workflow_type='urm.run-template' and not r.is_dry_run and not q.dry_run \
+         and q.execution_manifest->>'state'='pinned' and exists(select 1 from jsonb_array_elements(q.body->'nodes') n \
+         where n->>'id'=$2 and n->>'type'='action' and n->>'action'='resource.plan'))",
+    )
+    .bind(run_id)
+    .bind(&input.node_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let public_values = serde_json::to_value(&intent.values)
+        .map_err(|_| InternalError::InvalidInput("invalid accepted resource intent".to_owned()))?;
+    if !is_plan
+        || input.phase != "execution"
+        || input.max_attempts.is_none()
+        || contains_secret_uri(&public_values)
+        || intent.secret_refs.iter().any(|(name, value)| {
+            intent.values.contains_key(name)
+                || value.strip_prefix("secret://").is_none_or(|suffix| suffix.trim().is_empty())
+        })
+    {
+        return Err(InternalError::InvalidInput("invalid accepted resource intent".to_owned()));
+    }
+    Ok(())
 }
 
 pub(crate) async fn cursors(
@@ -474,6 +489,8 @@ pub(crate) async fn close(
             return Err(InternalError::Conflict("terminal attempt payload differs".to_owned()));
         }
     }
+    crate::wakeups::notify_run(&mut tx, run).await.map_err(InternalError::from)?;
     tx.commit().await.map_err(InternalError::from)?;
+    state.wakeups.publish_run(run);
     Ok(axum::http::StatusCode::NO_CONTENT)
 }

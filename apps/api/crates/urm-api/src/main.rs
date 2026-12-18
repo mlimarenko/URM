@@ -31,6 +31,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let static_dir = urm_api::static_dir();
     let auth_config = urm_api::auth::AuthConfig::from_env()?;
     let session_cookie_secure = urm_api::session_cookie_secure();
+    let trusted_proxies = urm_api::auth::TrustedProxies::from_env()?;
     let keyring = Arc::new(urm_api::crypto::MasterKeyring::from_env()?);
     let internal_token = urm_api::internal::InternalToken::from_env()?;
     let bootstrap_group = urm_api::bootstrap::admin_group();
@@ -56,17 +57,29 @@ async fn run() -> Result<(), Box<dyn Error>> {
 
     let session_key = auth_config.session_key.clone();
     drop(auth_config);
-    let public = urm_api::router(
+    let wakeups = Arc::new(urm_api::wakeups::WakeupHub::new());
+    let wakeup_listener = urm_api::wakeups::spawn_pg_listener(database_url, Arc::clone(&wakeups));
+    let public = urm_api::router_with_wakeups(
         pool.clone(),
-        static_dir,
-        Arc::clone(&auth),
-        session_key,
-        session_cookie_secure,
-        Arc::clone(&keyring),
+        urm_api::RouterServices {
+            static_dir,
+            auth: Arc::clone(&auth),
+            session_key,
+            session_cookie_secure,
+            trusted_proxies,
+            keyring: Arc::clone(&keyring),
+            wakeups: Arc::clone(&wakeups),
+        },
     );
     let retention = tokio::spawn(urm_api::run_retention_scheduler(pool.clone(), Arc::clone(&auth)));
     let metrics_observer = urm_api::spawn_metrics_observer(&pool);
-    let internal = urm_api::internal::router(pool, keyring, internal_token, auth);
+    let internal = urm_api::internal::router_with_wakeups(
+        pool,
+        keyring,
+        internal_token,
+        auth,
+        Arc::clone(&wakeups),
+    );
 
     let serve_public = async {
         axum::serve(listener, public.into_make_service_with_connect_info::<std::net::SocketAddr>())
@@ -77,6 +90,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         axum::serve(internal_listener, internal).with_graceful_shutdown(shutdown_signal()).await
     };
     let result = tokio::try_join!(serve_public, serve_internal);
+    wakeup_listener.abort();
     retention.abort();
     if let Some(observer) = metrics_observer.as_ref() {
         observer.abort();

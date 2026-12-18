@@ -551,3 +551,29 @@ _membership_record: MembershipRecord
 _membership_record.account_external_id
 _membership_record.group_external_id
 _ = SyncBatch.unique_objects
+
+# event-driven workers, Temporal signals/interceptors & unit-tested schedules.
+from urm_worker.health import HEALTH_PATHS
+from urm_worker.people_lifecycle import reconcile_people_create_schedule
+from urm_worker.person_offboarding import reconcile_offboarding_schedule
+from urm_worker.resource_operation_runs import reconcile_resource_operation_schedule
+from urm_worker.resource_reads import reconcile_resource_read_schedule
+from urm_worker.run_template import RunTemplate
+from urm_worker.sync import reconcile_sync_request_schedule
+from urm_worker.template_activities import reconcile_template_run_drain_schedule
+from urm_worker.template_schedules import reconcile_template_schedule_reconcile_schedule
+from urm_worker.temporal import workflow_worker
+from urm_worker.worker_capacity import ActivityCapacity, _CapacityInbound
+
+_ = HEALTH_PATHS
+_ = RunTemplate.decision_changed
+_ = workflow_worker
+_ = ActivityCapacity.intercept_workflow
+_ = _CapacityInbound.workflow_interceptor_class
+_ = reconcile_people_create_schedule
+_ = reconcile_offboarding_schedule
+_ = reconcile_resource_operation_schedule
+_ = reconcile_resource_read_schedule
+_ = reconcile_sync_request_schedule
+_ = reconcile_template_run_drain_schedule
+_ = reconcile_template_schedule_reconcile_schedule

@@ -82,12 +82,13 @@ describe('deleteSelection', () => {
 
 describe('nodesInRect', () => {
   const positions = {
-    a: { x: 0, y: 0 },
-    b: { x: 400, y: 0 },
-    c: { x: 0, y: 200 },
+    a: { x: 0, y: 0, width: NODE_WIDTH, height: 98 },
+    b: { x: 400, y: 0, width: NODE_WIDTH, height: NODE_HEIGHT },
+    c: { x: 0, y: 200, width: NODE_WIDTH, height: NODE_HEIGHT },
   };
 
   it('hits nodes that overlap the rectangle, with a tolerance of the node box', () => {
+    expect(nodesInRect(positions, { x: 0, y: 90, width: 800, height: 5 })).toEqual(['a']);
     expect(
       nodesInRect(positions, { x: -10, y: -10, width: NODE_WIDTH, height: NODE_HEIGHT }),
     ).toEqual(['a']);

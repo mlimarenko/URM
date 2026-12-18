@@ -39,6 +39,8 @@ use axum::{
 };
 use governor::{DefaultKeyedRateLimiter, Quota};
 
+use super::TrustedProxies;
+
 /// `axum-0.8`'s `Option<T>` extractor requires `T: OptionalFromRequestParts`,
 /// which `ConnectInfo` does not implement — so `ConnectInfo` cannot be an
 /// `Option<...>`-wrapped handler argument here. Read it out of the request's
@@ -53,6 +55,15 @@ pub(crate) fn peer_ip(request: &Request<Body>) -> IpAddr {
         .map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |ConnectInfo(addr)| addr.ip())
 }
 
+/// Resolves the client IP for rate limiting, consulting `X-Forwarded-For` only
+/// when the TCP peer IP belongs to `URM_TRUSTED_PROXY_CIDRS`.
+pub(crate) fn client_ip(request: &Request<Body>, trusted_proxies: &TrustedProxies) -> IpAddr {
+    let peer = peer_ip(request);
+    let forwarded_for =
+        request.headers().get("x-forwarded-for").and_then(|value| value.to_str().ok());
+    trusted_proxies.client_ip(peer, forwarded_for)
+}
+
 fn login_quota() -> Quota {
     let burst = NonZeroU32::new(30).expect("30 is nonzero");
     Quota::per_minute(NonZeroU32::new(60).expect("60 is nonzero")).allow_burst(burst)
@@ -62,17 +73,20 @@ fn login_quota() -> Quota {
 /// instance is built per [`super::router`] call, so each test's fresh router
 /// (see `tests/common/mod.rs::router_and_pool`) gets fresh limiter state too.
 #[derive(Clone)]
-pub(crate) struct LoginRateLimiter(Arc<DefaultKeyedRateLimiter<IpAddr>>);
+pub(crate) struct LoginRateLimiter {
+    limiter: Arc<DefaultKeyedRateLimiter<IpAddr>>,
+    trusted_proxies: TrustedProxies,
+}
 
 impl LoginRateLimiter {
-    pub(crate) fn new() -> Self {
-        Self(Arc::new(DefaultKeyedRateLimiter::keyed(login_quota())))
+    pub(crate) fn new(trusted_proxies: TrustedProxies) -> Self {
+        Self { limiter: Arc::new(DefaultKeyedRateLimiter::keyed(login_quota())), trusted_proxies }
     }
 
-    pub(crate) fn local() -> Self {
+    pub(crate) fn local(trusted_proxies: TrustedProxies) -> Self {
         let quota = Quota::per_minute(NonZeroU32::new(10).expect("nonzero"))
             .allow_burst(NonZeroU32::new(5).expect("nonzero"));
-        Self(Arc::new(DefaultKeyedRateLimiter::keyed(quota)))
+        Self { limiter: Arc::new(DefaultKeyedRateLimiter::keyed(quota)), trusted_proxies }
     }
 }
 
@@ -83,9 +97,9 @@ pub(crate) async fn enforce(
     request: Request<Body>,
     next: Next,
 ) -> Response {
-    let key = peer_ip(&request);
+    let key = client_ip(&request, &limiter.trusted_proxies);
 
-    match limiter.0.check_key(&key) {
+    match limiter.limiter.check_key(&key) {
         Ok(()) => next.run(request).await,
         Err(_not_until) => {
             (StatusCode::TOO_MANY_REQUESTS, "too many login attempts").into_response()

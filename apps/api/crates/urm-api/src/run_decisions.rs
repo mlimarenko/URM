@@ -649,11 +649,50 @@ pub(crate) async fn open(
     let row = read_wait(&mut tx, id).await?;
     reconcile(&mut tx, &row).await?;
     let result = view(&read_wait(&mut tx, id).await?)?;
+    crate::wakeups::notify_run(&mut tx, run).await?;
     tx.commit().await?;
+    state.wakeups.publish_run(run);
     Ok(Json(result))
 }
 
-/// `GET /internal/run-decisions/{wait_id}` — the authoritative wait state.
+#[derive(Serialize)]
+pub(crate) struct DueDecisionWait {
+    wait_id: Uuid,
+    revision: i64,
+    status: String,
+    temporal_workflow_id: String,
+    temporal_run_id: String,
+}
+
+/// Lists decision waits that are decided, expired or belong to a canceled run
+/// so the worker dispatcher can signal their workflows immediately.
+pub(crate) async fn due(
+    State(state): State<InternalState>,
+) -> Result<Json<Vec<DueDecisionWait>>, InternalError> {
+    let rows = sqlx::query(
+        "select w.id, w.revision, w.status, r.temporal_workflow_id, r.temporal_run_id \
+         from run_decision_wait w join run r on r.id = w.run_id \
+         where w.status = 'decided' \
+            or (w.status = 'waiting' and ( \
+                (w.deadline_at is not null and w.deadline_at <= statement_timestamp()) \
+                or r.cancel_requested_at is not null \
+            )) \
+         order by w.updated_at, w.id limit 100",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|row| DueDecisionWait {
+                wait_id: row.get("id"),
+                revision: row.get("revision"),
+                status: row.get("status"),
+                temporal_workflow_id: row.get("temporal_workflow_id"),
+                temporal_run_id: row.get("temporal_run_id"),
+            })
+            .collect(),
+    ))
+}
 pub(crate) async fn fetch(
     State(state): State<InternalState>,
     Path(wait_id): Path<String>,
@@ -718,8 +757,11 @@ pub(crate) async fn complete(
         .execute(&mut *tx)
         .await?;
     }
+    let run_id: Uuid = row.get("run_id");
     let result = view(&read_wait(&mut tx, id).await?)?;
+    crate::wakeups::notify_run(&mut tx, run_id).await?;
     tx.commit().await?;
+    state.wakeups.publish_run(run_id);
     Ok(Json(result))
 }
 
@@ -858,8 +900,23 @@ pub(crate) async fn decide(
         view(&row).map_err(DecisionError::from)?,
         permitted_actions(&row, Some(&actor)),
     );
-    tx.commit().await.map_err(DecisionError::from)?;
+    commit_decision_notify(tx, &state.wakeups, run).await?;
     Ok(Json(item))
+}
+
+async fn commit_decision_notify(
+    mut tx: Transaction<'_>,
+    wakeups: &crate::wakeups::WakeupHub,
+    run: Uuid,
+) -> Result<(), DecisionError> {
+    crate::wakeups::notify_dispatch(&mut tx, crate::wakeups::TOPIC_DECISIONS)
+        .await
+        .map_err(DecisionError::from)?;
+    crate::wakeups::notify_run(&mut tx, run).await.map_err(DecisionError::from)?;
+    tx.commit().await.map_err(DecisionError::from)?;
+    wakeups.publish_dispatch(crate::wakeups::TOPIC_DECISIONS);
+    wakeups.publish_run(run);
+    Ok(())
 }
 
 enum Recorded {

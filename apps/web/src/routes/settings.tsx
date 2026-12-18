@@ -405,9 +405,15 @@ function SettingsPage() {
   const saveChanges = () => {
     setAttempted(true);
     if (!validation.success) return false;
-    if (draft.every((mapping) => roles.data?.some((role) => role.name === mapping.role))) {
-      save.mutate();
+    if (roles.isError || !roles.data) {
+      toast.error(t('settingsSaveFailed'));
+      return false;
     }
+    if (!draft.every((mapping) => roles.data.some((role) => role.name === mapping.role))) {
+      toast.error(t('settingsSaveFailed'));
+      return false;
+    }
+    save.mutate();
     return true;
   };
 
@@ -483,7 +489,8 @@ function SettingsPage() {
             const index = visible.findIndex((item) => item.id === activeTab);
             let next: number | undefined;
             if (event.key === 'ArrowRight') next = (index + 1) % visible.length;
-            else if (event.key === 'ArrowLeft') next = (index - 1 + visible.length) % visible.length;
+            else if (event.key === 'ArrowLeft')
+              next = (index - 1 + visible.length) % visible.length;
             else if (event.key === 'Home') next = 0;
             else if (event.key === 'End') next = visible.length - 1;
             if (next === undefined) return;

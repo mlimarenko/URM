@@ -1,14 +1,9 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useId, useRef, useState, type DragEvent } from 'react';
 import type { ProcessBody } from '@/api';
 import { cn } from '@/lib/utils';
 import { useText } from '@/i18n/messages';
-import {
-  edgeGeometry,
-  roundedOrthogonalPath,
-  terminalEdgeGeometry,
-  type EdgeGeometry,
-} from './model/edge-geometry';
-import type { Point, Selection } from './model/types';
+import { roundedOrthogonalPath, type EdgeGeometry } from './model/edge-geometry';
+import type { Point, Rect, Selection } from './model/types';
 
 interface PendingEdge {
   from: Point;
@@ -17,132 +12,119 @@ interface PendingEdge {
 
 export interface EdgeLayerProps {
   body: ProcessBody;
-  positions: Readonly<Record<string, Point>>;
+  routes: readonly (EdgeGeometry | null)[];
   selection: Selection;
   pending: PendingEdge | null;
   readOnly?: boolean | undefined;
   onSelectEdge: (index: number) => void;
   onSetWhen: (index: number, when: string | undefined) => void;
-  onDeleteEdge: (index: number) => void;
+  onDropBlockOnEdge?: ((event: DragEvent<SVGPathElement>, index: number) => void) | undefined;
 }
 
 interface EdgeLabelProps {
   index: number;
-  x: number;
-  y: number;
-  when: string;
-  editLabel: string;
+  bounds: Rect;
+  when: string | undefined;
+  terminal: boolean;
   selected: boolean;
   readOnly: boolean;
+  onSelect: () => void;
   onCommit: (when: string | undefined) => void;
 }
 
-/** SVG chip at the edge midpoint; double-click opens an inline editor. */
-function EdgeLabel({
-  index,
-  x,
-  y,
-  when,
-  editLabel,
-  selected,
-  readOnly,
-  onCommit,
-}: Readonly<EdgeLabelProps>) {
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(when);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const width = Math.max(30, when.length * 7.5 + 14);
-
-  useEffect(() => {
-    if (editing && !readOnly) inputRef.current?.focus();
-  }, [editing, readOnly]);
-
-  if (editing && !readOnly) {
-    const commit = (): void => {
-      const trimmed = draft.trim();
-      onCommit(trimmed === '' ? undefined : trimmed);
-      setEditing(false);
-    };
-    return (
-      <foreignObject
-        x={x - 70}
-        y={y - 14}
-        width={140}
-        height={28}
-        style={{ overflow: 'visible', pointerEvents: 'auto' }}
-      >
-        <input
-          ref={inputRef}
-          data-testid="edge-when-input"
-          aria-label={editLabel}
-          value={draft}
-          onChange={(event) => {
-            setDraft(event.target.value);
-          }}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter') {
-              event.preventDefault();
-              commit();
-            } else if (event.key === 'Escape') {
-              event.preventDefault();
-              setEditing(false);
-            }
-          }}
-          onBlur={commit}
-          className="h-6 w-full rounded border border-primary bg-card px-1.5 text-[11px] text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        />
-      </foreignObject>
-    );
-  }
-
-  return (
-    <g
-      data-testid={`canvas-edge-label-${String(index)}`}
-      style={{ pointerEvents: 'auto' }}
-      onDoubleClick={() => {
-        if (readOnly) return;
-        setDraft(when);
-        setEditing(true);
-      }}
-    >
-      <rect
-        x={x - width / 2}
-        y={y - 9}
-        width={width}
-        height={18}
-        rx={9}
-        className={cn('fill-card', selected ? 'stroke-primary' : 'stroke-border')}
-        strokeWidth={1}
-      />
-      <text
-        x={x}
-        y={y + 3.5}
-        textAnchor="middle"
-        className={cn(
-          'select-none text-[11px] font-medium',
-          selected ? 'fill-primary' : 'fill-muted-foreground',
-        )}
-      >
-        {when}
-      </text>
-    </g>
-  );
+/** Keep the differing end of long predicates visible. Only the preview is shortened. */
+function caption(when: string, width: number): string {
+  const chars = Array.from(when);
+  const limit = Math.max(3, Math.floor((width - 12) / 7.5));
+  if (chars.length <= limit) return when;
+  const end = chars.slice(1 - limit).join('');
+  const boundary = end.search(/[.\s]/u);
+  return boundary >= 0 && boundary < Math.min(10, end.length / 2)
+    ? `… ${end.slice(boundary + 1)}`
+    : `…${end}`;
 }
 
-/** Parallel back edges between the same pair get their own side lane. */
-function backEdgeLanes(body: ProcessBody, positions: Readonly<Record<string, Point>>): number[] {
-  const counts = new Map<string, number>();
-  return body.edges.map((edge) => {
-    const from = positions[edge.from];
-    const to = edge.to === null ? undefined : positions[edge.to];
-    if (!from || !to) return 0;
-    const isBack = to.x <= from.x && !(from.x === to.x && from.y === to.y);
-    if (!isBack) return 0;
-    const key = `${edge.from}->${edge.to ?? 'null'}`;
-    const lane = counts.get(key) ?? 0;
-    counts.set(key, lane + 1);
-    return lane;
-  });
+function EdgeLabel({
+  index,
+  bounds,
+  when,
+  terminal,
+  selected,
+  readOnly,
+  onSelect,
+  onCommit,
+}: Readonly<EdgeLabelProps>) {
+  const t = useText();
+  const [editing, setEditing] = useState(false);
+  const restoreFocus = useRef(false);
+  const finish = terminal ? t('canvasNodeFinish') : '';
+  const text = [when, finish].filter(Boolean).join(' · ');
+  const edit = editing && !readOnly;
+  const width = edit ? 192 : bounds.width;
+  return (
+    <foreignObject
+      x={bounds.x + (bounds.width - width) / 2}
+      y={bounds.y}
+      width={width}
+      height={bounds.height}
+      className="pointer-events-auto overflow-visible"
+    >
+      {edit ? (
+        <input
+          ref={(el) => {
+            el?.focus({ preventScroll: true });
+          }}
+          data-testid="edge-when-input"
+          aria-label={t('canvasEditWhen')}
+          defaultValue={when}
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter' && event.key !== 'Escape') return;
+            event.preventDefault();
+            restoreFocus.current = true;
+            if (event.key === 'Escape') event.currentTarget.value = when ?? '';
+            event.currentTarget.blur();
+          }}
+          onBlur={(event) => {
+            const value = event.currentTarget.value;
+            if (value !== when) onCommit(value.trim() || undefined);
+            setEditing(false);
+          }}
+          className="h-full w-full rounded-md border border-primary bg-card px-1.5 text-xs text-foreground outline-2 outline-ring"
+        />
+      ) : (
+        <button
+          ref={(el) => {
+            if (el && restoreFocus.current) {
+              restoreFocus.current = false;
+              el.focus({ preventScroll: true });
+            }
+          }}
+          type="button"
+          title={text}
+          aria-label={text}
+          data-testid={`canvas-edge-label-${String(index)}`}
+          className={cn(
+            'flex size-full cursor-pointer select-none flex-col items-center justify-center rounded-md border bg-card px-1.5 text-[12px] leading-4 text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+            selected ? 'border-primary font-semibold' : 'border-muted-foreground/80',
+          )}
+          onClick={() => {
+            if (!readOnly && when) setEditing(true);
+            else onSelect();
+          }}
+        >
+          {when && <span className="max-w-full truncate">{caption(when, width)}</span>}
+          {terminal && (
+            <span
+              data-testid={`canvas-edge-finish-${String(index)}`}
+              className="font-medium text-ok"
+            >
+              {finish}
+            </span>
+          )}
+        </button>
+      )}
+    </foreignObject>
+  );
 }
 
 /**
@@ -152,60 +134,43 @@ function backEdgeLanes(body: ProcessBody, positions: Readonly<Record<string, Poi
  */
 export const EdgeLayer = memo(function EdgeLayer({
   body,
-  positions,
+  routes,
   selection,
   pending,
   readOnly = false,
   onSelectEdge,
   onSetWhen,
-  onDeleteEdge,
+  onDropBlockOnEdge,
 }: EdgeLayerProps) {
-  const t = useText();
-  const lanes = backEdgeLanes(body, positions);
-  const geometries = body.edges.map((edge, index): EdgeGeometry | null => {
-    const from = positions[edge.from];
-    const to = edge.to === null ? undefined : positions[edge.to];
-    return from && to ? edgeGeometry(from, to, { lane: lanes[index] ?? 0 }) : null;
-  });
-  const routes = geometries.filter((geometry): geometry is EdgeGeometry => geometry !== null);
-  const ordinals = new Map<string, number>();
-  body.edges.forEach((edge, index) => {
-    if (edge.to !== null) return;
-    const from = positions[edge.from];
-    if (!from) return;
-    const ordinal = ordinals.get(edge.from) ?? 0;
-    ordinals.set(edge.from, ordinal + 1);
-    const geometry = terminalEdgeGeometry(from, ordinal, Object.values(positions), routes);
-    geometries[index] = geometry;
-    if (geometry) routes.push(geometry);
-  });
+  const arrow = useId();
 
   return (
     <svg
       className="pointer-events-none absolute left-0 top-0 overflow-visible"
       style={{ width: 1, height: 1 }}
-      aria-hidden="true"
     >
       <defs>
         <marker
-          id="urm-arrow"
+          id={arrow}
           viewBox="0 0 10 10"
-          refX="9"
+          refX="14"
           refY="5"
-          markerWidth="6"
-          markerHeight="6"
+          markerUnits="userSpaceOnUse"
+          markerWidth="10"
+          markerHeight="10"
           orient="auto-start-reverse"
           className="fill-muted-foreground"
         >
           <path d="M 0 0 L 10 5 L 0 10 z" />
         </marker>
         <marker
-          id="urm-arrow-selected"
+          id={`${arrow}-selected`}
           viewBox="0 0 10 10"
-          refX="9"
+          refX="14"
           refY="5"
-          markerWidth="6"
-          markerHeight="6"
+          markerUnits="userSpaceOnUse"
+          markerWidth="10"
+          markerHeight="10"
           orient="auto-start-reverse"
           className="fill-primary"
         >
@@ -214,18 +179,18 @@ export const EdgeLayer = memo(function EdgeLayer({
       </defs>
 
       {body.edges.map((edge, index) => {
-        // A single unconditional step needs no decorative terminal branch.
-        // The transition remains in the model and its inspector.
-        if (
-          body.nodes.length === 1 &&
-          body.edges.every((branch) => branch.to === null && !branch.when)
-        )
-          return null;
-        const geometry = geometries[index];
+        const geometry = routes[index];
         if (!geometry) return null;
-        const selected = selection.edgeIndexes.includes(index);
+        const hasFocus = selection.nodeIds.length > 0 || selection.edgeIndexes.length > 0;
+        const selected =
+          selection.edgeIndexes.includes(index) ||
+          selection.nodeIds.includes(edge.from) ||
+          (edge.to !== null && selection.nodeIds.includes(edge.to));
         return (
-          <g key={`${edge.from}->${edge.to ?? 'null'}:${String(index)}`}>
+          <g
+            key={`${edge.from}->${edge.to ?? 'null'}:${String(index)}`}
+            className={hasFocus && !selected ? 'opacity-35' : undefined}
+          >
             {/* Невидимая широкая полоса под линией: тонкое ребро иначе
                 попадает под курсор только точным попаданием в 1.5 px. */}
             <path
@@ -234,51 +199,55 @@ export const EdgeLayer = memo(function EdgeLayer({
               fill="none"
               stroke="transparent"
               strokeWidth={12}
+              className="cursor-pointer"
               style={{ pointerEvents: 'stroke' }}
               onPointerDown={(event) => {
                 event.stopPropagation();
+                event.preventDefault();
                 onSelectEdge(index);
               }}
-              onDoubleClick={() => {
-                if (!readOnly) onDeleteEdge(index);
+              onDragOver={(event) => {
+                if (readOnly || !onDropBlockOnEdge) return;
+                event.preventDefault();
+                event.stopPropagation();
+                event.dataTransfer.dropEffect = 'copy';
+              }}
+              onDrop={(event) => {
+                if (readOnly || !onDropBlockOnEdge) return;
+                onDropBlockOnEdge(event, index);
               }}
             />
-            {edge.to !== null ? (
-              <path
-                data-testid={`canvas-edge-${String(index)}`}
-                d={geometry.path}
-                fill="none"
-                strokeWidth={selected ? 2 : 1.5}
-                className={cn(
-                  'cursor-pointer',
-                  selected ? 'stroke-primary' : 'stroke-muted-foreground/60',
-                )}
-                style={{ pointerEvents: 'stroke' }}
-                markerEnd={selected ? 'url(#urm-arrow-selected)' : 'url(#urm-arrow)'}
-                onPointerDown={(event) => {
-                  event.stopPropagation();
-                  onSelectEdge(index);
-                }}
-                onDoubleClick={() => {
-                  if (!readOnly) onDeleteEdge(index);
-                }}
-              />
-            ) : null}
-            {edge.when ? (
-              <EdgeLabel
-                index={index}
-                x={geometry.label.x}
-                y={geometry.label.y}
-                when={edge.when}
-                editLabel={t('canvasEditWhen')}
-                selected={selected}
-                readOnly={readOnly}
-                onCommit={(when) => {
-                  onSetWhen(index, when);
-                }}
-              />
-            ) : null}
+            <path
+              data-testid={`canvas-edge-${String(index)}`}
+              d={geometry.path}
+              fill="none"
+              strokeWidth={selected ? 2.5 : 1.75}
+              strokeDasharray={geometry.isBackEdge || geometry.isSelfLoop ? '6 4' : undefined}
+              className={selected ? 'stroke-primary' : 'stroke-muted-foreground'}
+              markerEnd={`url(#${arrow}${selected ? '-selected' : ''})`}
+            />
           </g>
+        );
+      })}
+      {body.edges.map((edge, index) => {
+        const bounds = routes[index]?.labelBounds;
+        if (!bounds) return null;
+        return (
+          <EdgeLabel
+            key={`${edge.from}:${String(index)}:${edge.to ?? ''}`}
+            index={index}
+            bounds={bounds}
+            terminal={edge.to === null}
+            when={edge.when}
+            selected={selection.edgeIndexes.includes(index)}
+            readOnly={readOnly}
+            onSelect={() => {
+              onSelectEdge(index);
+            }}
+            onCommit={(when) => {
+              onSetWhen(index, when);
+            }}
+          />
         );
       })}
 
@@ -287,8 +256,8 @@ export const EdgeLayer = memo(function EdgeLayer({
           data-testid="canvas-pending-edge"
           d={roundedOrthogonalPath([
             pending.from,
-            { x: (pending.from.x + pending.to.x) / 2, y: pending.from.y },
-            { x: (pending.from.x + pending.to.x) / 2, y: pending.to.y },
+            { x: pending.from.x, y: (pending.from.y + pending.to.y) / 2 },
+            { x: pending.to.x, y: (pending.from.y + pending.to.y) / 2 },
             pending.to,
           ])}
           fill="none"

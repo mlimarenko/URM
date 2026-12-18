@@ -9,7 +9,8 @@ use crate::common;
 /// Install the typed directory facet and admit exact account/group scopes through HTTP.
 #[allow(
     dead_code,
-    reason = "the shared process fixture is included by unrelated integration binaries"
+    clippy::too_many_arguments,
+    reason = "shared integration test fixture included across test binaries"
 )]
 pub(crate) async fn managed_directory(
     pool: &PgPool,
@@ -32,12 +33,30 @@ pub(crate) async fn managed_directory(
     sqlx::query("update plugin_manifest set outputs_schema='{\"type\":\"object\"}'::jsonb,undo=null,form_check=false where kind='action' and package='urm-access' and name=any($1)")
         .bind(["access.grant", "access.adopt", "access.renew", "access.revoke"].as_slice())
         .execute(pool).await.unwrap();
+    verify_access_pins(pool).await;
+    grant_managed_access_scopes(pool, public, cookie, actor, source, account, group).await;
+}
+
+#[allow(dead_code, reason = "helper for managed_directory fixture")]
+async fn verify_access_pins(pool: &PgPool) {
     for action in ["access.grant", "access.adopt", "access.renew", "access.revoke"] {
         let pins: Vec<Value> = sqlx::query_scalar("select jsonb_build_object('name',name,'package',package,'content_digest',content_digest,'inputs_schema',inputs_schema,'outputs_schema',outputs_schema,'undo',undo,'form_check',form_check) from plugin_manifest where kind='action' and name=$1")
             .bind(action).fetch_all(pool).await.unwrap();
         assert_eq!(pins.len(), 1, "catalog owner count for {action}");
         assert!(pins[0] == access_pin(action), "catalog pin mismatch for {action}");
     }
+}
+
+#[allow(dead_code, clippy::too_many_arguments, reason = "helper for managed_directory fixture")]
+async fn grant_managed_access_scopes(
+    pool: &PgPool,
+    public: &Router,
+    cookie: &str,
+    actor: Uuid,
+    source: Uuid,
+    account: Uuid,
+    group: Uuid,
+) {
     let source_name: String = sqlx::query_scalar("select name from source where id=$1")
         .bind(source)
         .fetch_one(pool)

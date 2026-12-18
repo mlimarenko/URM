@@ -26,7 +26,7 @@ export function EnumSelect({
   label: string;
   placeholder: string;
   disabled?: boolean;
-  attributes?: AriaAttributes & { 'data-form-field'?: string };
+  attributes?: AriaAttributes & { 'data-form-field'?: string; id?: string };
 }>) {
   const t = useText();
   const selected = typeof value === 'string' ? options.indexOf(value) : -1;

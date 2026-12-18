@@ -72,6 +72,11 @@
 | `subflow` | `template`, `inputs` | `template` |
 | `approval` | `assignees`, `timeout` | `assignees` |
 | `form` | `form`, `timeout`, `prefill`, `checks` | `form` |
+| `parallel` | — | — |
+| `join` | `wait_for` (`"all"`, по умолчанию `"all"`) | — |
+
+- Узел `parallel` запускает исходящие ветки параллельно, а `join` ожидает завершения входящих веток перед продолжением процесса.
+- При сбое шага `action` с политикой `on_fail: rollback` накопленный `prior_outputs` передаётся компенсирующему действию.
 
 - `ui` - визуальная позиция `{"x": 120, "y": 40}` ровно с конечными числовыми
   ключами `x` и `y`. Она не влияет на исполнение и порядок `nodes`.

@@ -24,6 +24,7 @@ import { WaitInspector } from './wait-inspector';
 import { SetInspector } from './set-inspector';
 import { FormInspector } from './form-inspector';
 import { SubflowInspector } from './subflow-inspector';
+import { ApprovalInspector, JoinInspector, ParallelInspector } from './structural-inspectors';
 import { useChildCatalog } from './child-catalog';
 import type {
   ActionCatalog,
@@ -51,9 +52,12 @@ function hasPayload(node: ProcessNode): boolean {
     case 'subflow':
       return Boolean(node.template);
     case 'approval':
-      return (node.assignees ?? '').length > 0;
+      return (node.assignees ?? '').length > 0 || Boolean(node.timeout);
     case 'form':
       return true;
+    case 'parallel':
+    case 'join':
+      return false;
   }
 }
 
@@ -205,6 +209,27 @@ function renderNodePanel(panel: NodePanel): ReactNode {
           catalog={panel.catalog.options}
           references={panel.references}
           resolvedSchema={panel.lateFormSchemas?.get(panel.node.id)}
+        />
+      );
+    case 'approval':
+      return (
+        <ApprovalInspector
+          node={panel.node}
+          index={panel.index}
+          references={panel.references}
+          fieldViolations={panel.fieldViolations}
+          onUpdate={panel.update}
+        />
+      );
+    case 'parallel':
+      return <ParallelInspector />;
+    case 'join':
+      return (
+        <JoinInspector
+          node={panel.node}
+          index={panel.index}
+          fieldViolations={panel.fieldViolations}
+          onUpdate={panel.update}
         />
       );
     default:

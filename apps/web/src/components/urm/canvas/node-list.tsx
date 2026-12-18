@@ -63,6 +63,12 @@ function nodeSummary(
     }
     case 'form':
       return nodeTypeLabel(node.type, language);
+    case 'parallel':
+      return nodeTypeLabel(node.type, language);
+    case 'join':
+      return node.wait_for
+        ? `${nodeTypeLabel(node.type, language)} · ${node.wait_for}`
+        : nodeTypeLabel(node.type, language);
   }
 }
 

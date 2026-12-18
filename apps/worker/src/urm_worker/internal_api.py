@@ -15,10 +15,14 @@
 from __future__ import annotations
 
 import inspect
+import json as json_lib
 import logging
-from collections.abc import Mapping, Sequence
+import ssl
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from http import HTTPStatus
+from pathlib import Path
 from time import perf_counter
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
 from urllib.parse import quote
@@ -101,7 +105,63 @@ if TYPE_CHECKING:
 
 _logger = logging.getLogger(__name__)
 
-_REQUEST_TIMEOUT_SECONDS = 10.0
+_REQUEST_TIMEOUT_SECONDS = 30.0
+_CLIENT_LIMITS = httpx.Limits(max_connections=64, max_keepalive_connections=16)
+_SHARED_CLIENTS: dict[tuple[float, str | None], httpx.AsyncClient] = {}
+_CLIENT_DEFAULTS: dict[str, object] = {
+    "timeout_seconds": _REQUEST_TIMEOUT_SECONDS,
+    "ca_file": None,
+}
+
+
+def configure_api_client(*, timeout_seconds: float, ca_file: Path | None) -> None:
+    """Configure pooled internal API client defaults from ``WorkerConfig``."""
+    _CLIENT_DEFAULTS["timeout_seconds"] = timeout_seconds
+    _CLIENT_DEFAULTS["ca_file"] = str(ca_file) if ca_file is not None else None
+
+
+def _shared_client(timeout_seconds: float, ca_file: str | None) -> httpx.AsyncClient:
+    key = (timeout_seconds, ca_file)
+    client = _SHARED_CLIENTS.get(key)
+    if client is not None and not client.is_closed:
+        return client
+    verify: bool | ssl.SSLContext = (
+        ssl.create_default_context(cafile=ca_file) if ca_file is not None else True
+    )
+    client = httpx.AsyncClient(
+        timeout=timeout_seconds,
+        limits=_CLIENT_LIMITS,
+        verify=verify,
+    )
+    _SHARED_CLIENTS[key] = client
+    return client
+
+
+async def close_shared_clients() -> None:
+    """Close pooled internal API clients cleanly on worker shutdown."""
+    clients = list(_SHARED_CLIENTS.values())
+    _SHARED_CLIENTS.clear()
+    for client in clients:
+        if not client.is_closed:
+            await client.aclose()
+
+
+@asynccontextmanager
+async def _client_scope(
+    transport: httpx.AsyncBaseTransport | None,
+    *,
+    timeout_seconds: float | None = None,
+) -> AsyncIterator[httpx.AsyncClient]:
+    default_timeout = _CLIENT_DEFAULTS["timeout_seconds"]
+    assert isinstance(default_timeout, float)
+    ca_file = _CLIENT_DEFAULTS["ca_file"]
+    assert ca_file is None or isinstance(ca_file, str)
+    timeout = timeout_seconds if timeout_seconds is not None else default_timeout
+    if transport is not None:
+        async with httpx.AsyncClient(transport=transport, timeout=timeout) as client:
+            yield client
+        return
+    yield _shared_client(timeout, ca_file)
 
 
 def path_segment(value: str) -> str:
@@ -474,9 +534,7 @@ class _Endpoint:
             client_ready: float | None = None
             status_code: int | None = None
             try:
-                async with httpx.AsyncClient(
-                    transport=self.transport, timeout=_REQUEST_TIMEOUT_SECONDS
-                ) as client:
+                async with _client_scope(self.transport) as client:
                     client_ready = perf_counter()
                     response = await client.request(
                         method,
@@ -2042,3 +2100,71 @@ def secret_resolver(
         )
 
     return resolve
+
+
+class DueDecisionWait(BaseModel):
+    """Decision wait needing workflow signal wakeup."""
+
+    wait_id: str
+    revision: int
+    status: str
+    temporal_workflow_id: str
+    temporal_run_id: str
+
+
+async def list_due_decisions(
+    *,
+    api_url: str,
+    internal_token: str,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> list[DueDecisionWait]:
+    """Fetch decision waits ready for Temporal signal wakeup."""
+    endpoint = _Endpoint(api_url, internal_token, transport)
+    try:
+        response = await endpoint.request("GET", "/internal/run-decisions/due")
+    except httpx.HTTPError as error:
+        message = "failed to list due decision waits"
+        raise InternalApiError(message) from error
+    return [DueDecisionWait.model_validate(item) for item in response.json()]
+
+
+async def iter_wakeup_events(
+    *,
+    api_url: str,
+    internal_token: str,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> AsyncIterator[str]:
+    """Stream wakeup topics from ``GET /internal/events/wakeups`` SSE."""
+    url = f"{api_url.rstrip('/')}/internal/events/wakeups"
+    headers = {
+        "Authorization": f"Bearer {internal_token}",
+        "Accept": "text/event-stream",
+    }
+    timeout = httpx.Timeout(connect=10.0, read=60.0, write=10.0, pool=10.0)
+    async with (
+        _client_scope(transport, timeout_seconds=None) as client,
+        client.stream("GET", url, headers=headers, timeout=timeout) as response,
+    ):
+        response.raise_for_status()
+        event_name = ""
+        data_lines: list[str] = []
+        async for line in response.aiter_lines():
+            if not line:
+                if data_lines and event_name in ("", "wakeup"):
+                    payload = "\n".join(data_lines)
+                    try:
+                        parsed = json_lib.loads(payload)
+                        topic = parsed.get("topic")
+                        if isinstance(topic, str) and topic:
+                            yield topic
+                    except json_lib.JSONDecodeError:
+                        pass
+                event_name = ""
+                data_lines.clear()
+                continue
+            if line.startswith(":"):
+                continue
+            if line.startswith("event:"):
+                event_name = line[6:].strip()
+            elif line.startswith("data:"):
+                data_lines.append(line[5:].strip())

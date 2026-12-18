@@ -52,13 +52,11 @@ describe('form editor', () => {
     renderWithProviders(<ConditionalHarness />);
     await userEvent.click(screen.getByRole('button', { name: 'Настроить поле «Note»' }));
     const mode = screen.getByRole('combobox', { name: 'Видимость' });
-    mode.focus();
-    await userEvent.keyboard('{ArrowDown}');
-    await userEvent.selectOptions(mode, 'when');
-    expect(
-      screen.getByRole('combobox', { name: 'Поле формы' }).querySelectorAll('option'),
-    ).toHaveLength(1);
-    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Значение' }), 'True');
+    await userEvent.click(mode);
+    await userEvent.click(screen.getByRole('option', { name: 'Показать, если' }));
+    expect(screen.getByRole('combobox', { name: 'Поле формы' })).toHaveTextContent('enabled');
+    await userEvent.click(screen.getByRole('combobox', { name: 'Значение' }));
+    await userEvent.click(screen.getByRole('option', { name: 'True' }));
     expect(changed.mock.lastCall?.[0].fields[1]?.visibleIf).toEqual({
       field: 'enabled',
       operator: '==',
@@ -68,7 +66,7 @@ describe('form editor', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Удалить поле Enabled' }));
     expect(screen.getByRole('alert')).toHaveTextContent('Некорректное условие видимости');
     expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled();
-    expect(screen.getByRole('combobox', { name: 'Поле формы' })).toHaveValue('enabled');
+    expect(screen.getByRole('combobox', { name: 'Поле формы' })).toHaveTextContent('enabled');
   });
   it('reorders fields using keyboard-operable buttons', async () => {
     const change = vi.fn();

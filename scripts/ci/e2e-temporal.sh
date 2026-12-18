@@ -45,6 +45,9 @@ fi
 export URM_WORKER_INSTALL_DEV=1
 # Realm разрешает callback и на api:8080, и на localhost:8080; клиент живёт в
 # сети compose, ему нужен api:8080.
+export URM_OIDC_ISSUER=${URM_OIDC_ISSUER:-http://keycloak:8080/realms/urm}
+export URM_OIDC_CLIENT_ID=${URM_OIDC_CLIENT_ID:-urm}
+export URM_OIDC_CLIENT_SECRET=${URM_OIDC_CLIENT_SECRET:-${HARNESS_KEYCLOAK_URM_CLIENT_SECRET:-Harness-Cl1ent!}}
 export URM_OIDC_REDIRECT_URI=${URM_OIDC_REDIRECT_URI:-http://api:8080/api/auth/callback}
 
 export API_HOST_PORT=${E2E_API_HOST_PORT:-18080}

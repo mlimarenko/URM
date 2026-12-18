@@ -275,7 +275,9 @@ pub(crate) async fn open(
     };
     reconcile_authorized(&mut tx, id, &state).await?;
     let result = internal_view(&mut tx, id).await?;
+    crate::wakeups::notify_run(&mut tx, run).await?;
     tx.commit().await?;
+    state.wakeups.publish_run(run);
     Ok(Json(result))
 }
 
@@ -521,7 +523,10 @@ pub(crate) async fn complete(
         return Err(conflict("form submission is not available at this revision"));
     }
     let result = internal_view(&mut tx, id).await?;
+    let run_id: Uuid = result.run_id;
+    crate::wakeups::notify_run(&mut tx, run_id).await?;
     tx.commit().await?;
+    state.wakeups.publish_run(run_id);
     Ok(Json(result))
 }
 
@@ -1045,8 +1050,13 @@ async fn accept_submission(
     )
     .await
     .map_err(InternalError::from)?;
+    let run_id: Uuid = row.get("run_id");
     let result = view(&read(&mut tx, id).await?, true);
+    crate::wakeups::notify_dispatch(&mut tx, crate::wakeups::TOPIC_FORMS).await?;
+    crate::wakeups::notify_run(&mut tx, run_id).await?;
     tx.commit().await?;
+    state.wakeups.publish_dispatch(crate::wakeups::TOPIC_FORMS);
+    state.wakeups.publish_run(run_id);
     Ok(Json(result))
 }
 

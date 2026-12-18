@@ -919,6 +919,22 @@ describe('ProcessWorkspace', () => {
     });
   });
 
+  it('deletes only the selected transition through its inspector and restores it with Undo', async () => {
+    const edges = [
+      { from: 'a', to: 'done' },
+      { from: 'a', to: null },
+    ];
+    renderWorkspace({ body: { ...body, edges } });
+    fireEvent.pointerDown(screen.getByTestId('canvas-edge-hit-1'));
+    expect(screen.getByTestId('canvas')).toHaveFocus();
+    await userEvent.click(screen.getByRole('button', { name: 'Удалить связь' }));
+    expect(screen.queryByTestId('canvas-edge-hit-1')).not.toBeInTheDocument();
+    expect(screen.getByTestId('canvas-edge-hit-0')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Отменить' }));
+    expect(screen.getByTestId('canvas-edge-hit-1')).toBeInTheDocument();
+    expect(screen.queryByText('Есть несохранённые изменения')).not.toBeInTheDocument();
+  });
+
   it('marks the document dirty after an edit and saves the serialized body on Ctrl+S', async () => {
     const onSave = vi.fn();
     const { container } = renderWorkspace({ body, onSave });

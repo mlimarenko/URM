@@ -255,10 +255,11 @@ fn push_run_scope(builder: &mut QueryBuilder<Postgres>, scope: &RunScope, filter
 /// must not pin a database read forever, so the producer reports `end: bound`
 /// at this deadline and the client reconnects.
 const RUN_EVENTS_LIFETIME: Duration = Duration::from_mins(5);
-/// How long the producer waits between two reads of the same run. Polling is
-/// the only way the portal learns a worker advanced a run: the browser never
-/// talks to the workflow engine.
+/// Advertised poll cadence in the SSE `open` frame (kept for client contract
+/// compatibility); the server actually wakes up immediately via `WakeupHub` and
+/// falls back to [`RUN_EVENTS_FALLBACK_POLL`] when idle.
 const RUN_EVENTS_POLL: Duration = Duration::from_secs(2);
+const RUN_EVENTS_FALLBACK_POLL: Duration = Duration::from_secs(10);
 
 // The count and the page share one FROM basis and one predicate builder.
 // `left join source` — never `join` — so a run whose source is null or deleted
@@ -970,6 +971,7 @@ pub(crate) async fn run_events(
     run_detail_by_id(&state.pool, run_id).await?;
 
     let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(16);
+    let wakeups = state.wakeups.subscribe_runs();
     // The closure owns a cloned pool and returns an owned future so the
     // producer can outlive this handler's `State` and still read.
     let pool = state.pool.clone();
@@ -977,50 +979,53 @@ pub(crate) async fn run_events(
         let pool = pool.clone();
         async move { run_detail_by_id(&pool, run_id).await }
     };
-    tokio::spawn(stream_run_events(load, RUN_EVENTS_LIFETIME, RUN_EVENTS_POLL, tx));
+    tokio::spawn(stream_run_events(
+        load,
+        RunEventsSchedule {
+            lifetime: RUN_EVENTS_LIFETIME,
+            announced_poll: RUN_EVENTS_POLL,
+            fallback_poll: RUN_EVENTS_FALLBACK_POLL,
+        },
+        run_id,
+        wakeups,
+        tx,
+    ));
 
     Ok(Sse::new(ReceiverStream::new(rx))
         .keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
 }
 
-/// Drives one [`run_events`] stream. `load` is a fresh future per call, so the
-/// producer owns its data and never borrows the handler. `poll` is the interval
-/// between two reads, announced to the client and used for the sleep; the
-/// endpoint passes [`RUN_EVENTS_POLL`]. The top of each iteration returns as
-/// soon as the receiver is gone, so an abandoned client stops the producer
-/// within one poll interval instead of leaving it to read until the lifetime
-/// bound. A send that fails because the receiver was dropped means the client
-/// disconnected; every such send returns instead of continuing, or the task
-/// would outlive its receiver.
+struct RunEventsSchedule {
+    lifetime: Duration,
+    announced_poll: Duration,
+    fallback_poll: Duration,
+}
+
+/// Drives one [`run_events`] stream using `WakeupHub` notifications with a
+/// bounded fallback poll interval.
 async fn stream_run_events<F, Fut>(
     mut load: F,
-    lifetime: Duration,
-    poll: Duration,
+    schedule: RunEventsSchedule,
+    run_id: sqlx::types::Uuid,
+    mut wakeups: tokio::sync::broadcast::Receiver<sqlx::types::Uuid>,
     tx: mpsc::Sender<Result<Event, Infallible>>,
 ) where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<RunDetail, RunsError>>,
 {
-    let deadline = tokio::time::Instant::now() + lifetime;
+    let deadline = tokio::time::Instant::now() + schedule.lifetime;
     let open = serde_json::json!({
-        "lifetime_seconds": lifetime.as_secs(),
-        "poll_seconds": poll.as_secs(),
+        "lifetime_seconds": schedule.lifetime.as_secs(),
+        "poll_seconds": schedule.announced_poll.as_secs(),
     });
     if !send_event(&tx, "open", &open.to_string()).await {
         return;
     }
 
-    // The last-sent snapshots by full serialized value, never by `updated_at`:
-    // the worker may re-report an unchanged row, and a timestamp cannot tell
-    // that apart from a real change. Steps are keyed by their API-owned UUID.
     let mut last_run: Option<String> = None;
     let mut last_steps: BTreeMap<String, String> = BTreeMap::new();
 
     loop {
-        // The receiver is dropped when the client disconnects; without this the
-        // producer would keep reading until the lifetime bound, since sends
-        // happen only on change. One check per iteration bounds the abandoned
-        // work to a single poll interval.
         if tx.is_closed() {
             return;
         }
@@ -1048,10 +1053,36 @@ async fn stream_run_events<F, Fut>(
             return;
         }
 
-        // Sleep only up to the deadline: a poll interval longer than the
-        // remaining lifetime would overshoot the bound.
+        wait_for_run_wakeup(&mut wakeups, run_id, schedule.fallback_poll, deadline).await;
+    }
+}
+
+async fn wait_for_run_wakeup(
+    wakeups: &mut tokio::sync::broadcast::Receiver<sqlx::types::Uuid>,
+    run_id: sqlx::types::Uuid,
+    fallback_poll: Duration,
+    deadline: tokio::time::Instant,
+) {
+    loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        tokio::time::sleep(poll.min(remaining)).await;
+        if remaining.is_zero() {
+            return;
+        }
+        let timeout = fallback_poll.min(remaining);
+        tokio::select! {
+            () = tokio::time::sleep(timeout) => return,
+            result = wakeups.recv() => {
+                match result {
+                    Ok(id) if id == run_id => return,
+                    Ok(_) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => return,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        tokio::time::sleep(timeout).await;
+                        return;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1247,7 +1278,7 @@ pub(crate) async fn cancel_run(
         .await
         .map_err(|error| RunsError::Database(format!("{error:?}")))?;
 
-    tx.commit().await.map_err(|error| RunsError::Database(error.to_string()))?;
+    commit_cancel_notify(tx, &state.wakeups, run_id).await?;
 
     // Identifiers only: the requester's subject is already the audit target's
     // neighbour and adds nothing.
@@ -1260,6 +1291,23 @@ pub(crate) async fn cancel_run(
         .map_err(|error| RunsError::Database(error.to_string()))?;
 
     Ok(Json(run_summary(&row)))
+}
+
+async fn commit_cancel_notify(
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    wakeups: &crate::wakeups::WakeupHub,
+    run_id: sqlx::types::Uuid,
+) -> Result<(), RunsError> {
+    crate::wakeups::notify_dispatch(&mut tx, crate::wakeups::TOPIC_CANCELS)
+        .await
+        .map_err(|error| RunsError::Database(error.to_string()))?;
+    crate::wakeups::notify_run(&mut tx, run_id)
+        .await
+        .map_err(|error| RunsError::Database(error.to_string()))?;
+    tx.commit().await.map_err(|error| RunsError::Database(error.to_string()))?;
+    wakeups.publish_dispatch(crate::wakeups::TOPIC_CANCELS);
+    wakeups.publish_run(run_id);
+    Ok(())
 }
 
 fn require_cancelable_status(status: &str) -> Result<(), RunsError> {
@@ -1332,7 +1380,7 @@ impl IntoResponse for RunsError {
 mod tests {
     use time::macros::datetime;
 
-    use super::{CancelRequestedBy, RunDetail, RunSummary, stream_run_events};
+    use super::{CancelRequestedBy, RunDetail, RunEventsSchedule, RunSummary, stream_run_events};
 
     #[test]
     fn only_running_status_is_cancelable() {
@@ -1392,10 +1440,16 @@ mod tests {
 
         let load = || async { Ok(running_detail()) };
         let (tx, rx) = mpsc::channel(16);
+        let (_wakeup_tx, wakeup_rx) = tokio::sync::broadcast::channel(4);
         let producer = tokio::spawn(stream_run_events(
             load,
-            Duration::from_millis(40),
-            Duration::from_millis(10),
+            RunEventsSchedule {
+                lifetime: Duration::from_millis(40),
+                announced_poll: Duration::from_millis(10),
+                fallback_poll: Duration::from_millis(10),
+            },
+            sqlx::types::Uuid::nil(),
+            wakeup_rx,
             tx,
         ));
         let response =
@@ -1441,10 +1495,16 @@ mod tests {
             }
         };
         let (tx, rx) = mpsc::channel(16);
+        let (_wakeup_tx, wakeup_rx) = tokio::sync::broadcast::channel(4);
         let producer = tokio::spawn(stream_run_events(
             load,
-            Duration::from_hours(1),
-            Duration::from_millis(10),
+            RunEventsSchedule {
+                lifetime: Duration::from_hours(1),
+                announced_poll: Duration::from_millis(10),
+                fallback_poll: Duration::from_millis(10),
+            },
+            sqlx::types::Uuid::nil(),
+            wakeup_rx,
             tx,
         ));
 

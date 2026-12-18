@@ -1,7 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
-import { useCanvasViewport } from './use-canvas-viewport';
-import { NODE_WIDTH } from '../model/types';
+import {
+  contentBounds,
+  FIT_PADDING,
+  MIN_READABLE_ZOOM,
+  useCanvasViewport,
+} from './use-canvas-viewport';
+import { NODE_HEIGHT, NODE_WIDTH } from '../model/types';
 
 /** The hook measures its container; jsdom returns zeros unless the box is stubbed. */
 function stubRect(
@@ -75,27 +80,29 @@ describe('useCanvasViewport.zoomBy', () => {
 });
 
 describe('readable initial framing', () => {
-  const positions = { start: { x: 50, y: -20 }, end: { x: 2200, y: 240 } };
+  const start = { x: 50, y: -20, width: NODE_WIDTH, height: NODE_HEIGHT };
+  const end = { ...start, x: 2200, y: 240 };
+  const bounds = contentBounds({ start, end });
 
   it('keeps a long graph readable and opens at its start without an empty lead-in', () => {
     const { result } = renderHook(() => useCanvasViewport({ x: 0, y: 0, zoom: 1 }));
     act(() => {
-      result.current.fitToContent(positions, 'start');
+      result.current.fitToContent(bounds, start);
     });
     const { viewport } = result.current;
-    expect(viewport.zoom).toBe(1);
-    expect(viewport.x + positions.start.x * viewport.zoom).toBe(48);
-    expect(viewport.y + positions.start.y * viewport.zoom).toBe(48);
+    expect(viewport.zoom).toBeGreaterThanOrEqual(MIN_READABLE_ZOOM);
+    expect(viewport.x + (start.x + NODE_WIDTH / 2) * viewport.zoom).toBeCloseTo(400);
+    expect(viewport.y + start.y * viewport.zoom).toBeGreaterThanOrEqual(FIT_PADDING);
   });
 
   it('still fits the entire graph when the user explicitly requests an overview', () => {
     const { result } = renderHook(() => useCanvasViewport({ x: 0, y: 0, zoom: 1 }));
     act(() => {
-      result.current.fitToContent(positions);
+      result.current.fitToContent(bounds);
     });
     const { viewport } = result.current;
     expect(viewport.zoom).toBeLessThan(0.75);
-    expect(viewport.x + positions.start.x * viewport.zoom).toBeCloseTo(48);
-    expect(viewport.x + (positions.end.x + NODE_WIDTH) * viewport.zoom).toBeCloseTo(752);
+    expect(viewport.x + start.x * viewport.zoom).toBeCloseTo(FIT_PADDING);
+    expect(viewport.x + (end.x + NODE_WIDTH) * viewport.zoom).toBeCloseTo(800 - FIT_PADDING);
   });
 });

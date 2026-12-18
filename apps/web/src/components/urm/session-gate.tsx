@@ -135,8 +135,10 @@ function SignedOut() {
     <main className="flex min-h-dvh items-center justify-center px-4 py-8">
       <section className="flex w-full max-w-sm flex-col gap-4 rounded-lg border bg-card p-6">
         <Brand />
-        <div className="flex items-center justify-between gap-2">
-          <h1 className="text-lg font-semibold tracking-tight">{t('signinTitle')}</h1>
+        <div className="flex items-start justify-between gap-2">
+          <h1 className="min-w-0 text-2xl font-semibold tracking-tight text-foreground [overflow-wrap:anywhere]">
+            {t('signinTitle')}
+          </h1>
           <LanguageToggle />
         </div>
         {denied ? (

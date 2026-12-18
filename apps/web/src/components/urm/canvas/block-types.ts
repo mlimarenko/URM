@@ -1,6 +1,8 @@
 import {
   ClipboardList,
   GitBranch,
+  GitFork,
+  GitMerge,
   Hourglass,
   UserCheck,
   Variable,
@@ -29,6 +31,8 @@ const BLOCK_TYPES: Record<ProcessNodeType, BlockTypeMeta> = {
   subflow: { icon: Workflow },
   approval: { icon: UserCheck },
   form: { icon: ClipboardList },
+  parallel: { icon: GitFork },
+  join: { icon: GitMerge },
 };
 
 /** Иконка типа блока; компонент объявлен здесь, а не выбирается при рендере. */
@@ -41,4 +45,31 @@ export function BlockTypeIcon({
 
 export function blockTypeLabel(type: ProcessNodeType, language: Language): string {
   return nodeTypeLabel(type, language);
+}
+
+const VALID_BLOCK_TYPES = new Set<ProcessNodeType>(Object.keys(BLOCK_TYPES) as ProcessNodeType[]);
+
+export interface ParsedBlockPayload {
+  kind: ProcessNodeType;
+  action?: string;
+}
+
+/** Parse HTML5 palette drag payload (`{ kind }` or `{ kind, action }`) safely. */
+export function parseBlockPayload(raw: string): ParsedBlockPayload | null {
+  if (raw === '') return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed !== null && typeof parsed === 'object' && 'kind' in parsed) {
+      const value = (parsed as { kind?: unknown; action?: unknown }).kind;
+      const action = (parsed as { kind?: unknown; action?: unknown }).action;
+      if (typeof value === 'string' && VALID_BLOCK_TYPES.has(value as ProcessNodeType)) {
+        return typeof action === 'string' && action !== ''
+          ? { kind: value as ProcessNodeType, action }
+          : { kind: value as ProcessNodeType };
+      }
+    }
+  } catch {
+    // Not JSON — nothing to drop.
+  }
+  return null;
 }

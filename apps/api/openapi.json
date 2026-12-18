@@ -10353,6 +10353,12 @@
           "local"
         ],
         "properties": {
+          "end_session_endpoint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "local": {
             "type": "boolean"
           },

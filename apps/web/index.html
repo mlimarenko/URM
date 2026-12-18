@@ -14,15 +14,29 @@
         try {
           const stored = localStorage.getItem('urm.theme');
           theme =
-            stored === 'dark' || (stored !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)
+            stored === 'dark' ||
+            (stored !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)
               ? 'dark'
               : 'light';
           const colors = JSON.parse(localStorage.getItem('urm.branding.colors') || 'null');
-          const primary = theme === 'dark' ? colors?.dark : colors?.light;
-          const foreground = theme === 'dark' ? colors?.darkForeground : colors?.lightForeground;
-          if (hex(primary) && hex(foreground)) {
-            root.style.setProperty('--primary', primary);
-            root.style.setProperty('--primary-foreground', foreground);
+          if (colors && typeof colors === 'object') {
+            const rules = [];
+            if (hex(colors.light) && hex(colors.lightForeground)) {
+              rules.push(
+                `:root { --primary: ${colors.light}; --primary-foreground: ${colors.lightForeground}; }`,
+              );
+            }
+            if (hex(colors.dark) && hex(colors.darkForeground)) {
+              rules.push(
+                `:root.dark { --primary: ${colors.dark}; --primary-foreground: ${colors.darkForeground}; }`,
+              );
+            }
+            if (rules.length > 0) {
+              const style = document.createElement('style');
+              style.setAttribute('data-urm-branding-boot', '');
+              style.textContent = rules.join('\n');
+              document.head.appendChild(style);
+            }
           }
         } catch {
           theme = 'light';

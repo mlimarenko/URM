@@ -25,6 +25,7 @@ Dry-run — activity, а не Temporal-воркфлоу: отдельного ``
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -37,7 +38,9 @@ from urm_worker.graph import (
     ConditionNode,
     FormNode,
     Graph,
+    JoinNode,
     Node,
+    ParallelNode,
     SetNode,
     SubflowNode,
     WaitNode,
@@ -293,6 +296,100 @@ async def _advance_preview(
     return _next_node_id(graph, node.id, state.engine, state.context), False, False
 
 
+async def _walk_preview(
+    start_id: str,
+    graph: Graph,
+    state: _PreviewContext,
+    *,
+    stop_at_joins: bool = False,
+) -> tuple[str | None, bool, bool]:
+    node_id = start_id
+    while True:
+        node = graph.node(node_id)
+        if stop_at_joins and isinstance(node, JoinNode):
+            return node.id, False, False
+        if isinstance(node, ParallelNode):
+            next_id, failed, stopped = await _preview_parallel(node, graph, state)
+        elif isinstance(node, JoinNode):
+            state.trace.append(
+                StepTrace(
+                    node_id=node.id,
+                    node_type=node.type,
+                    status="succeeded",
+                    detail="параллельные ветки сошлись",
+                )
+            )
+            next_id, failed, stopped = (
+                _next_node_id(graph, node.id, state.engine, state.context),
+                False,
+                False,
+            )
+        else:
+            proposal = _form_proposal(node, state.request, state.engine, state.context)
+            if _stop_preview(node, state.trace, proposal):
+                return node.id, False, True
+            next_id, failed, stopped = await _advance_preview(node, graph, state)
+            if stopped:
+                return node.id, False, True
+        if failed or stopped or next_id is None:
+            return next_id, failed, stopped
+        node_id = next_id
+
+
+async def _preview_parallel(
+    node: ParallelNode,
+    graph: Graph,
+    state: _PreviewContext,
+) -> tuple[str | None, bool, bool]:
+    branches = graph.outgoing(node.id)
+    state.trace.append(
+        StepTrace(
+            node_id=node.id,
+            node_type=node.type,
+            status="succeeded",
+            detail=f"разветвление: {len(branches)} ветки",
+        )
+    )
+    join_targets: set[str] = set()
+    merged_vars = dict(state.context.get("vars", {}))
+    merged_steps = dict(state.context.get("steps", {}))
+    for edge in branches:
+        assert edge.to is not None
+        branch_state = _PreviewContext(
+            request=state.request,
+            engine=state.engine,
+            context=copy.deepcopy(state.context),
+            trace=[],
+            occurrences=state.occurrences,
+            find_action=state.find_action,
+            resolve_source=state.resolve_source,
+            clock=state.clock,
+        )
+        next_id, failed, stopped = await _walk_preview(
+            edge.to, graph, branch_state, stop_at_joins=True
+        )
+        state.trace.extend(branch_state.trace)
+        branch_vars = branch_state.context.get("vars")
+        if isinstance(branch_vars, dict):
+            merged_vars.update(branch_vars)
+        branch_steps = branch_state.context.get("steps")
+        if isinstance(branch_steps, dict):
+            merged_steps.update(branch_steps)
+        if failed or stopped:
+            state.context["vars"] = merged_vars
+            state.context["steps"] = merged_steps
+            return next_id, failed, stopped
+        if next_id is not None:
+            join_targets.add(next_id)
+    state.context["vars"] = merged_vars
+    state.context["steps"] = merged_steps
+    if not join_targets:
+        return None, False, False
+    if len(join_targets) > 1:
+        raise RuntimeError(f"parallel '{node.id}': ветки сошлись в разных join")
+    return next(iter(join_targets)), False, False
+
+
 async def run_dry_run(
     request: RunTemplateInput,
     *,
@@ -326,27 +423,19 @@ async def run_dry_run(
     stopped_at: str | None = None
     state = _PreviewContext(request, engine, context, trace, {}, find_action, resolve_source, clock)
     try:
-        while True:
-            node = graph.node(node_id)
-            proposal = _form_proposal(node, request, engine, context)
-            if _stop_preview(node, trace, proposal):
-                stopped_at = node.id
-                break
-            next_id, failed, stopped = await _advance_preview(node, graph, state)
-            if failed:
-                return DryRunOutcome("failed", trace, trace[-1].detail, started_at, clock())
-            if stopped:
-                stopped_at = node.id
-                break
-            if next_id is None:
-                break
-            node_id = next_id
+        stop_node, failed, stopped = await _walk_preview(node_id, graph, state)
+        if failed:
+            detail = trace[-1].detail if trace else "dry-run failed"
+            return DryRunOutcome("failed", trace, detail, started_at, clock())
+        if stopped:
+            stopped_at = stop_node
     except Exception as error:  # ошибка выражения — терминальный отказ dry-run
         text = _error_text(error)
+        failed_node = trace[-1].node_id if trace else node_id
         trace.append(
             StepTrace(
-                node_id=node_id,
-                node_type=graph.node(node_id).type,
+                node_id=failed_node,
+                node_type=graph.node(failed_node).type,
                 status="failed",
                 detail=text,
             )

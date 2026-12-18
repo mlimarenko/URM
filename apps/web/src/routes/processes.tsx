@@ -27,19 +27,18 @@ import {
 } from '@/components/ui/dialog';
 
 const HIDDEN_KEY = 'urm.processes.hidden';
-const DEFAULT_HIDDEN = ['access-miro', 'access-github', 'access-google-workspace'];
 
 function readHiddenTemplates(): Set<string> {
-  if (typeof window === 'undefined') return new Set(DEFAULT_HIDDEN);
+  if (typeof window === 'undefined') return new Set();
   const raw = window.localStorage.getItem(HIDDEN_KEY);
-  if (raw === null) return new Set(DEFAULT_HIDDEN);
+  if (raw === null) return new Set();
   try {
     const list: unknown = JSON.parse(raw);
     return Array.isArray(list)
       ? new Set(list.filter((x): x is string => typeof x === 'string'))
-      : new Set(DEFAULT_HIDDEN);
+      : new Set();
   } catch {
-    return new Set(DEFAULT_HIDDEN);
+    return new Set();
   }
 }
 
@@ -181,7 +180,7 @@ function buildTemplateColumns({
         ],
       },
       cell: (template) => (
-        <Pill tone={template.published ? 'ok' : 'warn'}>
+        <Pill tone={template.published ? 'ok' : 'warn'} className="whitespace-nowrap">
           {template.published ? t('processPublished') : t('processDraft')}
         </Pill>
       ),

@@ -131,7 +131,11 @@ pub(crate) async fn submit(
         .map_err(database_error)?;
     let source_id = source_id.ok_or(StatusCode::NOT_FOUND)?;
     let ticket = submit_owned(&mut tx, guard.principal_id, source_id, &request).await?;
+    crate::wakeups::notify_dispatch(&mut tx, crate::wakeups::TOPIC_RESOURCE_READS)
+        .await
+        .map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;
+    state.wakeups.publish_dispatch(crate::wakeups::TOPIC_RESOURCE_READS);
     Ok((StatusCode::ACCEPTED, Json(ticket)))
 }
 

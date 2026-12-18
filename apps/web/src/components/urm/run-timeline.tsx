@@ -6,7 +6,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { Activity, useState } from 'react';
+import { Activity, useEffect, useRef, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import type { RunStep, RunStatus } from '@/api';
 import { compensationStatusLabel, stepStatusLabel } from '@/lib/vocabulary';
@@ -111,16 +111,35 @@ function StepRow({
   step,
   last,
   cleaned,
+  focusRequestKey,
 }: Readonly<{
   runId: string;
   runStatus: RunStatus;
   step: RunStep;
   last: boolean;
   cleaned: boolean;
+  focusRequestKey: string | null;
 }>) {
   const [open, setOpen] = useState(false);
   const [visited, setVisited] = useState(false);
+  const [prevFocusKey, setPrevFocusKey] = useState<string | null>(null);
   const [attemptOverride, setAttemptOverride] = useState<number | null>(null);
+  const rowRef = useRef<HTMLDivElement>(null);
+  if (focusRequestKey !== prevFocusKey) {
+    setPrevFocusKey(focusRequestKey);
+    if (focusRequestKey === step.node_id) {
+      setVisited(true);
+      setOpen(true);
+    }
+  }
+  useEffect(() => {
+    if (focusRequestKey === step.node_id && rowRef.current) {
+      const target = rowRef.current;
+      if (typeof (target as { scrollIntoView?: unknown }).scrollIntoView === 'function') {
+        target.scrollIntoView({ block: 'nearest' });
+      }
+    }
+  }, [focusRequestKey, step.node_id]);
   const t = useText();
   const { ordinals, attempt } = stepAttemptSelection(step, attemptOverride);
   const unknownOutcome = step.status === 'running' && runStatus !== 'running';
@@ -128,7 +147,7 @@ function StepRow({
   const detailId = `step-${step.id}`;
 
   return (
-    <div className="relative flex gap-3 pb-4">
+    <div ref={rowRef} className="relative flex gap-3 pb-4">
       {last ? null : <span className="absolute left-[5px] top-4 h-full w-px bg-border" />}
       <span
         className={cn(
@@ -333,11 +352,13 @@ export function RunTimeline({
   runStatus,
   steps,
   cleaned = false,
+  selectedNodeId = null,
 }: Readonly<{
   runId: string;
   runStatus: RunStatus;
   steps: RunStep[];
   cleaned?: boolean;
+  selectedNodeId?: string | null;
 }>) {
   const t = useText();
   if (!steps.length) {
@@ -352,6 +373,7 @@ export function RunTimeline({
           runStatus={runStatus}
           step={step}
           cleaned={cleaned}
+          focusRequestKey={selectedNodeId}
           last={index === steps.length - 1}
         />
       ))}

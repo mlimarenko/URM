@@ -32,6 +32,7 @@ import DirectoryProvider``) отфильтровываются по ``__module__
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import inspect
 import sys
@@ -94,44 +95,52 @@ _IDENTITIES: dict[str, PackageIdentity] = {}
 _ROOTS: dict[Path, str] = {}
 
 
+def configure_plugin_directory(directory: Path) -> None:
+    """Set the mounted plugin directory from ``WorkerConfig``."""
+    if directory != PLUGIN_DIRECTORY:
+        globals()["PLUGIN_DIRECTORY"] = directory
+
+
 def find_action(name: str, *, expected: ActionExecutable | None = None) -> ActionSpec:
     """``ActionSpec`` с именем ``name`` из любого установленного плагина.
 
-    Единая точка поиска действия для всех потребителей (``sync.py``,
-    ``grant_lifecycle.py``, ``dry_run.py``): реестр один — манифест точек
-    входа, — и ошибка одна: ``LookupError`` называет действие, которого нет ни
-    в одном плагине.
-
-    Перед возвратом действия — для любого манифеста — ``guard_identity``
-    требует замороженную идентичность пакета-владельца и сверяет текущие байты
-    с замороженными: заглушка/неизвестный пакет или изменённый пакет
-    отвергаются закрыто, и обработчик не вызывается."""
+    Проверяет замороженную идентичность пакета-владельца (без пересканирования
+    остальных плагинов) и соответствие закреплённой схеме."""
     manifest = load_manifest()
-    guard_identity(manifest)
     for spec in manifest.actions:
         if spec.name != name:
             continue
-        if expected is not None:
-            owning = _owning_identity(spec)
-            if (
-                owning is None
-                or expected.name != name
-                or expected.package != owning.pack
-                or expected.content_digest != owning.digest
-                or expected.inputs_schema != spec.inputs.model_json_schema()
-                or expected.outputs_schema != spec.outputs.model_json_schema()
-                or expected.form_check != spec.form_check
-                or (
-                    isinstance(expected, ActionPin)
-                    and spec.undo != (expected.undo.name if expected.undo else None)
-                )
-            ):
-                raise PluginLoadError(
-                    "Код или схема действия отличаются от опубликованной версии процесса."
-                )
+        owning = _owning_identity(spec)
+        if owning is None:
+            message = (
+                f"действие {spec.name!r}: пакет-владелец не имеет замороженной "
+                "идентичности; исполнение отвергнуто"
+            )
+            raise PluginLoadError(message)
+        _verify_package_identity(owning)
+        if expected is not None and (
+            expected.name != name
+            or expected.package != owning.pack
+            or expected.content_digest != owning.digest
+            or expected.inputs_schema != spec.inputs.model_json_schema()
+            or expected.outputs_schema != spec.outputs.model_json_schema()
+            or expected.form_check != spec.form_check
+            or (
+                isinstance(expected, ActionPin)
+                and spec.undo != (expected.undo.name if expected.undo else None)
+            )
+        ):
+            raise PluginLoadError(
+                "Код или схема действия отличаются от опубликованной версии процесса."
+            )
         return spec
     message = f"действие {name!r} не найдено ни в одном установленном плагине"
     raise LookupError(message)
+
+
+async def find_action_async(name: str, *, expected: ActionExecutable | None = None) -> ActionSpec:
+    """Verify plugin identity off the asyncio event loop before returning ``ActionSpec``."""
+    return await asyncio.to_thread(find_action, name, expected=expected)
 
 
 @dataclass(frozen=True)
@@ -279,13 +288,35 @@ def _import_with_identity(entry_point: EntryPoint) -> ModuleType:
     entry_module = identity.entry_module(entry_point.value, root)
     frozen = _IDENTITIES.get(_ROOTS.get(root, ""))
     if frozen is not None:
-        identity.verify_frozen(frozen)
-    digest = identity.digest_tree(root, entry_module=entry_module)
-    if frozen is None:
-        module = identity.load_source_only(entry_point.value, root)
-    else:
-        identity.verify_frozen(frozen)
+        _verify_package_identity(frozen)
+        existing = _IDENTITIES.get(entry_point.name)
+        if existing is not None and existing.root == root and existing.value == entry_point.value:
+            return importlib.import_module(entry_point.value)
+        digest = (
+            frozen.digest
+            if entry_module == frozen.entry_module
+            else identity.digest_tree(root, entry_module=entry_module)
+        )
         module = importlib.import_module(entry_point.value)
+        if (
+            entry_module != frozen.entry_module
+            and identity.digest_tree(root, entry_module=entry_module) != digest
+        ):
+            message = "пакет плагина изменился во время импорта"
+            raise PluginIdentityError(message)
+        _freeze(
+            PackageIdentity(
+                pack=entry_point.name,
+                value=entry_point.value,
+                root=root,
+                digest=digest,
+                distribution_version=identity.distribution_version(entry_point),
+                entry_module=entry_module,
+            )
+        )
+        return module
+    digest = identity.digest_tree(root, entry_module=entry_module)
+    module = identity.load_source_only(entry_point.value, root)
     if identity.digest_tree(root, entry_module=entry_module) != digest:
         message = "пакет плагина изменился во время импорта"
         raise PluginIdentityError(message)
@@ -448,15 +479,8 @@ def _import_mounted(module_name: str, root: Path) -> ModuleType:
 
 
 def load_manifest() -> Manifest:
-    """Обнаружить все точки входа группы ``urm.plugins`` и собрать манифест.
-
-    Имя действия и ``kind`` провайдера уникальны во всём манифесте. Две точки
-    входа с одним именем дали бы API одну схему из двух — и шаблон, прошедший
-    publish против схемы одного пакета, падал бы в рантайме на схеме другого
-    (URM-136, тест-фикстура затирала ``directory.create_user``). Коллизия —
-    отказ с перечислением владельцев, а не молчаливый выбор победителя.
-    """
-    discovered = entry_points(group=PLUGIN_GROUP)
+    """Обнаружить все точки входа группы ``urm.plugins`` и собрать манифест."""
+    discovered = tuple(entry_points(group=PLUGIN_GROUP))
     plugins = tuple(_load_one(entry_point) for entry_point in discovered) + _mounted_plugins(
         PLUGIN_DIRECTORY
     )

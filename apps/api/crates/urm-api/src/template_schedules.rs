@@ -376,7 +376,11 @@ pub(crate) async fn create_template_schedule(
     )
     .await
     .map_err(|error| TemplateSchedulesError::Database(error.to_string()))?;
+    crate::wakeups::notify_dispatch(&mut tx, crate::wakeups::TOPIC_TEMPLATE_SCHEDULES)
+        .await
+        .map_err(|error| TemplateSchedulesError::Database(error.to_string()))?;
     tx.commit().await.map_err(|error| TemplateSchedulesError::Database(error.to_string()))?;
+    state.wakeups.publish_dispatch(crate::wakeups::TOPIC_TEMPLATE_SCHEDULES);
 
     let schedule = load_schedule(&state.pool, &name, id)
         .await?
@@ -466,7 +470,11 @@ pub(crate) async fn update_template_schedule(
     )
     .await
     .map_err(|error| TemplateSchedulesError::Database(error.to_string()))?;
+    crate::wakeups::notify_dispatch(&mut tx, crate::wakeups::TOPIC_TEMPLATE_SCHEDULES)
+        .await
+        .map_err(|error| TemplateSchedulesError::Database(error.to_string()))?;
     tx.commit().await.map_err(|error| TemplateSchedulesError::Database(error.to_string()))?;
+    state.wakeups.publish_dispatch(crate::wakeups::TOPIC_TEMPLATE_SCHEDULES);
 
     let schedule = load_schedule(&state.pool, &name, schedule_id)
         .await?
@@ -528,7 +536,11 @@ pub(crate) async fn delete_template_schedule(
     )
     .await
     .map_err(|error| TemplateSchedulesError::Database(error.to_string()))?;
+    crate::wakeups::notify_dispatch(&mut tx, crate::wakeups::TOPIC_TEMPLATE_SCHEDULES)
+        .await
+        .map_err(|error| TemplateSchedulesError::Database(error.to_string()))?;
     tx.commit().await.map_err(|error| TemplateSchedulesError::Database(error.to_string()))?;
+    state.wakeups.publish_dispatch(crate::wakeups::TOPIC_TEMPLATE_SCHEDULES);
 
     Ok(StatusCode::NO_CONTENT)
 }

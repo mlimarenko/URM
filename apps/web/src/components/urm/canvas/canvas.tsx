@@ -1,6 +1,8 @@
 import {
   useCallback,
   useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -8,11 +10,15 @@ import {
   type Dispatch,
   type DragEvent,
   type PointerEvent as ReactPointerEvent,
+  type Ref,
 } from 'react';
 import type { ActionDefinition, Violation } from '@/api';
+import { Button } from '@/components/ui/button';
 import { useText } from '@/i18n/messages';
 import { cn } from '@/lib/utils';
+import { parseBlockPayload } from './block-types';
 import { indexViolations } from './model/diagnostics';
+import type { PlaceBlock } from './model/body-layout';
 import {
   canRedo,
   canUndo,
@@ -21,15 +27,13 @@ import {
   type EditorState,
 } from './model/editor-state';
 import { toast } from 'sonner';
-import { selectEdge, selectNode } from './model/selection';
+import { nodesInRect, selectEdge, selectNode } from './model/selection';
 import {
   GRID,
-  NODE_HEIGHT,
-  NODE_WIDTH,
+  ROW_GAP,
   emptySelection,
   type Point,
   type ProcessEdge,
-  type ProcessNodeType,
   type Rect,
   type Viewport,
 } from './model/types';
@@ -38,6 +42,7 @@ import { CanvasOverview } from './canvas-overview';
 import { CanvasToolbar } from './canvas-toolbar';
 import { EdgeLayer } from './edge-layer';
 import { GraphSearch } from './graph-search';
+import { useCanvasGeometry } from './hooks/use-canvas-geometry';
 import {
   CULL_MARGIN,
   FALLBACK_HEIGHT,
@@ -51,37 +56,11 @@ import { useNodeDrag } from './hooks/use-node-drag';
 import { useWindowPointerDrag } from './hooks/use-window-pointer-drag';
 import { useCanvasGesture } from './hooks/use-canvas-gesture';
 
-const DEFAULT_VIEWPORT: Viewport = { x: 0, y: 0, zoom: 1 };
-
 /** Минимальная ширина панели холста, при которой карта показывается сразу. */
 const MINIMAP_MIN_WIDTH = 640;
 
-const NODE_TYPES = new Set<ProcessNodeType>([
-  'action',
-  'condition',
-  'wait',
-  'set',
-  'subflow',
-  'approval',
-  'form',
-]);
-
-/** Palette drag payload (`application/x-urm-block`): `{ kind }` or `{ kind, action }`. */
-function parseBlockKind(raw: string): ProcessNodeType | null {
-  if (raw === '') return null;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (parsed !== null && typeof parsed === 'object' && 'kind' in parsed) {
-      const value = (parsed as { kind?: unknown }).kind;
-      if (typeof value === 'string' && NODE_TYPES.has(value as ProcessNodeType)) {
-        return value as ProcessNodeType;
-      }
-    }
-  } catch {
-    // Not JSON — nothing to drop.
-  }
-  return null;
-}
+/** Порог масштаба, ниже которого с карточек убираются второстепенные бейджи. */
+const COMPACT_ZOOM_THRESHOLD = 0.65;
 
 /**
  * Port highlight for a node while a connection drag is pending: the source and
@@ -99,6 +78,7 @@ function connectTarget(
 }
 
 export interface CanvasProps {
+  placementRef?: Ref<PlaceBlock> | undefined;
   state: EditorState;
   catalog?: readonly ActionDefinition[] | undefined;
   dispatch: Dispatch<EditorAction>;
@@ -106,6 +86,10 @@ export interface CanvasProps {
   readOnly?: boolean | undefined;
   editingLocked?: boolean;
   statuses?: Readonly<Record<string, RunStepStatus>> | undefined;
+  viewMode?: 'diagram' | 'list' | undefined;
+  onToggleViewMode?: ((mode: 'diagram' | 'list') => void) | undefined;
+  onValidate?: (() => void) | undefined;
+  onSelectNode?: ((nodeId: string) => void) | undefined;
   onOpenPalette?: (() => void) | undefined;
   onSave?: (() => void) | undefined;
   initialViewport?: Viewport | undefined;
@@ -115,10 +99,11 @@ export interface CanvasProps {
 /**
  * Visual process constructor canvas. Controlled by the parent: `state` and
  * `dispatch` own the document, the component owns only the viewport, marquee,
- * pan and search UI. Graph coordinates grow left→right; the plane holding the
+ * pan and search UI. Graph coordinates grow top to bottom; the plane holding the
  * SVG edge layer and the HTML node layer shares one transform.
  */
 export function Canvas({
+  placementRef,
   state,
   catalog,
   dispatch,
@@ -126,6 +111,10 @@ export function Canvas({
   readOnly: declaredReadOnly = false,
   editingLocked = false,
   statuses,
+  viewMode,
+  onToggleViewMode,
+  onValidate,
+  onSelectNode,
   onOpenPalette,
   onSave,
   initialViewport,
@@ -133,64 +122,101 @@ export function Canvas({
 }: Readonly<CanvasProps>) {
   const t = useText();
   const readOnly = declaredReadOnly || editingLocked;
-  const viewportApi = useCanvasViewport(initialViewport ?? DEFAULT_VIEWPORT);
-  const { viewport, size, containerRef, toGraph, panBy, zoomAt, fitToContent } = viewportApi;
+  const viewportApi = useCanvasViewport(initialViewport);
+  const {
+    viewport,
+    size,
+    containerRef,
+    toGraph,
+    panBy,
+    zoomAt,
+    fitToContent,
+    framing,
+    centerOn,
+    hold,
+  } = viewportApi;
+  // Selecting a block opens the inspector on pointerdown. Keep the world under
+  // the pointer steady until the click or drag is complete.
+  const [pressedWidth, setPressedWidth] = useState<number | null>(null);
+  const { measure, boxes, positions, routes, bounds, placeBlock } = useCanvasGeometry(
+    state.doc,
+    pressedWidth ?? size.width,
+  );
+  const setPressed = useCallback(
+    (pressed: boolean) => {
+      setPressedWidth(pressed ? size.width : null);
+    },
+    [size.width],
+  );
+  const dispatchGesture = useCallback(
+    (action: EditorAction) => {
+      if (action.type === 'addNode' || (action.type === 'moveNodes' && action.phase === 'begin')) {
+        hold();
+        dispatch({ ...action, origin: positions });
+      } else dispatch(action);
+    },
+    [dispatch, hold, positions],
+  );
 
   const stateRef = useRef(state);
   useEffect(() => {
     stateRef.current = state;
   }, [state]);
   const getSelection = useCallback(() => stateRef.current.selection, []);
-  const getPositions = useCallback(() => stateRef.current.doc.positions, []);
+  const getPositions = useCallback(() => positions, [positions]);
+  const getBoxes = useCallback(() => boxes, [boxes]);
+  useImperativeHandle(placementRef, () => placeBlock, [placeBlock]);
 
   const [minimapOverride, setMinimapOverride] = useState<boolean | null>(null);
-  const [layoutNonce, setLayoutNonce] = useState(0);
+  const [overview, setOverview] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
 
   // Карта по умолчанию скрыта на узкой панели холста, пока её не тронули.
-  const autoMinimap = size.width === 0 || size.width >= MINIMAP_MIN_WIDTH;
+  const autoMinimap =
+    size.width >= MINIMAP_MIN_WIDTH &&
+    bounds !== null &&
+    (bounds.width * viewport.zoom > size.width || bounds.height * viewport.zoom > size.height);
   const minimap = minimapOverride ?? autoMinimap;
 
-  // Опубликованный граф сразу виден целиком; широкий редактор начинает со старта.
-  // Изменение ширины панели не сдвигает уже открытый кадр из-под курсора.
-  const fitted = useRef(initialViewport !== undefined);
-  useEffect(() => {
-    if (initialViewport !== undefined || fitted.current) return;
-    if (size.width === 0 || size.height === 0) return;
-    fitted.current = true;
-    fitToContent(
-      state.doc.positions,
-      !readOnly && size.width >= 520 ? state.doc.body.start : undefined,
-    );
-    // Атрибут для e2e и отладки: кадр вписан, блоки больше не сдвинутся сами.
-    containerRef.current?.setAttribute('data-fitted', 'true');
+  const fit = useCallback(() => {
+    setOverview(true);
+    fitToContent(bounds);
+  }, [bounds, fitToContent]);
+  const selected = state.selection.nodeIds[0];
+  const focus = boxes[selected ?? state.doc.body.start];
+  const followId = typeof framing === 'object' ? framing.nodeId : null;
+  const auto = framing === 'auto';
+  useLayoutEffect(() => {
+    if (pressedWidth !== null || !size.width || !size.height) return;
+    if (auto) fitToContent(bounds, overview ? undefined : focus);
+    // Search can open the inspector and reflow a whole branch after the
+    // initial focus request. Follow its id, not its old screen coordinate.
+    if (followId) {
+      const box = boxes[followId];
+      if (!box || (selected && selected !== followId)) hold();
+      else centerOn({ x: box.x + box.width / 2, y: box.y + box.height / 2 }, followId);
+    }
   }, [
-    containerRef,
+    auto,
+    bounds,
+    boxes,
+    centerOn,
     fitToContent,
-    initialViewport,
-    readOnly,
-    size.height,
-    size.width,
-    state.doc.positions,
-    state.doc.body.start,
+    focus,
+    followId,
+    hold,
+    overview,
+    pressedWidth,
+    selected,
+    size,
   ]);
-
-  // Упорядочивание меняет позиции — возвращаем кадр к содержимому.
-  /** Пользователь сам трогал кадр — авто-вписка больше не вмешивается. */
-  const interacted = useRef(false);
-  const lastLayoutNonce = useRef(0);
-  useEffect(() => {
-    if (layoutNonce === 0 || layoutNonce === lastLayoutNonce.current) return;
-    lastLayoutNonce.current = layoutNonce;
-    fitToContent(state.doc.positions);
-  }, [fitToContent, layoutNonce, state.doc.positions]);
   const [marquee, setMarquee] = useState<Rect | null>(null);
   const [marqueePointerId, setMarqueePointerId] = useState<number | null>(null);
   const marqueeStart = useRef<Point | null>(null);
   const marqueeRect = useRef<Rect | null>(null);
   const spaceHeld = useRef(false);
 
-  const connection = useEdgeConnection({ dispatch, getPositions, toGraph, readOnly });
+  const connection = useEdgeConnection({ dispatch, getBoxes, toGraph, readOnly });
 
   const closeSearch = useCallback(() => {
     setSearchOpen(false);
@@ -198,11 +224,11 @@ export function Canvas({
 
   const centerOnNode = useCallback(
     (id: string) => {
-      const point = stateRef.current.doc.positions[id];
-      if (!point) return;
-      viewportApi.centerOn({ x: point.x + NODE_WIDTH / 2, y: point.y + NODE_HEIGHT / 2 });
+      const box = boxes[id];
+      if (!box) return;
+      centerOn({ x: box.x + box.width / 2, y: box.y + box.height / 2 }, id);
     },
-    [viewportApi],
+    [boxes, centerOn],
   );
   const [focusRequest, setFocusRequest] = useState<{ id: string } | null>(null);
   const requestNodeFocus = useCallback(
@@ -215,7 +241,9 @@ export function Canvas({
 
   const keyboard = useCanvasKeyboard({
     state,
-    dispatch,
+    positions,
+    onFit: fit,
+    dispatch: dispatchGesture,
     viewport: viewportApi,
     readOnly,
     onNavigateNode: requestNodeFocus,
@@ -230,7 +258,8 @@ export function Canvas({
   });
 
   const drag = useNodeDrag({
-    dispatch,
+    dispatch: dispatchGesture,
+    onPress: setPressed,
     viewport,
     getSelection,
     getPositions,
@@ -282,13 +311,19 @@ export function Canvas({
     )
       return;
     element
-      ?.querySelector<HTMLButtonElement>('button[tabindex="0"]')
+      ?.querySelector<HTMLButtonElement>('button[data-node-id][tabindex="0"]')
       ?.focus({ preventScroll: true });
   }, [containerRef, focusRequest, keyboard.focusedId]);
 
   const violationIndex = useMemo(
     () => indexViolations(violations ?? [], state.doc.body),
     [violations, state.doc.body],
+  );
+  const { nodes, edges } = state.doc.body;
+  const hasBoundaries = nodes.length > 1 || edges.some((edge) => edge.to !== null || edge.when);
+  const sourcesWithArrows = useMemo(
+    () => new Set(edges.filter((_, i) => routes[i]).map((edge) => edge.from)),
+    [edges, routes],
   );
 
   const visibleNodes = useMemo(() => {
@@ -301,23 +336,35 @@ export function Canvas({
     const selectedIds = new Set(state.selection.nodeIds);
     return state.doc.body.nodes.filter((node) => {
       if (selectedIds.has(node.id) || node.id === keyboard.focusedId) return true;
-      const point = state.doc.positions[node.id];
+      const point = boxes[node.id];
       if (!point) return true;
       return (
         point.x <= right &&
-        point.x + NODE_WIDTH >= left &&
+        point.x + point.width >= left &&
         point.y <= bottom &&
-        point.y + NODE_HEIGHT >= top
+        point.y + point.height >= top
       );
     });
-  }, [keyboard.focusedId, size.height, size.width, state.doc, state.selection.nodeIds, viewport]);
+  }, [
+    boxes,
+    keyboard.focusedId,
+    size.height,
+    size.width,
+    state.doc,
+    state.selection.nodeIds,
+    viewport,
+  ]);
 
   const handleActivateNode = useCallback(
     (id: string) => {
+      if (!readOnly && connection.armedFromId !== null) {
+        if (connection.completeArmed(id)) return;
+      }
       dispatch({ type: 'setSelection', selection: selectNode(emptySelection(), id) });
       keyboard.setFocusedId(id);
+      onSelectNode?.(id);
     },
-    [dispatch, keyboard],
+    [connection, dispatch, keyboard, onSelectNode, readOnly],
   );
   const handleSelectSearchResult = useCallback(
     (id: string) => {
@@ -330,19 +377,14 @@ export function Canvas({
 
   const handleSelectEdge = useCallback(
     (index: number) => {
+      containerRef.current?.focus({ preventScroll: true });
       dispatch({ type: 'setSelection', selection: selectEdge(emptySelection(), index) });
     },
-    [dispatch],
+    [containerRef, dispatch],
   );
   const handleSetWhen = useCallback(
     (index: number, when: string | undefined) => {
       dispatch({ type: 'setEdgeWhen', index, when });
-    },
-    [dispatch],
-  );
-  const handleDeleteEdge = useCallback(
-    (index: number) => {
-      dispatch({ type: 'disconnect', index });
     },
     [dispatch],
   );
@@ -389,20 +431,7 @@ export function Canvas({
         width: rect.width / viewport.zoom,
         height: rect.height / viewport.zoom,
       };
-      const ids = Object.entries(stateRef.current.doc.positions)
-        .filter(([, point]) => {
-          const left = Math.min(graphRect.x, graphRect.x + graphRect.width);
-          const right = Math.max(graphRect.x, graphRect.x + graphRect.width);
-          const top = Math.min(graphRect.y, graphRect.y + graphRect.height);
-          const bottom = Math.max(graphRect.y, graphRect.y + graphRect.height);
-          return (
-            point.x <= right &&
-            point.x + NODE_WIDTH >= left &&
-            point.y <= bottom &&
-            point.y + NODE_HEIGHT >= top
-          );
-        })
-        .map(([id]) => id);
+      const ids = nodesInRect(boxes, graphRect);
       dispatch({ type: 'setSelection', selection: { nodeIds: ids, edgeIndexes: [] } });
     },
   );
@@ -432,7 +461,6 @@ export function Canvas({
     const element = containerRef.current;
     if (!element) return;
     const onWheel = (event: WheelEvent): void => {
-      interacted.current = true;
       event.preventDefault();
       zoomAt(Math.exp(-event.deltaY * 0.0015), event.clientX, event.clientY);
     };
@@ -475,16 +503,76 @@ export function Canvas({
   const handleDrop = (event: DragEvent<HTMLDivElement>): void => {
     if (readOnly) return;
     event.preventDefault();
-    const kind = parseBlockKind(event.dataTransfer.getData('application/x-urm-block'));
-    if (!kind) return;
+    const payload = parseBlockPayload(event.dataTransfer.getData('application/x-urm-block'));
+    if (!payload) return;
     const at = toGraph(event.clientX, event.clientY);
     if (!Number.isFinite(at.x) || !Number.isFinite(at.y)) return;
-    dispatch({ type: 'addNode', kind, at });
+    dispatchGesture({
+      type: 'addNode',
+      kind: payload.kind,
+      ...(payload.action ? { action: payload.action } : {}),
+      at,
+    });
   };
+
+  const handleDropOnNode = useCallback(
+    (event: DragEvent<HTMLButtonElement>, nodeId: string): void => {
+      if (readOnly) return;
+      const payload = parseBlockPayload(event.dataTransfer.getData('application/x-urm-block'));
+      if (!payload) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const box = boxes[nodeId];
+      dispatchGesture({
+        type: 'addNode',
+        kind: payload.kind,
+        ...(payload.action ? { action: payload.action } : {}),
+        connectFrom: nodeId,
+        ...(box ? { at: { x: box.x, y: box.y + box.height + ROW_GAP } } : {}),
+      });
+    },
+    [boxes, dispatchGesture, readOnly],
+  );
+
+  const handleDropOnEdge = useCallback(
+    (event: DragEvent<SVGPathElement>, edgeIndex: number): void => {
+      if (readOnly) return;
+      const payload = parseBlockPayload(event.dataTransfer.getData('application/x-urm-block'));
+      if (!payload) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const at = toGraph(event.clientX, event.clientY);
+      dispatchGesture({
+        type: 'addNode',
+        kind: payload.kind,
+        ...(payload.action ? { action: payload.action } : {}),
+        insertOnEdge: edgeIndex,
+        ...(Number.isFinite(at.x) && Number.isFinite(at.y) ? { at } : {}),
+      });
+    },
+    [dispatchGesture, readOnly, toGraph],
+  );
 
   const activeNodeId =
     keyboard.focusedId ?? (state.doc.body.start !== '' ? state.doc.body.start : null);
-  const pendingFrom = connection.pending?.fromId ?? null;
+  const pendingFrom = connection.pending?.fromId ?? connection.armedFromId;
+  const focusedNodeSet = useMemo(() => {
+    if (state.selection.nodeIds.length === 0 && state.selection.edgeIndexes.length === 0) {
+      return null;
+    }
+    const related = new Set<string>(state.selection.nodeIds);
+    for (const edgeIndex of state.selection.edgeIndexes) {
+      const edge = edges[edgeIndex];
+      if (!edge) continue;
+      related.add(edge.from);
+      if (edge.to !== null) related.add(edge.to);
+    }
+    for (const edge of edges) {
+      if (state.selection.nodeIds.includes(edge.from) && edge.to !== null) related.add(edge.to);
+      if (edge.to !== null && state.selection.nodeIds.includes(edge.to)) related.add(edge.from);
+    }
+    return related;
+  }, [edges, state.selection.edgeIndexes, state.selection.nodeIds]);
 
   /** Отказ связи должен быть слышен: подсветка порта плюс текст причины. */
   const dropConnect = (event: ReactPointerEvent, nodeId: string) => {
@@ -499,9 +587,18 @@ export function Canvas({
     connection.onInputPointerUp(event, nodeId);
   };
 
-  const gridSize = GRID * viewport.zoom;
+  const singleSelectedNodeId =
+    !readOnly && state.selection.nodeIds.length === 1 && state.selection.edgeIndexes.length === 0
+      ? state.selection.nodeIds[0]
+      : undefined;
+  const selectedNodeBox = singleSelectedNodeId ? boxes[singleSelectedNodeId] : undefined;
+
+  const gridSize = GRID * 3 * viewport.zoom;
   const gridStyle: CSSProperties = {
-    backgroundImage: 'radial-gradient(circle, var(--border) 1px, transparent 1px)',
+    backgroundImage:
+      readOnly || viewport.zoom < 0.7
+        ? 'none'
+        : 'radial-gradient(circle, var(--border) 1px, transparent 1px)',
     backgroundSize: `${String(gridSize)}px ${String(gridSize)}px`,
     backgroundPosition: `${String(viewport.x)}px ${String(viewport.y)}px`,
   };
@@ -521,12 +618,10 @@ export function Canvas({
         onZoomOut={() => {
           viewportApi.zoomBy(1 / ZOOM_STEP);
         }}
-        onFit={() => {
-          viewportApi.fitToContent(state.doc.positions);
-        }}
+        onFit={fit}
         onAutoLayout={() => {
           dispatch({ type: 'autoLayout' });
-          setLayoutNonce((current) => current + 1);
+          fit();
         }}
         onUndo={() => {
           dispatch({ type: 'undo' });
@@ -537,6 +632,9 @@ export function Canvas({
         onToggleMinimap={() => {
           setMinimapOverride((current) => !(current ?? autoMinimap));
         }}
+        viewMode={viewMode}
+        onToggleViewMode={onToggleViewMode}
+        onValidate={onValidate}
         onOpenSearch={() => {
           setSearchOpen(true);
         }}
@@ -550,16 +648,13 @@ export function Canvas({
         role="application"
         aria-label={t('canvasAria')}
         tabIndex={-1}
-        data-fitted={initialViewport !== undefined ? 'true' : undefined}
+        data-fitted={initialViewport || (size.width && size.height) ? 'true' : undefined}
         className={cn(
           'relative min-h-0 flex-1 touch-none overflow-hidden bg-muted/30 outline-none cursor-grab focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
           camera.active && 'cursor-grabbing',
         )}
         style={gridStyle}
-        onPointerDownCapture={(event) => {
-          interacted.current = true;
-          camera.onPointerDownCapture(event);
-        }}
+        onPointerDownCapture={camera.onPointerDownCapture}
         onPointerDown={handleBackgroundPointerDown}
         onDragOver={handleDragOver}
         onDrop={handleDrop}
@@ -573,44 +668,105 @@ export function Canvas({
         >
           <EdgeLayer
             body={state.doc.body}
-            positions={state.doc.positions}
+            routes={routes}
             selection={state.selection}
             pending={connection.pending}
             readOnly={readOnly}
             onSelectEdge={handleSelectEdge}
             onSetWhen={handleSetWhen}
-            onDeleteEdge={handleDeleteEdge}
+            onDropBlockOnEdge={readOnly ? undefined : handleDropOnEdge}
           />
-          {visibleNodes.map((node) => {
-            const isMultiNode =
-              state.doc.body.nodes.length > 1 ||
-              state.doc.body.edges.some((edge) => edge.to !== null || Boolean(edge.when));
-            const outgoing = state.doc.body.edges.filter((e) => e.from === node.id);
-            const isTerminal = outgoing.every((edge) => edge.to === null);
-
-            return (
-              <CanvasNode
-                catalog={catalog}
-                key={node.id}
-                node={node}
-                position={state.doc.positions[node.id] ?? { x: 0, y: 0 }}
-                isStart={isMultiNode && node.id === state.doc.body.start}
-                isFinish={isMultiNode && isTerminal}
-                selected={state.selection.nodeIds.includes(node.id)}
-                violations={violationIndex.byNode.get(node.id)}
-                status={statuses?.[node.id]}
-                readOnly={readOnly}
-                connect={connectTarget(node.id, pendingFrom, state.doc.body.edges)}
-                tabIndex={activeNodeId === node.id ? 0 : -1}
-                onPointerDown={drag.onNodePointerDown}
-                onActivate={handleActivateNode}
-                onStartConnect={readOnly ? undefined : connection.onOutputPointerDown}
-                onDropConnect={readOnly ? undefined : dropConnect}
-                onDelete={readOnly ? undefined : handleDeleteNode}
-              />
-            );
-          })}
+          {visibleNodes.map((node) => (
+            <CanvasNode
+              catalog={catalog}
+              key={node.id}
+              node={node}
+              position={positions[node.id] ?? { x: 0, y: 0 }}
+              measure={measure}
+              isStart={hasBoundaries && node.id === state.doc.body.start}
+              isFinish={hasBoundaries && !sourcesWithArrows.has(node.id)}
+              selected={state.selection.nodeIds.includes(node.id)}
+              dimmed={focusedNodeSet !== null && !focusedNodeSet.has(node.id)}
+              compact={viewport.zoom < COMPACT_ZOOM_THRESHOLD}
+              violations={violationIndex.byNode.get(node.id)}
+              status={statuses?.[node.id]}
+              readOnly={readOnly}
+              connect={connectTarget(node.id, pendingFrom, state.doc.body.edges)}
+              tabIndex={activeNodeId === node.id ? 0 : -1}
+              onPointerDown={drag.onNodePointerDown}
+              onActivate={handleActivateNode}
+              onStartConnect={readOnly ? undefined : connection.onOutputPointerDown}
+              onClickOutPort={readOnly ? undefined : connection.startArmed}
+              onDropConnect={readOnly ? undefined : dropConnect}
+              onClickInPort={
+                readOnly || connection.armedFromId === null
+                  ? undefined
+                  : (targetId) => {
+                      connection.completeArmed(targetId);
+                    }
+              }
+              onDropBlock={readOnly ? undefined : handleDropOnNode}
+              onDelete={readOnly ? undefined : handleDeleteNode}
+            />
+          ))}
+          {singleSelectedNodeId && selectedNodeBox && connection.armedFromId === null ? (
+            <div
+              data-testid="canvas-node-quick-actions"
+              className="pointer-events-auto absolute flex items-center gap-1 rounded-md border border-border bg-card/95 p-1 shadow-xs"
+              style={{
+                left: selectedNodeBox.x,
+                top: selectedNodeBox.y + selectedNodeBox.height + 6,
+              }}
+              onPointerDown={(event) => {
+                event.stopPropagation();
+              }}
+            >
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                onClick={() => {
+                  if (onOpenPalette) {
+                    onOpenPalette();
+                  } else {
+                    dispatchGesture({
+                      type: 'addNode',
+                      kind: 'action',
+                      connectFrom: singleSelectedNodeId,
+                      at: {
+                        x: selectedNodeBox.x,
+                        y: selectedNodeBox.y + selectedNodeBox.height + ROW_GAP,
+                      },
+                    });
+                  }
+                }}
+              >
+                {t('canvasAddAfter')}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                onClick={() => {
+                  connection.startArmed(singleSelectedNodeId);
+                }}
+              >
+                {t('canvasConnectFrom')}
+              </Button>
+            </div>
+          ) : null}
         </div>
+        {connection.armedFromId ? (
+          <div
+            role="status"
+            className="pointer-events-auto absolute left-3 top-3 z-10 flex items-center gap-2 rounded-md border border-primary bg-card px-2.5 py-1.5 text-xs shadow-sm"
+          >
+            <span>{t('canvasConnectPickTarget', { from: connection.armedFromId })}</span>
+            <Button type="button" variant="outline" size="xs" onClick={connection.cancel}>
+              {t('canvasConnectCancel')}
+            </Button>
+          </div>
+        ) : null}
 
         {marquee ? (
           <span
@@ -635,17 +791,17 @@ export function Canvas({
 
         {minimap ? (
           <CanvasOverview
-            positions={state.doc.positions}
+            boxes={boxes}
             viewport={viewport}
             size={size}
             selection={state.selection}
-            onCenter={viewportApi.centerOn}
+            onCenter={centerOn}
           />
         ) : null}
 
-        {!readOnly && state.doc.body.nodes.length <= 2 ? (
+        {!readOnly && state.doc.body.nodes.length === 0 ? (
           <div className="pointer-events-none absolute inset-x-0 bottom-10 flex justify-center px-6">
-            <p className="max-w-xs text-center text-sm text-muted-foreground/70">
+            <p className="max-w-xs text-center text-sm text-muted-foreground">
               {t('canvasEmptyHint')}
             </p>
           </div>

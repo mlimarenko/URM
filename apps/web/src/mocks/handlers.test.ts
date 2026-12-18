@@ -146,7 +146,7 @@ describe('mock contract isolation', () => {
       const asset = await fetch(path);
       expect(asset.headers.get('content-type')).toBe('image/svg+xml');
       expect(asset.headers.get('x-content-type-options')).toBe('nosniff');
-      expect(await asset.text()).toContain('viewBox="0 0 64 64"');
+      expect(await asset.text()).toContain('viewBox="0 0 96 96"');
     }
     const missing = await fetch('/api/branding/00000000-0000-4000-8000-000000000000/logo');
     expect(missing.status).toBe(404);

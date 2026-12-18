@@ -1,12 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { CanvasOverview } from './canvas-overview';
+import { NODE_HEIGHT, NODE_WIDTH } from './model/types';
+
+const card = { x: 0, y: 0, width: NODE_WIDTH, height: NODE_HEIGHT };
 
 /** Renders the point-and-viewport double at the fixed 800×600 overview size. */
 function renderOverview(onCenter = vi.fn()) {
   render(
     <CanvasOverview
-      positions={{ a: { x: 0, y: 0 } }}
+      boxes={{ a: card }}
       viewport={{ x: 0, y: 0, zoom: 1 }}
       size={{ width: 800, height: 600 }}
       onCenter={onCenter}
@@ -19,7 +22,7 @@ describe('CanvasOverview', () => {
   it('draws every node and the viewport rectangle', () => {
     render(
       <CanvasOverview
-        positions={{ a: { x: 0, y: 0 }, b: { x: 400, y: 0 } }}
+        boxes={{ a: card, b: { ...card, x: 400 } }}
         viewport={{ x: 0, y: 0, zoom: 1 }}
         size={{ width: 800, height: 600 }}
         onCenter={vi.fn()}

@@ -1187,7 +1187,11 @@ pub(crate) async fn execute(
     let caller = OperationCaller::from_http(&guard, name, None);
     let mut tx = state.pool.begin().await.map_err(db)?;
     let confirmed = confirm_operation(&mut tx, &state.auth, &caller, id).await?;
+    crate::wakeups::notify_dispatch(&mut tx, crate::wakeups::TOPIC_RESOURCE_OPERATIONS)
+        .await
+        .map_err(db)?;
     tx.commit().await.map_err(db)?;
+    state.wakeups.publish_dispatch(crate::wakeups::TOPIC_RESOURCE_OPERATIONS);
     Ok((StatusCode::ACCEPTED, Json(confirmed.ticket)))
 }
 

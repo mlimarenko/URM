@@ -23,6 +23,7 @@ READ_DIRECTORY_ACTIVITY = "urm.read-directory"
 PUSH_SNAPSHOT_ACTIVITY = "urm.push-snapshot"
 READ_MAILBOXES_ACTIVITY = "urm.read-mailboxes"
 PUSH_MAILBOXES_ACTIVITY = "urm.push-mailboxes"
+SYNC_SOURCE_DIRECT_ACTIVITY = "urm.sync-source-direct"
 
 #: Вид источника, у которого есть каталог людей.
 DIRECTORY_LDAP = "directory.ldap"

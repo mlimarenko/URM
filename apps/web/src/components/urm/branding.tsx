@@ -6,6 +6,9 @@ import { cacheBrandingColors } from '@/theme/branding';
 export function BrandingSync() {
   const { data } = useBranding();
   useEffect(() => {
+    for (const node of document.head.querySelectorAll('style[data-urm-branding-boot]')) {
+      node.remove();
+    }
     if (!data) return;
     cacheBrandingColors(data);
   }, [data]);

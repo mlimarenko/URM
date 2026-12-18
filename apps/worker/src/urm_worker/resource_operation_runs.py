@@ -67,24 +67,43 @@ class ResourceOperationRunActivities:
     @activity.defn(name=APPLY_RESOURCE_OPERATIONS_ACTIVITY)
     async def apply_operations(self) -> int:
         try:
-            response = await self.endpoint().request("GET", "/internal/resource-operations/pending")
-            pending = PendingOperations.model_validate(response.json())
-        except (httpx.HTTPError, ValueError):
-            raise InternalApiError("operation queue read failed") from None
-        started = 0
-        for item in pending.items:
-            try:
-                await activity.client().start_workflow(
-                    RESOURCE_OPERATION_WORKFLOW,
-                    str(item.id),
-                    id=f"resource-operation/{item.id}",
-                    task_queue=self.config.task_queue,
-                    id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
-                )
-                started += 1
-            except WorkflowAlreadyStartedError:
-                continue
-        return started
+            endpoint = self.endpoint()
+        except InternalApiError:
+            return 0
+        return await start_pending_resource_operations(
+            activity.client(), self.config, endpoint=endpoint
+        )
+
+
+async def start_pending_resource_operations(
+    client: Client,
+    config: WorkerConfig,
+    *,
+    endpoint: _Endpoint | None = None,
+) -> int:
+    if endpoint is None:
+        if config.internal_token is None:
+            return 0
+        endpoint = _Endpoint(str(config.api_url), config.internal_token)
+    try:
+        response = await endpoint.request("GET", "/internal/resource-operations/pending")
+        pending = PendingOperations.model_validate(response.json())
+    except (httpx.HTTPError, ValueError):
+        raise InternalApiError("operation queue read failed") from None
+    started = 0
+    for item in pending.items:
+        try:
+            await client.start_workflow(
+                RESOURCE_OPERATION_WORKFLOW,
+                str(item.id),
+                id=f"resource-operation/{item.id}",
+                task_queue=config.task_queue,
+                id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
+            )
+            started += 1
+        except WorkflowAlreadyStartedError:
+            continue
+    return started
 
 
 async def reconcile_resource_operation_schedule(client: Client, config: WorkerConfig) -> bool:

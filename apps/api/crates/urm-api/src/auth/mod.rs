@@ -17,12 +17,23 @@ pub(crate) mod token;
 use principal::RoleResolution;
 mod session_store;
 
-pub use claims::{UrmAdditionalClaims, UrmClient, UrmDiscoveredClient, UrmIdTokenClaims};
-pub use config::{AuthConfig, AuthConfigError, LocalAdminConfig, OidcConfig};
+pub use claims::{
+    OidcProviderAdditionalMetadata, UrmAdditionalClaims, UrmClient, UrmDiscoveredClient,
+    UrmIdTokenClaims, UrmProviderMetadata,
+};
+pub use config::{
+    AuthConfig, AuthConfigError, LocalAdminConfig, OidcConfig, TRUSTED_PROXY_CIDRS_ENV,
+    TrustedProxies,
+};
 pub use local::provision_local_admin;
 pub use session_store::PgSessionStore;
 
-use std::{error::Error, fmt};
+use std::{
+    error::Error,
+    fmt,
+    sync::RwLock,
+    time::{Duration, Instant},
+};
 
 use axum::{
     Router,
@@ -32,15 +43,16 @@ use axum::{
     routing::{get, post},
 };
 use openidconnect::{
-    AuthUrl, AuthorizationCode, ClientId, ClientSecret, CsrfToken, EmptyAdditionalProviderMetadata,
-    IssuerUrl, JsonWebKeySetUrl, Nonce, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl,
-    ResponseTypes, Scope, TokenResponse, TokenUrl,
+    AuthUrl, AuthorizationCode, ClientId, ClientSecret, CsrfToken, IssuerUrl, JsonWebKeySetUrl,
+    Nonce, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, ResponseTypes, Scope, TokenResponse,
+    TokenUrl,
     core::{
-        CoreAuthenticationFlow, CoreJwsSigningAlgorithm, CoreProviderMetadata, CoreResponseType,
+        CoreAuthenticationFlow, CoreJwsSigningAlgorithm, CoreResponseType,
         CoreSubjectIdentifierType,
     },
 };
 use serde::{Deserialize, Serialize};
+use tokio::sync::Mutex;
 use tower_sessions::Session;
 use tracing::warn;
 use utoipa::ToSchema;
@@ -71,10 +83,57 @@ pub struct AuthState {
     local_enabled: bool,
 }
 
-struct OidcState {
-    issuer: String,
+const OIDC_REFRESH_COOLDOWN: Duration = Duration::from_secs(30);
+
+struct DiscoveredOidc {
     client: UrmDiscoveredClient,
+    end_session_endpoint: Option<String>,
+    refreshed_at: Instant,
+}
+
+struct OidcState {
+    config: OidcConfig,
     http_client: openidconnect::reqwest::Client,
+    discovered: RwLock<DiscoveredOidc>,
+    refresh_lock: Mutex<()>,
+}
+
+impl OidcState {
+    fn client(&self) -> UrmDiscoveredClient {
+        self.discovered.read().expect("oidc discovery lock").client.clone()
+    }
+
+    fn end_session_endpoint(&self) -> Option<String> {
+        self.discovered.read().expect("oidc discovery lock").end_session_endpoint.clone()
+    }
+
+    async fn refresh_if_stale(&self) -> bool {
+        let stale = {
+            let guard = self.discovered.read().expect("oidc discovery lock");
+            guard.refreshed_at.elapsed() >= OIDC_REFRESH_COOLDOWN
+        };
+        if !stale {
+            return false;
+        }
+        let _refresh_guard = self.refresh_lock.lock().await;
+        let still_stale = {
+            let guard = self.discovered.read().expect("oidc discovery lock");
+            guard.refreshed_at.elapsed() >= OIDC_REFRESH_COOLDOWN
+        };
+        if !still_stale {
+            return true;
+        }
+        match discover_oidc_bundle(&self.http_client, &self.config).await {
+            Ok(bundle) => {
+                *self.discovered.write().expect("oidc discovery lock") = bundle;
+                true
+            }
+            Err(error) => {
+                warn!(error = %error, "failed to refresh OIDC discovery/JWKS metadata");
+                false
+            }
+        }
+    }
 }
 
 /// [`AuthState::discover`] failed.
@@ -89,14 +148,44 @@ impl fmt::Display for AuthDiscoveryError {
 
 impl Error for AuthDiscoveryError {}
 
+async fn discover_oidc_bundle(
+    http_client: &openidconnect::reqwest::Client,
+    config: &OidcConfig,
+) -> Result<DiscoveredOidc, AuthDiscoveryError> {
+    let issuer = IssuerUrl::new(config.issuer.clone())
+        .map_err(|error| AuthDiscoveryError(format!("{} is not a URL: {error}", config.issuer)))?;
+    let metadata = UrmProviderMetadata::discover_async(issuer, http_client)
+        .await
+        .map_err(|error| AuthDiscoveryError(format!("OIDC discovery failed: {error}")))?;
+    let end_session_endpoint = metadata.additional_metadata().end_session_endpoint.clone();
+
+    let redirect_uri = RedirectUrl::new(config.redirect_uri.clone()).map_err(|error| {
+        AuthDiscoveryError(format!("{} is not a URL: {error}", config.redirect_uri))
+    })?;
+    let client = UrmClient::from_provider_metadata(
+        metadata,
+        ClientId::new(config.client_id.clone()),
+        config.client_secret.clone().map(ClientSecret::new),
+    )
+    .set_redirect_uri(redirect_uri);
+
+    Ok(DiscoveredOidc { client, end_session_endpoint, refreshed_at: Instant::now() })
+}
+
 impl AuthState {
     /// Non-secret context for durable authorization, including out-of-session API checks.
     #[must_use]
     pub fn authorization_context(&self) -> principal::AuthorizationContext<'_> {
         principal::AuthorizationContext {
-            issuer: self.oidc.as_ref().map(|oidc| oidc.issuer.as_str()),
+            issuer: self.oidc.as_ref().map(|oidc| oidc.config.issuer.as_str()),
             local_enabled: self.local_enabled,
         }
+    }
+
+    /// Optional RP-initiated logout endpoint discovered from OIDC metadata.
+    #[must_use]
+    pub fn end_session_endpoint(&self) -> Option<String> {
+        self.oidc.as_ref().and_then(OidcState::end_session_endpoint)
     }
     /// Fetches the issuer's `OpenID` Connect Discovery document and builds the
     /// client used for the whole process lifetime.
@@ -124,24 +213,13 @@ impl AuthState {
                 AuthDiscoveryError(format!("failed to build the HTTP client: {error}"))
             })?;
 
-        let issuer = IssuerUrl::new(config.issuer.clone()).map_err(|error| {
-            AuthDiscoveryError(format!("{} is not a URL: {error}", config.issuer))
-        })?;
-        let metadata = CoreProviderMetadata::discover_async(issuer, &http_client)
-            .await
-            .map_err(|error| AuthDiscoveryError(format!("OIDC discovery failed: {error}")))?;
-
-        let redirect_uri = RedirectUrl::new(config.redirect_uri.clone()).map_err(|error| {
-            AuthDiscoveryError(format!("{} is not a URL: {error}", config.redirect_uri))
-        })?;
-        let client = UrmClient::from_provider_metadata(
-            metadata,
-            ClientId::new(config.client_id.clone()),
-            Some(ClientSecret::new(config.client_secret.clone())),
-        )
-        .set_redirect_uri(redirect_uri);
-
-        Ok(OidcState { issuer: config.issuer.clone(), client, http_client })
+        let bundle = discover_oidc_bundle(&http_client, config).await?;
+        Ok(OidcState {
+            config: config.clone(),
+            http_client,
+            discovered: RwLock::new(bundle),
+            refresh_lock: Mutex::new(()),
+        })
     }
 
     /// Builds an [`AuthState`] whose client is never discovered against a
@@ -151,7 +229,7 @@ impl AuthState {
     #[doc(hidden)]
     #[must_use]
     pub fn stub() -> Self {
-        let metadata = CoreProviderMetadata::new(
+        let metadata = UrmProviderMetadata::new(
             IssuerUrl::new("http://oidc.invalid".to_owned()).expect("a static URL literal parses"),
             AuthUrl::new("http://oidc.invalid/authorize".to_owned())
                 .expect("a static URL literal parses"),
@@ -160,7 +238,7 @@ impl AuthState {
             vec![ResponseTypes::new(vec![CoreResponseType::Code])],
             vec![CoreSubjectIdentifierType::Public],
             vec![CoreJwsSigningAlgorithm::RsaSsaPssSha256],
-            EmptyAdditionalProviderMetadata {},
+            OidcProviderAdditionalMetadata::default(),
         )
         .set_token_endpoint(Some(
             TokenUrl::new("http://oidc.invalid/token".to_owned())
@@ -179,9 +257,22 @@ impl AuthState {
 
         Self {
             oidc: Some(OidcState {
-                issuer: "http://oidc.invalid".into(),
-                client,
+                config: OidcConfig {
+                    issuer: "http://oidc.invalid".into(),
+                    client_id: "stub".into(),
+                    client_secret: Some("stub".into()),
+                    redirect_uri: "http://oidc.invalid/callback".into(),
+                    scopes: vec!["profile".into(), "email".into()],
+                    groups_claim: "groups".into(),
+                    display_name_claim: "preferred_username".into(),
+                },
                 http_client: openidconnect::reqwest::Client::new(),
+                discovered: RwLock::new(DiscoveredOidc {
+                    client,
+                    end_session_endpoint: None,
+                    refreshed_at: Instant::now(),
+                }),
+                refresh_lock: Mutex::new(()),
             }),
             local_enabled: false,
         }
@@ -189,8 +280,8 @@ impl AuthState {
 }
 
 /// Mounts the `/api/auth/*` routes onto `router`.
-pub(crate) fn router() -> Router<AppState> {
-    let login_limiter = rate_limit::LoginRateLimiter::new();
+pub(crate) fn router(trusted_proxies: TrustedProxies) -> Router<AppState> {
+    let login_limiter = rate_limit::LoginRateLimiter::new(trusted_proxies.clone());
     Router::new()
         .route(
             "/api/auth/login",
@@ -200,7 +291,7 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/auth/callback", get(callback))
         .route("/api/auth/logout", post(logout).layer(axum::extract::DefaultBodyLimit::max(2048)))
         .route("/api/auth/me", get(me))
-        .merge(local::router())
+        .merge(local::router(trusted_proxies))
 }
 
 /// Starts the login flow: generates PKCE/CSRF/nonce, stashes them in the
@@ -224,17 +315,16 @@ pub(crate) async fn login(
     let oidc = state.auth.oidc.as_ref().ok_or(AuthError::MethodUnavailable)?;
     let (pkce_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
 
-    let (auth_url, csrf_token, nonce) = oidc
-        .client
-        .authorize_url(
-            CoreAuthenticationFlow::AuthorizationCode,
-            CsrfToken::new_random,
-            Nonce::new_random,
-        )
-        .add_scope(Scope::new("profile".to_owned()))
-        .add_scope(Scope::new("email".to_owned()))
-        .set_pkce_challenge(pkce_challenge)
-        .url();
+    let client = oidc.client();
+    let mut auth_request = client.authorize_url(
+        CoreAuthenticationFlow::AuthorizationCode,
+        CsrfToken::new_random,
+        Nonce::new_random,
+    );
+    for scope in &oidc.config.scopes {
+        auth_request = auth_request.add_scope(Scope::new(scope.clone()));
+    }
+    let (auth_url, csrf_token, nonce) = auth_request.set_pkce_challenge(pkce_challenge).url();
 
     session
         .insert(SESSION_OIDC_CSRF, csrf_token.secret())
@@ -327,8 +417,8 @@ pub(crate) async fn callback(
     // this same session row until it expires.
     session.save().await.map_err(|error| AuthError::Session(error.to_string()))?;
 
-    let token_response = oidc
-        .client
+    let client = oidc.client();
+    let token_response = client
         .exchange_code(AuthorizationCode::new(code))
         .map_err(|error| AuthError::TokenExchange(error.to_string()))?
         .set_pkce_verifier(PkceCodeVerifier::new(pkce_verifier))
@@ -337,16 +427,26 @@ pub(crate) async fn callback(
         .map_err(|error| AuthError::TokenExchange(error.to_string()))?;
 
     let id_token = token_response.id_token().ok_or(AuthError::MissingIdToken)?;
-    let verifier = oidc.client.id_token_verifier();
-    let claims = id_token
-        .claims(&verifier, &nonce)
-        .map_err(|_| AuthError::ClaimsVerification("verified token rejected".into()))?;
+    let initial_claims = {
+        let verifier = client.id_token_verifier();
+        id_token.claims(&verifier, &nonce).cloned()
+    };
+    let claims = match initial_claims {
+        Ok(claims) => claims,
+        Err(_) if oidc.refresh_if_stale().await => {
+            let refreshed_client = oidc.client();
+            let verifier = refreshed_client.id_token_verifier();
+            id_token
+                .claims(&verifier, &nonce)
+                .map_err(|_| AuthError::ClaimsVerification("verified token rejected".into()))?
+                .clone()
+        }
+        Err(_) => return Err(AuthError::ClaimsVerification("verified token rejected".into())),
+    };
 
     let subject = claims.subject().as_str().to_owned();
-    let display_name = claims
-        .preferred_username()
-        .map_or_else(|| subject.clone(), |username| username.as_str().to_owned());
-    let groups = claims.additional_claims().groups.clone();
+    let display_name = resolve_display_name(&claims, &oidc.config.display_name_claim, &subject);
+    let groups = claims.additional_claims().extract_groups(&oidc.config.groups_claim);
 
     let principal_id = principal::record_oidc_evidence(
         &state.pool,
@@ -362,6 +462,32 @@ pub(crate) async fn callback(
     start_session(&session, principal_id, None).await?;
 
     Ok(Redirect::to("/"))
+}
+
+fn resolve_display_name(claims: &UrmIdTokenClaims, claim_name: &str, subject: &str) -> String {
+    let from_claim = |name: &str| -> Option<String> {
+        match name {
+            "preferred_username" => {
+                claims.preferred_username().map(|value| value.as_str().to_owned())
+            }
+            "name" => claims
+                .name()
+                .and_then(|localized| localized.get(None))
+                .map(|value| value.as_str().to_owned()),
+            "email" => claims.email().map(|value| value.as_str().to_owned()),
+            _ => claims.additional_claims().extract_string_claim(name),
+        }
+    };
+    from_claim(claim_name)
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| claims.preferred_username().map(|value| value.as_str().to_owned()))
+        .or_else(|| {
+            claims
+                .name()
+                .and_then(|localized| localized.get(None))
+                .map(|value| value.as_str().to_owned())
+        })
+        .unwrap_or_else(|| subject.to_owned())
 }
 
 async fn start_session(

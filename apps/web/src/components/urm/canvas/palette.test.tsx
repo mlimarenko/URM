@@ -96,7 +96,9 @@ it('adds a subflow by keyboard and exposes its drag payload', async () => {
   const transfer = dragTransfer();
   fireEvent.dragStart(button, { dataTransfer: transfer });
   expect(transfer.store.get(BLOCK_DRAG_TYPE)).toBe('{"kind":"subflow"}');
-  expect(screen.queryByRole('button', { name: 'Согласование' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Согласование' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Параллель' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Слияние' })).toBeInTheDocument();
 });
 
 it('disables subflow addition in read-only mode', async () => {

@@ -5,12 +5,7 @@ import { ZOOM_STEP, type CanvasViewportApi } from './use-canvas-viewport';
 
 export type ArrowDirection = 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown';
 
-/**
- * Nearest node in one of the four directions, judged from node top-left
- * corners. A candidate must sit in the direction's half-plane and stay no
- * further sideways than forward (a roughly 90° cone), so arrows never jump
- * diagonally across the graph.
- */
+/** A wide fork may have only diagonal successors in the requested direction. */
 export function findNodeInDirection(
   positions: Readonly<Record<string, Point>>,
   fromId: string,
@@ -40,8 +35,7 @@ export function findNodeInDirection(
       cross = dx;
     }
     if (primary <= 0) continue;
-    if (Math.abs(cross) > primary) continue;
-    const score = primary + Math.abs(cross) * 0.5;
+    const score = primary + Math.abs(cross) * 0.75;
     if (score < bestScore) {
       bestScore = score;
       best = id;
@@ -52,6 +46,8 @@ export function findNodeInDirection(
 
 export interface CanvasKeyboardOptions {
   state: EditorState;
+  positions: Readonly<Record<string, Point>>;
+  onFit: () => void;
   dispatch: Dispatch<EditorAction>;
   viewport: CanvasViewportApi;
   readOnly?: boolean | undefined;
@@ -76,6 +72,8 @@ interface KeyContext {
   mod: boolean;
   dispatch: Dispatch<EditorAction>;
   state: EditorState;
+  positions: Readonly<Record<string, Point>>;
+  onFit: () => void;
   viewport: CanvasViewportApi;
   readOnly: boolean;
   focusedId: string | null;
@@ -91,6 +89,7 @@ type KeyHandler = (context: KeyContext) => boolean;
 function handleHistory(context: KeyContext): boolean {
   const key = context.event.key;
   if (!context.mod || (key !== 'z' && key !== 'Z')) return false;
+  if (context.readOnly) return true;
   context.event.preventDefault();
   context.dispatch({ type: context.event.shiftKey ? 'redo' : 'undo' });
   return true;
@@ -148,7 +147,7 @@ function handleZoom(context: KeyContext): boolean {
   }
   if (key === '0') {
     context.event.preventDefault();
-    context.viewport.fitToContent(context.state.doc.positions);
+    context.onFit();
     return true;
   }
   return false;
@@ -174,7 +173,10 @@ function nudgeIds(nodeIds: readonly string[], focusedId: string | null): string[
 
 function nudgeSelection(context: KeyContext, key: ArrowDirection): void {
   if (context.readOnly) return;
-  const ids = nudgeIds(context.state.selection.nodeIds, context.focusedId);
+  const ids = nudgeIds(
+    context.state.selection.nodeIds,
+    context.focusedId ?? context.state.doc.body.start,
+  );
   if (ids.length === 0) return;
   const { dx, dy } = nudgeDelta(key);
   context.dispatch({ type: 'moveNodes', ids, dx, dy, phase: 'begin' });
@@ -190,7 +192,7 @@ function handleArrows(context: KeyContext): boolean {
     return true;
   }
   const current = context.focusedId ?? context.state.doc.body.start;
-  const next = findNodeInDirection(context.state.doc.positions, current, key);
+  const next = findNodeInDirection(context.positions, current, key);
   if (next) {
     context.setFocusedId(next);
     context.onNavigateNode(next);
@@ -216,6 +218,8 @@ const KEY_HANDLERS: readonly KeyHandler[] = [
  */
 export function useCanvasKeyboard({
   state,
+  positions,
+  onFit,
   dispatch,
   viewport,
   readOnly = false,
@@ -229,12 +233,18 @@ export function useCanvasKeyboard({
 
   const onKeyDown = useCallback(
     (event: KeyboardEvent) => {
-      if (isTextTarget(event.target)) return;
+      if (
+        isTextTarget(event.target) ||
+        (event.target instanceof Element && event.target.closest('[role="search"]'))
+      )
+        return;
       const context: KeyContext = {
         event,
         mod: event.ctrlKey || event.metaKey,
         dispatch,
         state,
+        positions,
+        onFit,
         viewport,
         readOnly,
         focusedId,
@@ -247,7 +257,18 @@ export function useCanvasKeyboard({
         if (handler(context)) return;
       }
     },
-    [dispatch, focusedId, onEscape, onNavigateNode, onOpenSearch, readOnly, state, viewport],
+    [
+      dispatch,
+      focusedId,
+      onEscape,
+      onFit,
+      onNavigateNode,
+      onOpenSearch,
+      positions,
+      readOnly,
+      state,
+      viewport,
+    ],
   );
 
   return { focusedId, setFocusedId: setStoredFocusedId, onKeyDown };

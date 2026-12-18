@@ -28,15 +28,20 @@ visible after new verified claims; the API does not continuously poll the IdP.
 Loss of the initiator's authority may fail a waiting form. Restoring authority
 does not resume a run that already terminated.
 
-Local-only mode requires every `URM_OIDC_*` variable to be absent from the API
-environment; a partially configured authentication method blocks startup.
+Local-only mode requires every `URM_OIDC_*` variable to be absent or blank in the
+API environment; a partially configured authentication method blocks startup.
+OIDC supports confidential clients and public PKCE clients without
+`URM_OIDC_CLIENT_SECRET`, custom scopes (`URM_OIDC_SCOPES`), dotted claim paths
+(`URM_OIDC_GROUPS_CLAIM`, `URM_OIDC_DISPLAY_NAME_CLAIM`), and automatic JWKS/discovery
+refresh on key rotation.
 The local administrator password is 16–256 UTF-8 bytes and the username is
 1–64 allowed ASCII characters. The API stores an Argon2id hash. Changing the
 name or password, or removing both settings, revokes local sessions while
 retaining principals for history and audit. Local login and logout use a CSRF
-challenge from `GET /api/auth/csrf`. Behind a shared proxy/NAT, the local-login
-limit applies to the TCP peer; a client-supplied `X-Forwarded-For` does not
-increase it.
+challenge from `GET /api/auth/csrf`. Login rate limits use the TCP peer IP unless
+the peer matches `URM_TRUSTED_PROXY_CIDRS`, in which case the rightmost untrusted
+`X-Forwarded-For` entry is used (and `X-Forwarded-Proto: https` enables HSTS even
+when `URM_SESSION_COOKIE_SECURE` is `false`).
 
 A managed operation needs its permission and an explicit scope grant for its
 type, operation and target. Moves check the destination container separately.

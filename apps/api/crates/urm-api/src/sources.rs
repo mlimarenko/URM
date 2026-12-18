@@ -10,7 +10,10 @@
 
 pub(crate) mod providers;
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, OnceLock, RwLock},
+};
 
 use axum::{
     Json, Router,
@@ -337,9 +340,38 @@ pub(crate) fn source_allows_writes(config: &Value) -> bool {
 }
 
 pub(crate) struct CapabilityCatalog {
-    validators: HashMap<String, Validator>,
+    validators: HashMap<String, Arc<Validator>>,
     /// Config validators for providers with managed group grant and revoke descriptors.
-    membership_validators: HashMap<String, Validator>,
+    membership_validators: HashMap<String, Arc<Validator>>,
+}
+
+const VALIDATOR_CACHE_LIMIT: usize = 256;
+
+#[derive(Hash, PartialEq, Eq)]
+struct ValidatorCacheKey {
+    schema: String,
+    secrets: Vec<String>,
+}
+
+fn cached_validator(schema: &Value, secret_names: &HashSet<String>) -> Result<Arc<Validator>, ()> {
+    static CACHE: OnceLock<RwLock<HashMap<ValidatorCacheKey, Arc<Validator>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    let mut secrets: Vec<String> = secret_names.iter().cloned().collect();
+    secrets.sort_unstable();
+    let key = ValidatorCacheKey { schema: schema.to_string(), secrets };
+    if let Ok(guard) = cache.read()
+        && let Some(found) = guard.get(&key)
+    {
+        return Ok(Arc::clone(found));
+    }
+    let compiled = Arc::new(providers::build_validator(schema, secret_names.clone())?);
+    if let Ok(mut guard) = cache.write() {
+        if guard.len() >= VALIDATOR_CACHE_LIMIT {
+            guard.clear();
+        }
+        guard.insert(key, Arc::clone(&compiled));
+    }
+    Ok(compiled)
 }
 
 #[cfg_attr(test, derive(Clone))]
@@ -442,7 +474,7 @@ impl CapabilityCatalog {
 fn membership_validators(
     providers: &HashMap<String, Vec<RegisteredProvider>>,
     secret_names: &HashSet<String>,
-) -> HashMap<String, Validator> {
+) -> HashMap<String, Arc<Validator>> {
     providers
         .iter()
         .filter_map(|(kind, manifests)| {
@@ -458,9 +490,7 @@ fn membership_validators(
             {
                 return None;
             }
-            providers::build_validator(schema, secret_names.clone())
-                .ok()
-                .map(|validator| (kind.clone(), validator))
+            cached_validator(schema, secret_names).ok().map(|validator| (kind.clone(), validator))
         })
         .collect()
 }
@@ -469,7 +499,7 @@ fn validators_for_packages(
     providers: &HashMap<String, Vec<RegisteredProvider>>,
     packages: &HashSet<String>,
     secret_names: &HashSet<String>,
-) -> HashMap<String, Validator> {
+) -> HashMap<String, Arc<Validator>> {
     providers
         .iter()
         .filter_map(|(kind, manifests)| {
@@ -479,9 +509,7 @@ fn validators_for_packages(
             if !packages.contains(package) {
                 return None;
             }
-            providers::build_validator(schema, secret_names.clone())
-                .ok()
-                .map(|validator| (kind.clone(), validator))
+            cached_validator(schema, secret_names).ok().map(|validator| (kind.clone(), validator))
         })
         .collect()
 }
@@ -902,7 +930,11 @@ pub(crate) async fn request_source_sync(
     insert_audit_event(&mut tx, guard.principal_id, "source.sync_requested", &name)
         .await
         .map_err(|error| SourcesError::Database(error.to_string()))?;
+    crate::wakeups::notify_dispatch(&mut tx, crate::wakeups::TOPIC_SYNC_REQUESTS)
+        .await
+        .map_err(|error| SourcesError::Database(error.to_string()))?;
     tx.commit().await.map_err(|error| SourcesError::Database(error.to_string()))?;
+    state.wakeups.publish_dispatch(crate::wakeups::TOPIC_SYNC_REQUESTS);
 
     Ok((StatusCode::ACCEPTED, Json(SourceSyncRequest { sync_requested_at })))
 }

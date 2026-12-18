@@ -1,6 +1,8 @@
 import { useRef, type ReactNode } from 'react';
 import {
+  CheckCircle2,
   LayoutGrid,
+  List,
   Map,
   Maximize,
   MoreHorizontal,
@@ -9,6 +11,7 @@ import {
   Save,
   Search,
   Undo2,
+  Workflow,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -36,6 +39,9 @@ export interface CanvasToolbarProps {
   onUndo: () => void;
   onRedo: () => void;
   onToggleMinimap: () => void;
+  viewMode?: 'diagram' | 'list' | undefined;
+  onToggleViewMode?: ((mode: 'diagram' | 'list') => void) | undefined;
+  onValidate?: (() => void) | undefined;
   onOpenSearch?: (() => void) | undefined;
   onOpenPalette?: (() => void) | undefined;
   onSave?: (() => void) | undefined;
@@ -59,6 +65,7 @@ function IconButton({
           type="button"
           variant="ghost"
           size="icon"
+          className="max-lg:size-[44px]"
           aria-label={label}
           disabled={disabled}
           onClick={onClick}
@@ -91,6 +98,45 @@ export function CanvasHistoryControls({
 }
 
 /** Canvas chrome: zoom, fit, auto-layout, history and minimap controls. */
+export function CanvasViewModeToggle({
+  viewMode,
+  onChange,
+}: Readonly<{ viewMode: 'diagram' | 'list'; onChange: (mode: 'diagram' | 'list') => void }>) {
+  const t = useText();
+  return (
+    <div
+      role="group"
+      aria-label={t('canvasViewDiagram')}
+      className="inline-flex rounded-md border border-border p-0.5"
+    >
+      <Button
+        type="button"
+        variant={viewMode === 'diagram' ? 'secondary' : 'ghost'}
+        size="xs"
+        aria-pressed={viewMode === 'diagram'}
+        onClick={() => {
+          onChange('diagram');
+        }}
+      >
+        <Workflow className="size-3.5" aria-hidden="true" />
+        {t('canvasViewDiagram')}
+      </Button>
+      <Button
+        type="button"
+        variant={viewMode === 'list' ? 'secondary' : 'ghost'}
+        size="xs"
+        aria-pressed={viewMode === 'list'}
+        onClick={() => {
+          onChange('list');
+        }}
+      >
+        <List className="size-3.5" aria-hidden="true" />
+        {t('canvasViewList')}
+      </Button>
+    </div>
+  );
+}
+
 export function CanvasToolbar({
   zoom,
   canUndo,
@@ -105,16 +151,20 @@ export function CanvasToolbar({
   onUndo,
   onRedo,
   onToggleMinimap,
+  viewMode = 'diagram',
+  onToggleViewMode,
+  onValidate,
   onOpenSearch,
   onOpenPalette,
   onSave,
 }: Readonly<CanvasToolbarProps>) {
   const t = useText();
   const searchAfterMenuClose = useRef(false);
+  const tools = useRef<HTMLButtonElement>(null);
   return (
     <div
       data-testid="canvas-toolbar"
-      className="flex min-h-12 shrink-0 flex-wrap items-center gap-1 border-b border-border bg-card px-2 py-1"
+      className="flex min-h-12 shrink-0 flex-wrap items-center gap-1 border-b border-border bg-card px-2 py-1 max-sm:gap-0 max-sm:px-1"
     >
       <IconButton label={t('canvasZoomOut')} onClick={onZoomOut}>
         <ZoomOut className="size-4" aria-hidden="true" />
@@ -125,11 +175,11 @@ export function CanvasToolbar({
       <IconButton label={t('canvasZoomIn')} onClick={onZoomIn}>
         <ZoomIn className="size-4" aria-hidden="true" />
       </IconButton>
-      <span className="mx-0.5 h-5 w-px bg-border" aria-hidden="true" />
+      <span className="mx-0.5 hidden h-5 w-px bg-border sm:block" aria-hidden="true" />
       <IconButton label={t('canvasFit')} onClick={onFit}>
         <Maximize className="size-4" aria-hidden="true" />
       </IconButton>
-      <span className="mx-0.5 h-5 w-px bg-border" aria-hidden="true" />
+      <span className="mx-0.5 hidden h-5 w-px bg-border sm:block" aria-hidden="true" />
       {!readOnly ? (
         <CanvasHistoryControls
           canUndo={canUndo && !editingLocked}
@@ -140,7 +190,14 @@ export function CanvasToolbar({
       ) : null}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button type="button" variant="ghost" size="sm" aria-label={t('canvasTools')}>
+          <Button
+            ref={tools}
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="max-lg:size-[44px] max-lg:min-h-[44px] max-lg:p-0"
+            aria-label={t('canvasTools')}
+          >
             <MoreHorizontal className="size-4" aria-hidden="true" />
             <span className="hidden lg:inline">{t('canvasTools')}</span>
           </Button>
@@ -152,6 +209,7 @@ export function CanvasToolbar({
             searchAfterMenuClose.current = false;
             // Opening after dismissal keeps Radix from reclaiming the search input's focus.
             event.preventDefault();
+            tools.current?.focus({ preventScroll: true });
             onOpenSearch?.();
           }}
         >
@@ -174,11 +232,26 @@ export function CanvasToolbar({
           ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
-      <div className="ml-auto flex items-center gap-0.5">
+      <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1 [&>button]:h-auto [&>button]:min-h-8 [&>button]:max-w-full [&>button]:wrap-anywhere [&>button]:whitespace-normal">
         {readOnly ? (
           <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
             {t('canvasReadOnly')}
           </span>
+        ) : null}
+        {onToggleViewMode ? (
+          <CanvasViewModeToggle viewMode={viewMode} onChange={onToggleViewMode} />
+        ) : null}
+        {!readOnly && onValidate ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={editingLocked}
+            onClick={onValidate}
+          >
+            <CheckCircle2 className="size-4" aria-hidden="true" />
+            {t('canvasValidate')}
+          </Button>
         ) : null}
         {!readOnly && onOpenPalette ? (
           <Button

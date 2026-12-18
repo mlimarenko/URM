@@ -103,8 +103,15 @@ async def test_secret_output_is_owned_by_the_opened_phase_step_and_temporal_atte
     monkeypatch.setattr(template_activities, "close_journal_attempt", close)
     monkeypatch.setattr(template_activities, "report_step_tools", ignore)
     monkeypatch.setattr(template_activities, "report_step_logs", ignore)
-    monkeypatch.setattr(template_activities, "_pinned_action", lambda _request: spec)
-    monkeypatch.setattr(template_activities, "_pinned_undo", lambda _expected: spec)
+
+    async def _fake_pinned_action(_request: ExecuteActionInput) -> ActionSpec:
+        return spec
+
+    async def _fake_pinned_undo(_expected: ActionExecutable) -> ActionSpec:
+        return spec
+
+    monkeypatch.setattr(template_activities, "_pinned_action_async", _fake_pinned_action)
+    monkeypatch.setattr(template_activities, "_pinned_undo_async", _fake_pinned_undo)
     monkeypatch.setenv("URM_INTERNAL_WORKER_TOKEN", "token")
     request = ExecuteActionInput(
         occurrence=1,
@@ -184,8 +191,15 @@ async def test_action_and_compensation_constructors_resume_the_durable_artifact_
     monkeypatch.setattr(template_activities, "close_journal_attempt", close)
     monkeypatch.setattr(template_activities, "report_step_tools", post)
     monkeypatch.setattr(template_activities, "report_step_logs", close)
-    monkeypatch.setattr(template_activities, "_pinned_action", lambda _request: spec)
-    monkeypatch.setattr(template_activities, "_pinned_undo", lambda _expected: spec)
+
+    async def _fake_pinned_action(_request: ExecuteActionInput) -> ActionSpec:
+        return spec
+
+    async def _fake_pinned_undo(_expected: ActionExecutable) -> ActionSpec:
+        return spec
+
+    monkeypatch.setattr(template_activities, "_pinned_action_async", _fake_pinned_action)
+    monkeypatch.setattr(template_activities, "_pinned_undo_async", _fake_pinned_undo)
     monkeypatch.setenv("URM_INTERNAL_WORKER_TOKEN", "token")
     request = ExecuteActionInput(
         occurrence=1,

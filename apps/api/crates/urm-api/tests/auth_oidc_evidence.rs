@@ -69,8 +69,11 @@ impl Provider {
             oidc: Some(OidcConfig {
                 issuer: self.issuer.clone(),
                 client_id: "test-client".into(),
-                client_secret: self.secret.clone(),
+                client_secret: Some(self.secret.clone()),
                 redirect_uri: "http://api.invalid/api/auth/callback".into(),
+                scopes: vec!["profile".into(), "email".into()],
+                groups_claim: "groups".into(),
+                display_name_claim: "preferred_username".into(),
             }),
             local_admin: None,
             session_key: key.clone(),

@@ -1020,10 +1020,13 @@ function ScalarSlot<Data extends object>({
     title: string;
     label: ReactNode;
     help: ReactNode;
-    helpId: string;
+    helpId: string | undefined;
   }
 >): ReactNode {
   const externalAttributes = fieldAttributes?.(path);
+  const describedBy = [helpId, externalAttributes?.['aria-describedby']]
+    .filter(Boolean)
+    .join(' ');
   const wide = !fieldDecoration && isWideField(name, field);
   const scalar = (
     <ScalarField
@@ -1039,9 +1042,7 @@ function ScalarSlot<Data extends object>({
         'aria-required': required,
         'aria-invalid': attempted && required && missing,
         ...externalAttributes,
-        'aria-describedby': [helpId, externalAttributes?.['aria-describedby']]
-          .filter(Boolean)
-          .join(' '),
+        'aria-describedby': describedBy || undefined,
         'data-form-field': name,
       }}
       onChange={onChange}
@@ -1091,6 +1092,7 @@ function Field<Data extends object>({
   const title = isFormRuntime ? humanizeFieldTitle(rawTitle, name) : rawTitle;
   const description = fieldDescription(field);
   const missing = fieldMissing(field, value);
+  const hasHelp = Boolean(description || (required && attempted && missing));
   const label = <FieldLabel title={title} required={required} />;
   const help = (
     <FieldHelp
@@ -1150,7 +1152,7 @@ function Field<Data extends object>({
       title={title}
       label={label}
       help={help}
-      helpId={helpId}
+      helpId={hasHelp ? helpId : undefined}
     />
   );
 }

@@ -81,6 +81,7 @@ from urm_worker.sync_contract import (
     READ_DIRECTORY_ACTIVITY,
     READ_MAILBOXES_ACTIVITY,
     SYNC_REQUESTS_WORKFLOW,
+    SYNC_SOURCE_DIRECT_ACTIVITY,
     SYNC_SOURCE_WORKFLOW,
     MailboxBatch,
     SourceReadInput,
@@ -262,92 +263,111 @@ class SyncSource:
             )
             raise
         try:
-            source = await _execute_step(
-                steps,
-                True,
-                LOAD_SOURCE_ACTIVITY,
-                lambda: workflow.execute_activity(
-                    LOAD_SOURCE_ACTIVITY,
-                    source_id,
-                    result_type=SourceRecord,
-                    start_to_close_timeout=ACTIVITY_TIMEOUT,
-                    retry_policy=_RETRY_POLICY,
-                ),
-                lambda record: record.kind,
-            )
-            if source.kind == MAIL_STALWART:
-                batch = await _execute_step(
-                    steps,
-                    False,
-                    READ_MAILBOXES_ACTIVITY,
-                    lambda: workflow.execute_activity(
-                        READ_MAILBOXES_ACTIVITY,
-                        SourceReadInput(
-                            source=source,
-                            node_id=READ_MAILBOXES_ACTIVITY,
-                            max_attempts=_RETRY_POLICY.maximum_attempts,
-                        ),
-                        result_type=MailboxBatch,
-                        start_to_close_timeout=ACTIVITY_TIMEOUT,
-                        retry_policy=_RETRY_POLICY,
-                    ),
-                    lambda record: f"mailboxes={len(record.mailboxes)}",
-                )
+            if workflow.patched("urm-chunked-sync-v1"):
                 pushed = await _execute_step(
                     steps,
                     True,
-                    PUSH_MAILBOXES_ACTIVITY,
+                    SYNC_SOURCE_DIRECT_ACTIVITY,
                     lambda: workflow.execute_activity(
-                        PUSH_MAILBOXES_ACTIVITY,
-                        batch,
+                        SYNC_SOURCE_DIRECT_ACTIVITY,
+                        source_id,
                         result_type=SyncResult,
                         start_to_close_timeout=ACTIVITY_TIMEOUT,
                         retry_policy=_RETRY_POLICY,
-                    ),
-                    lambda record: f"mailboxes={record.mailboxes}",
-                )
-            elif source.kind == DIRECTORY_LDAP:
-                batch = await _execute_step(
-                    steps,
-                    False,
-                    READ_DIRECTORY_ACTIVITY,
-                    lambda: workflow.execute_activity(
-                        READ_DIRECTORY_ACTIVITY,
-                        SourceReadInput(
-                            source=source,
-                            node_id=READ_DIRECTORY_ACTIVITY,
-                            max_attempts=_RETRY_POLICY.maximum_attempts,
-                        ),
-                        result_type=SyncBatch,
-                        start_to_close_timeout=ACTIVITY_TIMEOUT,
-                        retry_policy=_RETRY_POLICY,
-                    ),
-                    lambda record: (
-                        f"accounts={len(record.accounts)}, groups={len(record.groups)}, "
-                        f"memberships={len(record.memberships)}"
-                    ),
-                )
-                pushed = await _execute_step(
-                    steps,
-                    True,
-                    PUSH_SNAPSHOT_ACTIVITY,
-                    lambda: workflow.execute_activity(
-                        PUSH_SNAPSHOT_ACTIVITY,
-                        batch,
-                        result_type=SyncResult,
-                        start_to_close_timeout=ACTIVITY_TIMEOUT,
-                        retry_policy=_RETRY_POLICY,
+                        heartbeat_timeout=timedelta(minutes=2),
                     ),
                     lambda record: (
                         f"accounts={record.accounts}, groups={record.groups}, "
-                        f"memberships={record.memberships}"
+                        f"memberships={record.memberships}, mailboxes={record.mailboxes}"
                     ),
                 )
             else:
-                # Расписание заводится только видам из ``SYNCABLE_KINDS``,
-                # поэтому штатный запуск сюда не приводит; явный пустой итог
-                # вместо чтения каталога, которое такому источнику не подходит.
-                pushed = SyncResult()
+                source = await _execute_step(
+                    steps,
+                    True,
+                    LOAD_SOURCE_ACTIVITY,
+                    lambda: workflow.execute_activity(
+                        LOAD_SOURCE_ACTIVITY,
+                        source_id,
+                        result_type=SourceRecord,
+                        start_to_close_timeout=ACTIVITY_TIMEOUT,
+                        retry_policy=_RETRY_POLICY,
+                    ),
+                    lambda record: record.kind,
+                )
+                if source.kind == MAIL_STALWART:
+                    batch = await _execute_step(
+                        steps,
+                        False,
+                        READ_MAILBOXES_ACTIVITY,
+                        lambda: workflow.execute_activity(
+                            READ_MAILBOXES_ACTIVITY,
+                            SourceReadInput(
+                                source=source,
+                                node_id=READ_MAILBOXES_ACTIVITY,
+                                max_attempts=_RETRY_POLICY.maximum_attempts,
+                            ),
+                            result_type=MailboxBatch,
+                            start_to_close_timeout=ACTIVITY_TIMEOUT,
+                            retry_policy=_RETRY_POLICY,
+                        ),
+                        lambda record: f"mailboxes={len(record.mailboxes)}",
+                    )
+                    pushed = await _execute_step(
+                        steps,
+                        True,
+                        PUSH_MAILBOXES_ACTIVITY,
+                        lambda: workflow.execute_activity(
+                            PUSH_MAILBOXES_ACTIVITY,
+                            batch,
+                            result_type=SyncResult,
+                            start_to_close_timeout=ACTIVITY_TIMEOUT,
+                            retry_policy=_RETRY_POLICY,
+                        ),
+                        lambda record: f"mailboxes={record.mailboxes}",
+                    )
+                elif source.kind == DIRECTORY_LDAP:
+                    batch = await _execute_step(
+                        steps,
+                        False,
+                        READ_DIRECTORY_ACTIVITY,
+                        lambda: workflow.execute_activity(
+                            READ_DIRECTORY_ACTIVITY,
+                            SourceReadInput(
+                                source=source,
+                                node_id=READ_DIRECTORY_ACTIVITY,
+                                max_attempts=_RETRY_POLICY.maximum_attempts,
+                            ),
+                            result_type=SyncBatch,
+                            start_to_close_timeout=ACTIVITY_TIMEOUT,
+                            retry_policy=_RETRY_POLICY,
+                        ),
+                        lambda record: (
+                            f"accounts={len(record.accounts)}, groups={len(record.groups)}, "
+                            f"memberships={len(record.memberships)}"
+                        ),
+                    )
+                    pushed = await _execute_step(
+                        steps,
+                        True,
+                        PUSH_SNAPSHOT_ACTIVITY,
+                        lambda: workflow.execute_activity(
+                            PUSH_SNAPSHOT_ACTIVITY,
+                            batch,
+                            result_type=SyncResult,
+                            start_to_close_timeout=ACTIVITY_TIMEOUT,
+                            retry_policy=_RETRY_POLICY,
+                        ),
+                        lambda record: (
+                            f"accounts={record.accounts}, groups={record.groups}, "
+                            f"memberships={record.memberships}"
+                        ),
+                    )
+                else:
+                    # Расписание заводится только видам из ``SYNCABLE_KINDS``,
+                    # поэтому штатный запуск сюда не приводит; явный пустой итог
+                    # вместо чтения каталога, которое такому источнику не подходит.
+                    pushed = SyncResult()
         except Exception as error:
             await _report_run(
                 RunReport(

@@ -377,20 +377,19 @@ function PreflightIssuesBlock({
   schema,
   issues,
 }: Readonly<{ schema: RunForm['schema']; issues: readonly PreflightIssue[] }>) {
+  const t = useText();
   if (issues.length === 0) return null;
   return (
     <div
       role="alert"
       className="rounded-md border border-danger/30 bg-danger/5 p-3 text-xs text-danger"
     >
-      <p className="font-medium">Проверка не пройдена</p>
+      <p className="font-medium">{t('launchCheckFailedTitle')}</p>
       <ul className="mt-1 space-y-0.5">
         {issues.map((issue) => (
           <li key={`${issue.field}-${issue.code}`}>
             {formFieldTitle(schema, issue.field)}:{' '}
-            {issue.code === 'account_login'
-              ? 'логин уже занят в каталоге'
-              : 'адрес почты уже занят'}
+            {t(issue.code === 'account_login' ? 'launchCheckLoginTaken' : 'launchCheckEmailTaken')}
           </li>
         ))}
       </ul>
@@ -413,21 +412,22 @@ function ContextTargetPicker({
   schema: RunForm['schema'];
   onBind: (field: string, value: unknown) => void;
 }>) {
+  const t = useText();
   return (
     <fieldset className="flex flex-col gap-2">
       <legend>
         {contextChoice(
           kind,
-          'В какое поле подставить выбранного человека?',
-          'В какое поле подставить выбранный объект?',
+          t('launchContextPickPersonPrompt'),
+          t('launchContextPickObjectPrompt'),
         )}
       </legend>
       {attempted ? (
         <p role="alert">
           {contextChoice(
             kind,
-            'Выберите поле для контекста человека.',
-            'Выберите поле для контекста объекта.',
+            t('launchContextPickPersonError'),
+            t('launchContextPickObjectError'),
           )}
         </p>
       ) : null}
