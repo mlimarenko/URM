@@ -2,6 +2,29 @@
 
 # Access registry and membership
 
+## Grant several memberships to one person
+
+For an existing Keycloak user, first [configure sync and dedicated groups](providers.md#keycloak). Choose the account in the intended realm. The operator does not need source administration rights for this flow. Direct `keycloak.*` actions require `sources.manage`, `runs.start` and `access.manage` and do not replace registry grants.
+
+1. In People, open the person, verify their name and source, then choose **Grant access**.
+2. If multiple accounts are available, choose the account and select groups. Switch accounts to add groups from another system without losing the selection. Check the source and account for each row.
+3. Set a common expiry. Presets select 18:00 local time on the indicated day. Submit separate sets for different expiry times.
+4. Choose **Review selection**. Use **Edit selection** to change rows, then confirm the entire selection once.
+
+Each account and group pair is checked independently and starts the published `access-grant` process. A rejection does not undo other requests. **Run request accepted** means queued. Check Runs and the person's access for the outcome. If a response was lost, check the group and run log before resubmitting anything.
+
+This flow requires `people.read`, `access.read`, `runs.start` and `access.manage`. Viewing runs requires `runs.read`. Do not grant `sources.manage` just to assign groups.
+
+An administrator delegates two scopes in the same source: `group` / `grant` for specific groups and `user` / `access.grant` for specific accounts. Select objects rather than a whole collection in both cases. Configure each additional source separately. If only two of three groups are allowed, URM submits those two requests and identifies the rejected group. This does not authorize revocation, adoption or source configuration.
+
+Already observed memberships cannot be granted again. Adopting existing membership requires a separate process and consent to future revocation. Do not enable directory writes just to test the interface.
+
+For retirement (archival), first run a published revocation or managed offboarding process and wait for removal. Check for pending operations or unconfirmed effects, then choose **Retire** from the person's menu. Retirement does not replace revocation.
+
+Set an expiry date in the shipped `access-grant`, `access-adopt`, `onboarding` and `keycloak-onboarding` processes. An omitted date fails validation before launch. Indefinite assignments require a process with explicit `expires_at: null` and an empty notice policy. Accepted requests retain their original revision.
+
+## Reading the registry
+
 `GET /api/access` is the access registry: a computed projection of observed
 directory memberships and URM access grants. It is not a third assignment
 table. Reading requires `access.read`.

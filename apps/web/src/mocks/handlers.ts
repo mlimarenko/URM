@@ -576,7 +576,7 @@ function completeSourceRequest(entry: StoredRequest): void {
   if (Date.now() - entry.createdMs < 6000) return;
   entry.card.state = 'created';
   const person = entry.card.person_id ? personById(entry.card.person_id) : null;
-  if (person) addAudit('person.create', `person:${person.id}`);
+  if (person) addAudit('person.create', person.id);
 }
 
 // Решение по заявке: одна проверка на `approve` и `reject`, чтобы обе ручки
@@ -865,7 +865,7 @@ const peopleHandlers = [
       run_id: run?.id ?? null,
       created_at: new Date().toISOString(),
     };
-    addAudit('person.retire', `person:${person.id}`);
+    addAudit('person.retire', person.id);
     return new HttpResponse(null, { status: 204 });
   }),
 ];
@@ -1017,6 +1017,8 @@ const sourceHandlers = [
     const url = new URL(request.url);
     const q = (url.searchParams.get('q') ?? '').trim().toLowerCase();
     let list = groups.filter((g) => g.source_id === source.id);
+    if (url.searchParams.get('managed_only') === 'true')
+      list = list.filter((group) => group.management_available);
     if (q)
       list = list.filter(
         (g) => g.display_name.toLowerCase().includes(q) || g.external_id.toLowerCase().includes(q),
@@ -1815,7 +1817,20 @@ const auditHandlers = [
   http.get(`${API}/audit/events`, async ({ request }) => {
     const url = await auditListQuery(request);
     if (url instanceof Response) return url;
-    const list = filterAudit(url);
+    const personId = url.searchParams.get('person_id');
+    let list = filterAudit(url);
+    if (personId) {
+      const blocked =
+        (await guard(request, 'people.read')) ?? (await guard(request, 'access.read'));
+      if (blocked) return blocked;
+      const ids = new Set(grantsOf(personId).map((grant) => grant.id));
+      list = list.flatMap((event): AuditEvent[] => {
+        if (event.action.startsWith('person.') && event.target === personId) return [event];
+        if (event.action.startsWith('access.grant.') && ids.has(event.target))
+          return [{ ...event, grant_id: event.target }];
+        return [];
+      });
+    }
     const limit = Math.min(Number(url.searchParams.get('limit') ?? 50), 200);
     const offset = Number(url.searchParams.get('offset') ?? 0);
     return HttpResponse.json({ items: list.slice(offset, offset + limit), total: list.length });

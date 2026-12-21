@@ -203,6 +203,9 @@ class LaunchFormProperty(BaseModel):
     enum: list[StrictStr] | None = None
     enum_labels: list[StrictStr] | None = Field(default=None, alias="x-urm-enum-labels")
     source_kind: StrictStr | None = Field(default=None, alias="x-urm-source-kind", max_length=100)
+    managed_group_source: StrictStr | None = Field(
+        default=None, alias="x-urm-managed-group-source", min_length=1, max_length=80
+    )
     compute: StrictStr | None = Field(default=None, alias="x-urm-compute", max_length=2000)
     role_groups: dict[StrictStr, StrictStr | list[StrictStr]] | None = Field(
         default=None, alias="x-urm-role-groups"
@@ -233,6 +236,7 @@ class LaunchFormProperty(BaseModel):
         "enum",
         "enum_labels",
         "source_kind",
+        "managed_group_source",
         "compute",
         "role_groups",
         "multiline",
@@ -488,6 +492,20 @@ class LaunchFormSchema(BaseModel):
         for name, prop in self.properties.items():
             if self._is_source_field(name, prop) and "default" in prop.model_fields_set:
                 self._validate_source_id(prop.default)
+            if prop.managed_group_source is not None:
+                source = self.properties.get(prop.managed_group_source)
+                if (
+                    prop.format != "urm-group-id"
+                    or prop.type != "string"
+                    or prop.managed_group_source == name
+                    or prop.managed_group_source not in self.required
+                    or source is None
+                    or source.source_kind != "idp.keycloak"
+                    or source.secret
+                    or source.visible_if is not None
+                    or source.required_if is not None
+                ):
+                    raise ValueError("managed group requires a mandatory Keycloak source")
         self._validate_visibility_references()
         self._validate_required_if_references()
         self._validate_role_groups()

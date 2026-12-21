@@ -65,7 +65,7 @@ async fn worker_form_fetch_stops_after_frozen_descendant_authority_changes() {
             true,
             None,
             None,
-            (None, Some(&["runs.start", "access.manage"]), true),
+            (None, Some(&["runs.start", "access.manage", "sources.manage"]), true),
         )
         .await;
         let wait = f.open().await;
@@ -157,7 +157,7 @@ async fn form_submission_respects_narrowed_origin_token() {
         false,
         None,
         Some("keycloak.reset_otp"),
-        (None, Some(&["runs.start", "access.manage"]), false),
+        (None, Some(&["runs.start", "access.manage", "sources.manage"]), false),
     )
     .await;
     let wait = f.open().await;

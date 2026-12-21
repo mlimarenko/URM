@@ -13,10 +13,13 @@ use sqlx::{Row as _, types::Uuid};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use super::{InternalError, InternalState};
-use crate::access::{
-    AccessError, mutations,
-    notices::GrantNoticePolicy,
-    process::{self, ExecutionProof},
+use crate::{
+    access::{
+        AccessError, mutations,
+        notices::GrantNoticePolicy,
+        process::{self, ExecutionProof},
+    },
+    resource_operations::access_policy::managed_access_authority,
 };
 
 type Transaction<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
@@ -738,7 +741,9 @@ pub(super) async fn authorize_apply(
         .pointer("/admission/permission")
         .and_then(Value::as_str)
         .ok_or_else(|| conflict("access provider permission unavailable"))?;
-    if !actor.holds("sources.manage") || !actor.holds(permission) {
+    if actor.principal_id != proof.actor_id
+        || managed_access_authority(&actor, &proof.action, permission, true).is_none()
+    {
         return Err(InternalError::Unprocessable(
             "access provider permission unavailable".to_owned(),
         ));

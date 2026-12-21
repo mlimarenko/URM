@@ -33,6 +33,7 @@ function AuditTargetCell({ event }: Readonly<{ event: AuditEvent }>) {
       <Link
         to="/people/$id"
         params={{ id: target.id }}
+        hash="person-history"
         title={target.full}
         className={`${className} text-primary hover:underline`}
       >

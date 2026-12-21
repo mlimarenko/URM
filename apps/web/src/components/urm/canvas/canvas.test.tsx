@@ -119,9 +119,6 @@ function Harness({ body: initial, readOnly, statuses, initialViewport, selection
           .join(',')}
       </output>
       <output data-testid="edges-selected">{state.selection.edgeIndexes.join(',')}</output>
-      <output data-testid="pos-a">
-        {`${String(state.doc.positions.a?.x ?? '')},${String(state.doc.positions.a?.y ?? '')}`}
-      </output>
     </I18nProvider>
   );
 }
@@ -208,10 +205,14 @@ function renderSelectedCanvas(): void {
   });
 }
 
+function frame(nodeId: string): HTMLElement {
+  const frame = screen.getByTestId(`canvas-node-${nodeId}`).parentElement;
+  if (!frame) throw new Error('Node frame missing');
+  return frame;
+}
+
 function port(nodeId: string, kind: 'in' | 'out'): Element {
-  const element = screen
-    .getByTestId(`canvas-node-${nodeId}`)
-    .querySelector(`[data-port="${kind}"]`);
+  const element = frame(nodeId).querySelector(`[data-port="${kind}"]`);
   if (!element) throw new Error(`missing ${kind} port on ${nodeId}`);
   return element;
 }
@@ -274,7 +275,7 @@ it('refits on inspector resize until the user pans, without editing the body', (
   });
   const canvas = screen.getByTestId('canvas');
   expect(canvas).toHaveAttribute('data-fitted', 'true');
-  const plane = screen.getByTestId('canvas-node-a').parentElement;
+  const plane = frame('a').parentElement;
   if (!plane) throw new Error('Canvas plane missing');
   const initial = plane.style.transform;
   const match = /^translate\(([^p]+)px, ([^p]+)px\) scale\(([^)]+)\)$/.exec(initial);
@@ -282,13 +283,14 @@ it('refits on inspector resize until the user pans, without editing the body', (
   const x = Number(match[1]);
   const y = Number(match[2]);
   const zoom = Number(match[3]);
-  expect(zoom).toBeLessThan(1);
+  expect(zoom).toBeLessThanOrEqual(1);
   for (const node of long.nodes) {
-    if (!node.ui) throw new Error('Expected position fixture');
-    expect(x + node.ui.x * zoom).toBeGreaterThanOrEqual(0);
-    expect(x + (node.ui.x + 224) * zoom).toBeLessThanOrEqual(1000);
-    expect(y + node.ui.y * zoom).toBeGreaterThanOrEqual(0);
-    expect(y + (node.ui.y + 72) * zoom).toBeLessThanOrEqual(400);
+    const style = frame(node.id).style;
+    const point = { x: parseFloat(style.left), y: parseFloat(style.top) };
+    expect(x + point.x * zoom).toBeGreaterThanOrEqual(0);
+    expect(x + (point.x + 224) * zoom).toBeLessThanOrEqual(1000);
+    expect(y + point.y * zoom).toBeGreaterThanOrEqual(0);
+    expect(y + (point.y + 52) * zoom).toBeLessThanOrEqual(400);
   }
   fireEvent.click(screen.getByTestId('canvas-node-d'));
   act(() => {
@@ -306,10 +308,9 @@ it('refits on inspector resize until the user pans, without editing the body', (
   });
   expect(plane.style.transform).toBe(panned);
   expect(screen.getByTestId('past')).toHaveTextContent('0');
-  expect(screen.getByTestId('pos-a')).toHaveTextContent('16,16');
 });
 
-describe('canvas node drag', () => {
+describe('canvas node selection', () => {
   it.each(['Shift', 'Control', 'Meta'])('preserves %s mouse selection', async (modifier) => {
     const user = userEvent.setup();
     renderCanvas({ body, initialViewport: { x: 0, y: 0, zoom: 1 } });
@@ -321,16 +322,18 @@ describe('canvas node drag', () => {
     expect(screen.getByTestId('past')).toHaveTextContent('0');
   });
 
-  it('produces one undo step and divides the screen delta by zoom', () => {
+  it('keeps the automatic layout and undo history intact on a node drag', () => {
     renderCanvas({ body, initialViewport: { x: 0, y: 0, zoom: 2 } });
+    const node = frame('a');
+    const position = [node.style.left, node.style.top];
 
     pointer('pointerdown', screen.getByTestId('canvas-node-a'), { clientX: 32, clientY: 32 });
     pointer('pointermove', window, { clientX: 48, clientY: 32 });
     pointer('pointermove', window, { clientX: 48, clientY: 48 });
     pointer('pointerup', window, { clientX: 48, clientY: 48 });
 
-    expect(screen.getByTestId('past').textContent).toBe('1');
-    expect(screen.getByTestId('pos-a').textContent).toBe('24,24');
+    expect(screen.getByTestId('past').textContent).toBe('0');
+    expect([node.style.left, node.style.top]).toEqual(position);
   });
 });
 
@@ -355,7 +358,6 @@ describe('canvas multi-touch', () => {
     });
     touch('pointerup', window, 1, 70, 120);
     expect(screen.getByTestId('selected')).toHaveTextContent('a');
-    expect(screen.getByTestId('pos-a')).toHaveTextContent('16,16');
     expect(screen.getByTestId('past')).toHaveTextContent('0');
   });
 
@@ -371,7 +373,6 @@ describe('canvas multi-touch', () => {
     expect(canvas.firstElementChild).toHaveStyle({
       transform: 'translate(-150px, -100px) scale(2)',
     });
-    expect(screen.getByTestId('pos-a')).toHaveTextContent('16,16');
     expect(screen.getByTestId('past')).toHaveTextContent('0');
   });
 
@@ -441,18 +442,6 @@ describe('canvas multi-touch', () => {
 });
 
 describe('pointer ownership', () => {
-  it('does not let a different pointer move or release a node drag', () => {
-    renderCanvas({ body, initialViewport: { x: 0, y: 0, zoom: 1 } });
-    pointer('pointerdown', screen.getByTestId('canvas-node-a'), { clientX: 16, clientY: 16 });
-    pointer('pointermove', window, { pointerId: 2, clientX: 160, clientY: 160 });
-    pointer('pointerup', window, { pointerId: 2 });
-    expect(screen.getByTestId('pos-a')).toHaveTextContent('16,16');
-    pointer('pointermove', window, { clientX: 24, clientY: 24 });
-    pointer('pointerup', window);
-    expect(screen.getByTestId('pos-a')).toHaveTextContent('24,24');
-    expect(screen.getByTestId('past')).toHaveTextContent('1');
-  });
-
   it('connects ports only on release by the pointer that began the edge', () => {
     renderCanvas({ body, initialViewport: { x: 0, y: 0, zoom: 1 } });
     pointer('pointerdown', port('a', 'out'));
@@ -495,11 +484,11 @@ describe('keyboard focus transitions', () => {
     };
     renderCanvas({ body: third, initialViewport: { x: 0, y: 0, zoom: 1 } });
     screen.getByTestId('canvas-node-a').focus();
-    await userEvent.keyboard('{ArrowRight}{Enter}{Delete}');
+    await userEvent.keyboard('{ArrowDown}{Enter}{Delete}');
     expect(screen.queryByTestId('canvas-node-b')).not.toBeInTheDocument();
     expect(screen.getByTestId('canvas-node-a')).toHaveAttribute('tabindex', '0');
     screen.getByTestId('canvas').focus();
-    await userEvent.keyboard('{ArrowRight}');
+    await userEvent.keyboard('{ArrowDown}');
     expect(screen.getByTestId('canvas-node-c')).toHaveFocus();
     expect(screen.getByTestId('past')).toHaveTextContent('1');
   });
@@ -511,19 +500,21 @@ describe('keyboard focus transitions', () => {
         node.id === 'b' ? { ...node, ui: { x: 2400, y: 16 } } : node,
       ),
     };
-    renderCanvas({ body: distant, readOnly: true, initialViewport: { x: 0, y: 0, zoom: 1 } });
+    renderCanvas({ body: distant, readOnly: true, initialViewport: { x: 0, y: 750, zoom: 1 } });
     expect(screen.queryByTestId('canvas-node-b')).not.toBeInTheDocument();
     const canvas = screen.getByTestId('canvas');
     const before = (canvas.firstElementChild as HTMLElement).style.transform;
     screen.getByTestId('canvas-node-a').focus();
-    await userEvent.keyboard('{ArrowRight}');
+    await userEvent.keyboard('{ArrowDown}');
     expect(screen.getByTestId('canvas-node-b')).toHaveFocus();
     expect((canvas.firstElementChild as HTMLElement).style.transform).not.toBe(before);
     const transform = /translate\(([-\d.]+)px, ([-\d.]+)px\) scale\(([\d.]+)\)/.exec(
       (canvas.firstElementChild as HTMLElement).style.transform,
     );
-    const centerX = 2512 * Number(transform?.[3]) + Number(transform?.[1]);
-    const centerY = 52 * Number(transform?.[3]) + Number(transform?.[2]);
+    const target = frame('b').style;
+    const centerX =
+      (parseFloat(target.left) + 112) * Number(transform?.[3]) + Number(transform?.[1]);
+    const centerY = (parseFloat(target.top) + 26) * Number(transform?.[3]) + Number(transform?.[2]);
     expect(centerX).toBeGreaterThan(0);
     expect(centerX).toBeLessThan(800);
     expect(centerY).toBeGreaterThan(0);
@@ -582,6 +573,16 @@ describe('canvas connect by port drag', () => {
 });
 
 describe('refused connections speak', () => {
+  it('rejects a duplicate when clicking the target card without changing the graph', async () => {
+    toasts.error.mockClear();
+    renderCanvas({ body: bodyWithEdge() });
+    await userEvent.click(port('a', 'out'));
+    await userEvent.click(screen.getByTestId('canvas-node-b'));
+    expect(toasts.error).toHaveBeenCalledWith('Такая связь уже есть');
+    expect(screen.getByTestId('past')).toHaveTextContent('0');
+    expect(screen.getByTestId('edges').textContent).toBe('a->b');
+  });
+
   it('names the reason when the same connection is drawn twice', () => {
     toasts.error.mockClear();
     renderCanvas({ body, initialViewport: { x: 0, y: 0, zoom: 1 } });
@@ -653,7 +654,7 @@ describe('canvas pan', () => {
 });
 
 describe('canvas keyboard', () => {
-  it('nudges the selection by a grid step, deletes and undoes', () => {
+  it('does not nudge the selection but still deletes and undoes', () => {
     renderCanvas({ body, initialViewport: { x: 0, y: 0, zoom: 1 } });
     const canvas = screen.getByTestId('canvas');
 
@@ -661,8 +662,7 @@ describe('canvas keyboard', () => {
     pointer('pointerup', window, {});
 
     fireEvent.keyDown(canvas, { key: 'ArrowRight', ctrlKey: true });
-    expect(screen.getByTestId('pos-a').textContent).toBe('24,16');
-    expect(screen.getByTestId('past').textContent).toBe('1');
+    expect(screen.getByTestId('past').textContent).toBe('0');
 
     fireEvent.keyDown(canvas, { key: 'Delete' });
     expect(screen.getByTestId('nodes').textContent).toBe('b');
@@ -675,7 +675,7 @@ describe('canvas keyboard', () => {
     renderCanvas({ body, initialViewport: { x: 0, y: 0, zoom: 1 } });
     expect(screen.getByTestId('canvas-node-a')).toHaveAttribute('tabindex', '0');
 
-    fireEvent.keyDown(screen.getByTestId('canvas'), { key: 'ArrowRight' });
+    fireEvent.keyDown(screen.getByTestId('canvas'), { key: 'ArrowDown' });
     expect(screen.getByTestId('canvas-node-b')).toHaveAttribute('tabindex', '0');
     expect(screen.getByTestId('canvas-node-a')).toHaveAttribute('tabindex', '-1');
   });
@@ -712,6 +712,11 @@ describe('canvas culling', () => {
     start: 'a',
     nodes: [
       { id: 'a', type: 'action', ui: { x: 16, y: 16 } },
+      ...Array.from({ length: 24 }, (_, i) => ({
+        id: `step${String(i)}`,
+        type: 'set' as const,
+        values: {},
+      })),
       { id: 'far', type: 'set', values: {}, ui: { x: 5000, y: 16 } },
     ],
     edges: [],
@@ -732,14 +737,13 @@ describe('canvas culling', () => {
 });
 
 describe('canvas palette drop', () => {
-  it('adds a node of the dropped kind at the drop point', () => {
+  it('adds a node of the dropped kind to the layout', () => {
     renderCanvas({ body, initialViewport: { x: 0, y: 0, zoom: 1 } });
 
     dropWithData(screen.getByTestId('canvas'), JSON.stringify({ kind: 'wait' }), 100, 100);
 
     expect(screen.getByTestId('nodes').textContent).toBe('a,b,wait_1');
     expect(screen.getByTestId('past').textContent).toBe('1');
-    expect(screen.getByTestId('pos-a').textContent).toBe('16,16');
   });
 
   it('preserves action payloads and supports parallel drop, card connect drop, and edge split drop', () => {

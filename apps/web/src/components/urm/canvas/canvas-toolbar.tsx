@@ -1,7 +1,6 @@
 import { useRef, type ReactNode } from 'react';
 import {
   CheckCircle2,
-  LayoutGrid,
   List,
   Map,
   Maximize,
@@ -35,7 +34,6 @@ export interface CanvasToolbarProps {
   onZoomIn: () => void;
   onZoomOut: () => void;
   onFit: () => void;
-  onAutoLayout: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onToggleMinimap: () => void;
@@ -45,6 +43,7 @@ export interface CanvasToolbarProps {
   onOpenSearch?: (() => void) | undefined;
   onOpenPalette?: (() => void) | undefined;
   onSave?: (() => void) | undefined;
+  saveDisabled?: boolean | undefined;
 }
 
 function IconButton({
@@ -147,7 +146,6 @@ export function CanvasToolbar({
   onZoomIn,
   onZoomOut,
   onFit,
-  onAutoLayout,
   onUndo,
   onRedo,
   onToggleMinimap,
@@ -157,6 +155,7 @@ export function CanvasToolbar({
   onOpenSearch,
   onOpenPalette,
   onSave,
+  saveDisabled = false,
 }: Readonly<CanvasToolbarProps>) {
   const t = useText();
   const searchAfterMenuClose = useRef(false);
@@ -213,11 +212,6 @@ export function CanvasToolbar({
             onOpenSearch?.();
           }}
         >
-          {!readOnly ? (
-            <DropdownMenuItem disabled={editingLocked} onSelect={onAutoLayout}>
-              <LayoutGrid aria-hidden="true" /> {t('canvasAutoLayout')}
-            </DropdownMenuItem>
-          ) : null}
           <DropdownMenuItem onSelect={onToggleMinimap}>
             <Map aria-hidden="true" /> {minimap ? t('canvasHideMinimap') : t('canvasShowMinimap')}
           </DropdownMenuItem>
@@ -266,9 +260,15 @@ export function CanvasToolbar({
           </Button>
         ) : null}
         {!readOnly && onSave ? (
-          <Button type="button" variant="default" size="sm" disabled={readOnly} onClick={onSave}>
+          <Button
+            type="button"
+            variant="default"
+            size="sm"
+            disabled={saveDisabled || editingLocked}
+            onClick={onSave}
+          >
             <Save className="size-4" aria-hidden="true" />
-            {`${t('canvasSave')} · ${t('processDraft')}`}
+            {t('canvasSave')}
           </Button>
         ) : null}
       </div>

@@ -204,14 +204,29 @@ pub(crate) async fn renew(
     .ok_or(AccessError::NotFound("no grant with this id"))?;
     require_live_target(tx, input.person_id, account_id, group_id).await?;
     let renewal = renewal_outcome(&current, retired, input, OffsetDateTime::now_utc())?;
-    let support: Option<String> = sqlx::query_scalar(
-        "select g.attributes->>'membership_support' from directory_group g \
-         join access_grant a on a.group_id = g.id where a.id = $1",
-    )
-    .bind(input.grant_id)
-    .fetch_one(&mut **tx)
-    .await?;
-    if support.as_deref() != Some("member_dn") {
+    let (support, kind, config_text, external_id): (Option<String>, String, String, String) =
+        sqlx::query_as(
+            "select g.attributes->>'membership_support', s.kind, s.config::text, g.external_id \
+             from directory_group g \
+             join access_grant a on a.group_id = g.id \
+             join source s on s.id = g.source_id where a.id = $1",
+        )
+        .bind(input.grant_id)
+        .fetch_one(&mut **tx)
+        .await?;
+    let config: serde_json::Value = serde_json::from_str(&config_text).map_err(|error| {
+        AccessError::Database(format!("stored config is not valid JSON: {error}"))
+    })?;
+    let writable = if kind == "idp.keycloak" {
+        crate::sources::valid_managed_group_ids(&config)
+            && crate::sources::managed_group_allowed(&config, &external_id)
+            && support.as_deref() == Some("keycloak_direct")
+            && crate::sources::source_allows_writes(&config)
+            && config.get("sync_memberships").and_then(serde_json::Value::as_bool) == Some(true)
+    } else {
+        support.as_deref() == Some("member_dn")
+    };
+    if !writable {
         return Err(AccessError::Unprocessable(
             "this group's membership cannot be managed by URM".to_owned(),
         ));

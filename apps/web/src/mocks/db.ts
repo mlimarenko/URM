@@ -506,7 +506,8 @@ for (const person of people) {
         lastLogonTimestamp: lastLogin ? iso(lastLogin) : null,
       },
       capabilities: accountCaps(src),
-      management_available: src.allows_writes,
+      management_available: managementUnavailableReason(src) === null,
+      management_unavailable_reason: managementUnavailableReason(src),
       groups: faker.helpers
         .arrayElements(srcGroups, faker.number.int({ min: 0, max: 6 }))
         .map((g) => ({
@@ -539,7 +540,8 @@ for (let i = 0; i < 14; i++) {
     external_id: uuid(),
     attributes: { sAMAccountName: login, displayName: login, userAccountControl: 512 },
     capabilities: accountCaps(src),
-    management_available: src.allows_writes,
+    management_available: managementUnavailableReason(src) === null,
+    management_unavailable_reason: managementUnavailableReason(src),
     groups: [],
     absent_since: null,
     login,
@@ -2635,8 +2637,8 @@ const ACTORS = [
 ];
 
 function auditTarget(action: string, person: (typeof people)[number]): string {
-  if (action.startsWith('person')) return `person:${person.id}`;
-  if (action.startsWith('access')) return `grant:${faker.helpers.arrayElement(grants).id}`;
+  if (action.startsWith('person')) return person.id;
+  if (action.startsWith('access')) return faker.helpers.arrayElement(grants).id;
   if (action.startsWith('source')) return `source:${faker.helpers.arrayElement(sources).name}`;
   if (action.startsWith('secret')) return `secret:${faker.helpers.arrayElement(secrets).name}`;
   if (action.startsWith('template'))

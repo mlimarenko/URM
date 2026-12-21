@@ -18,6 +18,7 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import { DataTable, type DataColumn } from './data-table';
+import { RowActionBar } from './row-actions';
 import { PermissionCheckbox } from './permission-checkbox';
 import { InlineError, QueryBoundary } from './states';
 import { usePermissionSelection } from './use-permission-selection';
@@ -71,20 +72,24 @@ function tokenColumns(
       id: 'actions',
       header: t('apiTokensColumnActions'),
       required: true,
+      className: 'w-px whitespace-nowrap text-right',
       cell: (token) =>
         token.revoked_at ? null : (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="text-muted-foreground hover:text-danger"
-            aria-label={t('apiTokensRevokeAria', { name: token.name })}
-            title={t('apiTokensRevoke')}
-            onClick={() => {
-              onRevoke(token);
-            }}
-          >
-            <Trash2 />
-          </Button>
+          <RowActionBar
+            menuLabel={t('entityActions', { name: token.name })}
+            inline={[
+              {
+                id: 'revoke',
+                label: t('apiTokensRevoke'),
+                ariaLabel: t('apiTokensRevokeAria', { name: token.name }),
+                icon: <Trash2 className="size-4" aria-hidden="true" />,
+                destructive: true,
+                onSelect: () => {
+                  onRevoke(token);
+                },
+              },
+            ]}
+          />
         ),
     },
   ];

@@ -1,6 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { act, renderHook } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { initialEditorState } from '../model/editor-state';
 import type { Point } from '../model/types';
-import { findNodeInDirection } from './use-canvas-keyboard';
+import { findNodeInDirection, useCanvasKeyboard } from './use-canvas-keyboard';
+import type { CanvasViewportApi } from './use-canvas-viewport';
 
 const positions: Record<string, Point> = {
   a: { x: 0, y: 0 },
@@ -26,4 +29,42 @@ describe('findNodeInDirection', () => {
   it('returns null when nothing lies in that direction', () => {
     expect(findNodeInDirection({ a: { x: 0, y: 0 } }, 'a', 'ArrowUp')).toBeNull();
   });
+});
+
+it('navigates with arrows and does not intercept modified arrows or move nodes', () => {
+  const state = initialEditorState({
+    schema_version: 1,
+    start: 'a',
+    nodes: [
+      { id: 'a', type: 'set' },
+      { id: 'right', type: 'set' },
+    ],
+    edges: [],
+  });
+  const dispatch = vi.fn();
+  const onNavigateNode = vi.fn();
+  const { result } = renderHook(() =>
+    useCanvasKeyboard({
+      state,
+      positions,
+      dispatch,
+      onNavigateNode,
+      onFit: vi.fn(),
+      viewport: {} as CanvasViewportApi,
+    }),
+  );
+  const modified = new KeyboardEvent('keydown', {
+    key: 'ArrowRight',
+    ctrlKey: true,
+    cancelable: true,
+  });
+  act(() => {
+    result.current.onKeyDown(modified);
+  });
+  expect(modified.defaultPrevented).toBe(false);
+  expect(dispatch).not.toHaveBeenCalled();
+  act(() => {
+    result.current.onKeyDown(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+  });
+  expect(onNavigateNode).toHaveBeenCalledWith('right');
 });

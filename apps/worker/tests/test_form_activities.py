@@ -850,6 +850,38 @@ async def test_form_boundary_rejects_failure_without_response_text(
 
 
 @pytest.mark.asyncio
+async def test_dispatcher_delivers_submitted_form_without_activity_context(
+    config: WorkerConfig,
+    install_http: Callable[[Callable[[httpx.Request], httpx.Response]], None],
+) -> None:
+    client = MagicMock(spec=Client)
+    signal = AsyncMock()
+    client.get_workflow_handle.return_value.signal = signal
+    calls: list[tuple[str, str]] = []
+
+    def http(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        if request.url.path.endswith("/due"):
+            return httpx.Response(200, json=[_hint(status="submitted")])
+        if request.url.path == "/internal/run-forms/wait":
+            return httpx.Response(200, json=_state(status="submitted"))
+        if request.url.path.endswith("/ack"):
+            assert json.loads(request.content) == {"revision": 2}
+            return httpx.Response(204)
+        raise AssertionError(request.url.path)
+
+    install_http(http)
+    assert await template_activities.deliver_run_form_hints(client, config) == 0
+    client.get_workflow_handle.assert_called_once_with("template-run-request", run_id="exact-run")
+    signal.assert_awaited_once_with("form_changed", {"wait_id": "wait", "revision": 2})
+    assert calls == [
+        ("GET", "/internal/run-forms/due"),
+        ("GET", "/internal/run-forms/wait"),
+        ("POST", "/internal/run-forms/wait/ack"),
+    ]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["waiting", "submitted", "cleared"])
 @pytest.mark.parametrize("delivered_revision", [0, 1])
 async def test_drain_fetches_authority_signals_revision_only_and_acks_actual_revision(

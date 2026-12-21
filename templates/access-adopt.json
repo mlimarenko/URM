@@ -5,7 +5,7 @@
     "schema": {
       "type": "object",
       "title": "Взять доступ под управление",
-      "required": ["person_id", "account_id", "group_id", "accept_management"],
+      "required": ["person_id", "account_id", "group_id", "expires_at", "accept_management"],
       "x-urm-order": [
         "person_id",
         "account_id",

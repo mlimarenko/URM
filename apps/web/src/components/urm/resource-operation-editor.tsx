@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import {
@@ -746,6 +746,17 @@ function RequirementHint({
   return null;
 }
 
+async function readTicket(source: Source, id: string) {
+  const ticket = await api.getResourceOperation(source.name, id);
+  if (
+    ticket.id !== id ||
+    ticket.source_id !== source.id ||
+    ticket.request.target.ref.source_id !== source.id
+  )
+    throw new ApiError(409, '', 'identity_mismatch');
+  return ticket;
+}
+
 export function ResourceOperationEditor({
   source,
   type,
@@ -779,6 +790,24 @@ export function ResourceOperationEditor({
   const [uncertain, setUncertain] = useState(false);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
+  useEffect(() => {
+    if (busy || error || !ticket || !['queued', 'running'].includes(ticket.status)) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void readTicket(source, ticket.id).then(
+        (updated) => {
+          if (active) setTicket(updated);
+        },
+        () => {
+          if (active) setError(true);
+        },
+      );
+    }, 1500);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [busy, error, source, ticket]);
   const [parentRef, setParentRef] = useState<ResourceRef | null>(null);
   const [destinationName, setDestinationName] = useState('');
   const [drafts, setDrafts] = useState<CollectionDraft[]>([]);
@@ -841,9 +870,12 @@ export function ResourceOperationEditor({
     setSelected((previous) =>
       checked ? [...previous, name] : previous.filter((item) => item !== name),
     );
-    setValues((previous) =>
-      Object.fromEntries(Object.entries(previous).filter(([key]) => key !== name)),
-    );
+    const observed =
+      target.kind === 'object' ? target.observation.object.attributes[name] : undefined;
+    setValues((previous) => {
+      if (checked && typeof observed === 'boolean') return { ...previous, [name]: observed };
+      return Object.fromEntries(Object.entries(previous).filter(([key]) => key !== name));
+    });
     reset();
   };
   const toggleNull = (name: string) => {
@@ -1043,13 +1075,8 @@ export function ResourceOperationEditor({
   async function refresh(id: string) {
     setBusy(true);
     try {
-      const result = await api.getResourceOperation(source.name, id);
-      if (
-        result.id !== id ||
-        result.source_id !== source.id ||
-        result.request.target.ref.source_id !== source.id
-      )
-        throw new Error('identity_mismatch');
+      const result = await readTicket(source, id);
+      setError(false);
       setTicket(result);
       onSaved?.({ kind: 'operation', id });
       setUncertain(false);
@@ -1247,16 +1274,7 @@ export function SavedResourceOperationView({
     queryKey: ['resource-operation', source.id, saved.id],
     enabled: can('sources.manage') && validId && saved.kind === 'operation',
     retry: false,
-    queryFn: async () => {
-      const ticket = await api.getResourceOperation(source.name, saved.id);
-      if (
-        ticket.id !== saved.id ||
-        ticket.source_id !== source.id ||
-        ticket.request.target.ref.source_id !== source.id
-      )
-        throw new ApiError(409, '', 'identity_mismatch');
-      return ticket;
-    },
+    queryFn: () => readTicket(source, saved.id),
   });
   const type = types.find((item) => item.name === query.data?.request.target.ref.resource_type);
   if (

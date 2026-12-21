@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.0.4
+
+### Upgrade notes
+
+Compose and API tests now use PostgreSQL 19. Migrate existing PostgreSQL 18 data before switching images, including the URM, Temporal and visibility databases. Keep the old volume and encryption keys. See [Installation and upgrades](https://github.com/mlimarenko/URM/blob/main/docs/en/installation.md#upgrade-and-restore).
+
+### Changes
+
+- Grant multiple groups from a person's card with one confirmation and a shared expiry. Delegate exact accounts and groups without `sources.manage`.
+- Review grant and revocation actors, directory results and linked runs in the person's history.
+- Use managed Keycloak groups for onboarding and offboarding. The form checks the selected source and groups before creating the user. Direct Keycloak administration now requires `sources.manage` as well as `runs.start` and `access.manage`.
+- Confirm Windows AD offboarding before URM revokes managed access and disables the selected account. OpenLDAP group membership remains read-only.
+- The process editor places blocks automatically and includes a legend. Language and theme settings are in the user menu.
+- Download matching version tags for `pipingspace/urm-api` and `pipingspace/urm-worker` from Docker Hub.
+
+### На русском
+
+- Compose и тесты API используют PostgreSQL 19. До смены образа перенесите базы URM, Temporal и видимости запусков с PostgreSQL 18. Сохраните прежний том и ключи шифрования.
+- В карточке сотрудника можно выбрать несколько групп и подтвердить выдачу один раз. В истории видны инициаторы выдачи и отзыва, результат в каталоге и связанные запуски.
+- Прием Keycloak проверяет группы до создания пользователя. Увольнение в Keycloak и Windows AD отзывает управляемые доступы сотрудника во всех источниках и отключает выбранную запись. Сторонние членства сохраняются.
+- Конструктор сам размещает блоки. Появилась легенда, а выбор языка и темы перенесен в меню пользователя.
+
 ## 0.0.3
 
 - **Event-driven & parallel workflow engine:** Replaced background polling with event-driven PostgreSQL notifications for live UI updates, signal-driven `RunTemplate` workflow waits, pooled HTTP transport, split workflow/sync task queues (`WorkerPools`), chunked directory sync, bulk SQL inventory upserts, dependency-backed `/readyz` checks, `prior_outputs` rollback context, and concurrent `parallel`/`join` execution.
@@ -7,7 +29,7 @@
 - **Flexible authentication & deployment:** Added support for public PKCE OIDC clients without a client secret, configurable scopes and dotted claim paths (`groups`, display name), dynamic JWKS key-rotation refresh, trusted reverse-proxy CIDRs (`URM_TRUSTED_PROXY_CIDRS`) with conditional HSTS, configurable Postgres pool size (`URM_API_DB_MAX_CONNECTIONS`), interactive `install.sh` (`local`, `oidc`, `harness`), and version-tagged Docker images.
 - **Documentation & UI tour:** Reworked `README.md` and added bilingual visual walkthroughs under `docs/en/UI-TOUR.md` and `docs/ru/UI-TOUR.md`.
 
-### На русском (Unreleased)
+### На русском
 
 - **Событийный и параллельный движок процессов:** Переход на события PostgreSQL для мгновенного обновления интерфейса, сигнальные ожидания в `RunTemplate`, отдельные очереди для процессов и синхронизации (`WorkerPools`), пакетная синхронизация каталогов и bulk-SQL обновления, проверка БД в `/readyz`, передача `prior_outputs` в компенсации и параллельные ветки `parallel` / `join`.
 - **Редактор графа и портал:** Блоки `parallel`, `join` и `approval`, соединение перетаскиванием на карточку, вставка на ребро и порты подключения, фокусная подсветка и детализация по масштабу, переключатель `Diagram | List` на десктопе, верхние вкладки `Steps` / `Graph` в запуске и исправление тёмной темы.

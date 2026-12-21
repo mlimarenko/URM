@@ -1,4 +1,7 @@
 import type { ProcessBody, Violation } from '@/api';
+import type { Language } from '@/i18n/context';
+import { translate, type MessageKey } from '@/i18n/messages';
+import { graphDiagnosticLabel } from '@/lib/vocabulary';
 
 /**
  * Where a violation points, decoded from its JSON-Pointer address. Node and
@@ -122,6 +125,27 @@ export function indexViolations(
   }
 
   return { byNode, byEdgeIndex, byField, graph };
+}
+
+/** Local validator codes reuse the product's existing diagnostic copy. */
+const LOCAL_DIAGNOSTIC_KEYS: Record<string, MessageKey> = {
+  'graph.empty': 'graphNodesInvalid',
+  'graph.start_missing': 'graphStartUnknown',
+  'graph.unreachable': 'graphNodeUnreachable',
+  'edge.self_loop': 'canvasConnectSelf',
+  'edge.unknown_endpoint': 'graphEdgeInvalid',
+  'node.missing_action': 'graphActionUnknown',
+  'node.missing_until': 'graphRequiredParameter',
+  'node.missing_template': 'graphRequiredParameter',
+  'node.missing_assignees': 'graphRequiredParameter',
+  'node.parallel_branches': 'graphParameterInvalid',
+  'node.join_branches': 'graphParameterInvalid',
+};
+
+/** Localize stable client and API violation codes, never raw message content. */
+export function graphViolationLabel(code: string, language: Language = 'ru'): string {
+  const key = Object.hasOwn(LOCAL_DIAGNOSTIC_KEYS, code) ? LOCAL_DIAGNOSTIC_KEYS[code] : undefined;
+  return key ? translate(key, language) : graphDiagnosticLabel(code, language);
 }
 
 /** Fast client-side structural checks surfaced immediately alongside API violations. */

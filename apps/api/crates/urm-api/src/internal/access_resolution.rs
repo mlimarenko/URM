@@ -79,7 +79,9 @@ async fn lock_directory_snapshot(
     // Wait before any inventory row lock; verify kind after the snapshot barrier.
     source_snapshot::lock(tx, source_id, source_snapshot::Access::Read).await?;
     sqlx::query_scalar::<_, Uuid>(
-        "select id from source where id=$1 and kind='directory.ldap' for share",
+        "select id from source where id=$1 \
+           and (kind='directory.ldap' or (kind='idp.keycloak' \
+                and config->'sync_memberships'='true'::jsonb)) for share",
     )
     .bind(source_id)
     .fetch_optional(&mut **tx)

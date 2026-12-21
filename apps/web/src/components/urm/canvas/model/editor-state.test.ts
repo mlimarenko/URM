@@ -4,16 +4,15 @@ import { layoutBody } from './auto-layout';
 import { displayPositions, docToBody } from './body-layout';
 import {
   HISTORY_LIMIT,
-  canRedo,
   canUndo,
   connectRefusal,
+  createStarterNode,
   editorReducer,
   initialEditorState,
-  snapToGrid,
+  isStarterDraft,
   type EditorAction,
   type EditorState,
 } from './editor-state';
-import type { Point } from './types';
 
 const body: ProcessBody = {
   schema_version: 1,
@@ -36,25 +35,10 @@ function node(state: EditorState, id: string) {
 
 /** The undo/redo round trip every single history step must satisfy. */
 function expectUndoRedo(changed: EditorState, initial: EditorState): void {
-  expect(changed.doc.positions).toEqual(initial.doc.positions);
   const undone = editorReducer(changed, { type: 'undo' });
   expect(undone.doc).toEqual(initial.doc);
   expect(editorReducer(undone, { type: 'redo' }).doc).toEqual(changed.doc);
 }
-
-function position(state: EditorState, id: string): Point {
-  const point = state.doc.positions[id];
-  if (!point) throw new Error(`no position for ${id}`);
-  return point;
-}
-
-describe('snapToGrid', () => {
-  it('rounds to the nearest 8px step', () => {
-    expect(snapToGrid(16)).toBe(16);
-    expect(snapToGrid(21)).toBe(24);
-    expect(snapToGrid(-5)).toBe(-8);
-  });
-});
 
 describe('process form history', () => {
   it('creates only new forms with a valid empty inline definition and reuses graph history', () => {
@@ -63,7 +47,7 @@ describe('process form history', () => {
       nodes: [...body.nodes, { id: 'historical', type: 'form' as const }],
     };
     const initial = initialEditorState(historical);
-    const added = editorReducer(initial, { type: 'addNode', kind: 'form', at: { x: 0, y: 0 } });
+    const added = editorReducer(initial, { type: 'addNode', kind: 'form' });
     expect(node(added, 'historical')).toEqual({ id: 'historical', type: 'form' });
     expect(node(added, 'form_1')?.form).toEqual({
       kind: 'inline',
@@ -137,56 +121,18 @@ describe('process form history', () => {
   });
 });
 
-describe('moveNodes gesture coalescing', () => {
-  it('makes a begin/update/end drag exactly one undo step', () => {
-    const before = initialEditorState(body);
-    const dragged = run(
-      [
-        { type: 'moveNodes', ids: ['a'], dx: 8, dy: 0, phase: 'begin' },
-        { type: 'moveNodes', ids: ['a'], dx: 8, dy: 8, phase: 'update' },
-        { type: 'moveNodes', ids: ['a'], dx: 0, dy: 0, phase: 'end' },
-      ],
-      before,
-    );
-
-    expect(position(dragged, 'a')).toEqual({ x: 32, y: 24 });
-    expect(dragged.past).toHaveLength(1);
-
-    const undone = editorReducer(dragged, { type: 'undo' });
-    expect(position(undone, 'a')).toEqual({ x: 16, y: 16 });
-    expect(canRedo(undone)).toBe(true);
-
-    const redone = editorReducer(undone, { type: 'redo' });
-    expect(position(redone, 'a')).toEqual({ x: 32, y: 24 });
-  });
-
-  it('starts a fresh undo step after the gesture ends', () => {
-    const first = run([
-      { type: 'moveNodes', ids: ['a'], dx: 8, dy: 0, phase: 'begin' },
-      { type: 'moveNodes', ids: ['a'], dx: 0, dy: 0, phase: 'end' },
-      { type: 'moveNodes', ids: ['a'], dx: 8, dy: 0, phase: 'begin' },
-      { type: 'moveNodes', ids: ['a'], dx: 0, dy: 0, phase: 'end' },
-    ]);
-
-    expect(first.past).toHaveLength(2);
-  });
-});
-
 describe('addNode', () => {
-  it('appends, snaps to the grid and selects the new node', () => {
-    const state = run([{ type: 'addNode', kind: 'wait', at: { x: 13, y: 29 } }]);
+  it('appends and selects the new node', () => {
+    const state = run([{ type: 'addNode', kind: 'wait' }]);
 
     expect(state.doc.body.nodes.map((entry) => entry.id)).toEqual(['a', 'b', 'c', 'wait_1']);
     expect(node(state, 'wait_1')?.type).toBe('wait');
-    expect(position(state, 'wait_1')).toEqual({ x: 16, y: 32 });
     expect(state.selection.nodeIds).toEqual(['wait_1']);
     expect(state.past).toHaveLength(1);
   });
 
   it('inserts after the named node and fills the palette action', () => {
-    const state = run([
-      { type: 'addNode', kind: 'action', at: { x: 0, y: 0 }, action: 'mail.send', after: 'a' },
-    ]);
+    const state = run([{ type: 'addNode', kind: 'action', action: 'mail.send', after: 'a' }]);
 
     expect(state.doc.body.nodes.map((entry) => entry.id)).toEqual(['a', 'action_1', 'b', 'c']);
     expect(node(state, 'action_1')?.action).toBe('mail.send');
@@ -195,8 +141,8 @@ describe('addNode', () => {
 
   it('never reuses an existing generated id', () => {
     const state = run([
-      { type: 'addNode', kind: 'wait', at: { x: 0, y: 0 } },
-      { type: 'addNode', kind: 'wait', at: { x: 0, y: 0 } },
+      { type: 'addNode', kind: 'wait' },
+      { type: 'addNode', kind: 'wait' },
     ]);
 
     expect(state.doc.body.nodes.map((entry) => entry.id)).toEqual([
@@ -306,9 +252,11 @@ describe('connect / disconnect', () => {
       },
     });
     expect(renamed.doc.body.edges[0]).toEqual({ from: 'renamed', to: null });
-    expect(editorReducer(renamed, { type: 'autoLayout' }).doc.body.edges).toEqual(
-      renamed.doc.body.edges,
-    );
+    displayPositions(renamed.doc, new Map(), 300);
+    expect(renamed.doc.body.edges).toEqual([
+      { from: 'renamed', to: null },
+      { from: 'renamed', to: 'b', when: 'False' },
+    ]);
     expect(editorReducer(terminal, { type: 'undo' }).doc.body.edges).toEqual([]);
     const retargeted = editorReducer(terminal, { type: 'setEdgeTarget', index: 0, to: 'b' });
     expect(retargeted.doc.body.edges[0]?.to).toBe('b');
@@ -474,8 +422,6 @@ describe('renameNode', () => {
     });
     expect(b?.values).toEqual({ copied: '{{ steps.created.output.dn }}' });
     expect(renamed.doc.body.start).toBe('created');
-    expect(renamed.doc.positions.created).toEqual(initial.doc.positions.a);
-    expect(renamed.doc.positions.a).toBeUndefined();
     expect(renamed.selection.nodeIds).toEqual(['created']);
     expect(renamed.past).toHaveLength(1);
     const undone = editorReducer(renamed, { type: 'undo' });
@@ -570,98 +516,25 @@ describe('deleteSelection', () => {
   });
 });
 
-describe('autoLayout', () => {
-  it('reserves author pins before placing a missing step and keeps them when editing a name', () => {
-    const start = { x: 16, y: 112 };
-    const end = { x: 600, y: 400 };
-    const initial = initialEditorState({
+describe('automatic layout', () => {
+  it('ignores stored positions without rewriting the body across edits and resize', () => {
+    const saved = {
       ...body,
-      nodes: [
-        { id: 'a', type: 'action', ui: start },
-        { id: 'b', type: 'action' },
-        { id: 'c', type: 'action', ui: end },
-      ],
-      edges: [
-        { from: 'a', to: 'b' },
-        { from: 'b', to: 'c' },
-      ],
-    });
-    expect(initial.doc.layout).toBe('manual');
-    expect(position(initial, 'b')).not.toEqual(start);
-    const changed = editorReducer(initial, {
-      type: 'updateNode',
-      id: 'b',
-      patch: { name: 'Проверить' },
-    });
-    expect(docToBody(changed.doc).nodes.map((node) => node.ui)).toEqual([
-      start,
-      position(initial, 'b'),
-      end,
-    ]);
-  });
-
-  it('does not save the screen projection of coincident pins on an ordinary edit', () => {
-    const pins = body.nodes.map((node) => ({ ...node, ui: { x: 0, y: 0 } }));
-    const initial = initialEditorState({ ...body, nodes: pins });
-    const changed = editorReducer(initial, {
-      type: 'updateNode',
-      id: 'a',
-      patch: { name: 'Старт' },
-    });
-    expect(changed.doc.layout).toBe('projected');
-    expect(docToBody(changed.doc).nodes.map((node) => node.ui)).toEqual(
-      pins.map((node) => node.ui),
+      nodes: body.nodes.map((node) => ({ ...node, ui: { x: 900, y: 900 } })),
+    };
+    const initial = initialEditorState(saved);
+    expect(docToBody(initial.doc)).toEqual(saved);
+    expect(displayPositions(initial.doc, new Map(), 300)).toEqual(
+      layoutBody(saved, new Map(), 300),
     );
-  });
-
-  it('preserves a palette insertion next to a projected chain across save, resize and undo', () => {
-    const ui = { x: 0, y: 0 };
-    const initial = initialEditorState({
-      ...body,
-      nodes: body.nodes.slice(0, 2).map((node) => ({ ...node, ui })),
+    const changed = editorReducer(initial, {
+      type: 'addNode',
+      kind: 'wait',
     });
-    const at = { x: 272, y: 112 };
-    const added = editorReducer(initial, { type: 'addNode', kind: 'wait', at, after: 'a' });
-    const saved = docToBody(added.doc);
-    expect(saved.nodes.map((node) => node.ui)).toEqual([ui, at, ui]);
-    for (const doc of [added.doc, initialEditorState(saved).doc]) {
-      for (const width of [300, 1200]) {
-        const view = displayPositions(doc, new Map([['a', 92]]), width);
-        expect(view.wait_1).toEqual(at);
-        expect(view.a).not.toEqual(view.b);
-      }
-    }
-    expect(editorReducer(added, { type: 'undo' }).doc).toEqual(initial.doc);
-  });
-
-  it('starts a manual move from the visible measured layout and restores reflow on undo', () => {
-    const initial = initialEditorState(body);
-    const origin = layoutBody(body, new Map([['a', 194]]), 300);
-    expect(origin.b).not.toEqual(initial.doc.positions.b);
-    const moved = run(
-      [
-        { type: 'moveNodes', origin, ids: ['b'], dx: 8, dy: 0, phase: 'begin' },
-        { type: 'moveNodes', ids: ['b'], dx: 0, dy: 0, phase: 'end' },
-      ],
-      initial,
-    );
-    expect(moved.doc.layout).toBe('manual');
-    expect(moved.doc.positions.b).toEqual({ x: (origin.b?.x ?? 0) + 8, y: origin.b?.y });
-    expect(moved.doc.positions.c).toEqual(origin.c);
-    const undo = editorReducer(moved, { type: 'undo' });
-    expect(undo.doc).toEqual(initial.doc);
-    expect(editorReducer(undo, { type: 'redo' }).doc).toEqual(moved.doc);
-  });
-
-  it('recomputes every position from the layered layout', () => {
-    const moved = run([
-      { type: 'moveNodes', ids: ['a'], dx: 320, dy: 320, phase: 'begin' },
-      { type: 'moveNodes', ids: ['a'], dx: 0, dy: 0, phase: 'end' },
-    ]);
-    const relaid = editorReducer(moved, { type: 'autoLayout' });
-
-    expect(relaid.doc.positions).toEqual(layoutBody(body));
-    expect(relaid.doc.layout).toBe('auto');
+    expect(changed.doc.body.nodes.slice(0, 3)).toEqual(saved.nodes);
+    expect(changed.doc.body.nodes[3]?.ui).toBeUndefined();
+    expect(docToBody(editorReducer(changed, { type: 'undo' }).doc)).toEqual(saved);
+    expect(changed.doc.body.edges).toEqual(saved.edges);
   });
 });
 
@@ -669,11 +542,37 @@ describe('history cap', () => {
   it('keeps at most HISTORY_LIMIT undo steps', () => {
     let state = initialEditorState(body);
     for (let index = 0; index < HISTORY_LIMIT + 10; index += 1) {
-      state = editorReducer(state, { type: 'addNode', kind: 'set', at: { x: 0, y: 0 } });
+      state = editorReducer(state, { type: 'addNode', kind: 'set' });
     }
 
     expect(state.past).toHaveLength(HISTORY_LIMIT);
     expect(canUndo(state)).toBe(true);
+  });
+});
+
+describe('isStarterDraft', () => {
+  it('recognizes only the untouched one-block draft created for a new process', () => {
+    const starter: ProcessBody = {
+      schema_version: 1,
+      start: 'start',
+      nodes: [createStarterNode('Начальные значения', 'начало')],
+      edges: [],
+    };
+    expect(isStarterDraft(starter)).toBe(true);
+    expect(
+      isStarterDraft({
+        ...starter,
+        nodes: [{ id: 'other', type: 'set', values: {} }],
+        start: 'other',
+      }),
+    ).toBe(false);
+    expect(isStarterDraft({ ...starter, edges: [{ from: 'start', to: null }] })).toBe(false);
+    expect(
+      isStarterDraft({
+        ...starter,
+        nodes: [...starter.nodes, { id: 'other', type: 'set', values: {} }],
+      }),
+    ).toBe(false);
   });
 });
 

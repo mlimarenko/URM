@@ -15,10 +15,10 @@ use utoipa::{
 };
 
 use crate::{
-    access, audit, auth, form_schema, forms, mcp, notifications, people, preferences,
-    principal_directory, reports, resource_batches, resource_operations, resources, rum,
-    run_decisions, run_forms, run_payloads, run_tools, runs, secrets, settings, sources,
-    template_runs, template_schedules, templates, tokens,
+    access, audit, auth, form_schema, forms, mcp, notifications, people, principal_directory,
+    reports, resource_batches, resource_operations, resources, rum, run_decisions, run_forms,
+    run_payloads, run_tools, runs, secrets, settings, sources, template_runs, template_schedules,
+    templates, tokens,
 };
 
 #[derive(OpenApi)]
@@ -28,7 +28,6 @@ use crate::{
         auth::login, auth::callback, auth::logout, auth::me,
         auth::local::methods, auth::local::challenge, auth::local::local_login,
         tokens::create_token, tokens::list_tokens, tokens::revoke_token,
-        preferences::get_telemetry_consent, preferences::put_telemetry_consent,
         mcp::rpc, mcp::method_not_allowed,
         settings::get_group_role_mappings, settings::put_group_role_mappings,
         settings::list_roles, settings::create_role, settings::update_role, settings::delete_role,
@@ -77,14 +76,13 @@ use crate::{
         run_tools::artifacts::download_run_tool_artifact,
         notifications::list_notifications, notifications::mark_notification_read,
         notifications::list_notification_recipients,
-        rum::ingest_rum,
+        rum::telemetry_config, rum::ingest_rum,
     ),
     components(schemas(
         auth::Profile,
         auth::local::AuthMethods, auth::local::CsrfChallenge, auth::local::LocalLogin,
         tokens::CreateTokenInput, tokens::CreatedApiToken, tokens::ApiTokenSummary,
-        preferences::TelemetryConsent, preferences::TelemetryConsentResponse,
-        preferences::TelemetryConsentInput,
+        rum::TelemetryConfig,
         settings::GroupRoleMapping, settings::RoleSummary,
         settings::CreateRoleInput, settings::UpdateRolePermissionsInput,
         settings::retention::RetentionPolicy, settings::retention::RetentionPolicyInput,

@@ -108,6 +108,7 @@ export interface Account {
   /** null = источник не сообщил возможности. Это не «ничего не умеет». */
   capabilities: Record<string, boolean> | null;
   management_available: boolean;
+  management_unavailable_reason: string | null;
   groups: AccountGroupRef[];
   absent_since: string | null;
 }
@@ -429,10 +430,12 @@ export interface DeadAccount {
 
 export interface AuditEvent {
   id: string;
+  grant_id?: string | null;
+  run_id?: string | null;
   action: string;
   target: string;
   occurred_at: string;
-  /** null = действие системы */
+  /** null: system event or deleted principal */
   actor: { subject: string; display_name: string } | null;
 }
 

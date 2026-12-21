@@ -1195,6 +1195,9 @@ class TemplateActivities:
     @_activity_request_id
     async def get_run_form(self, wait_id: str) -> dict[str, Any]:
         """Fetch authoritative state, including API terminal outcomes."""
+        return await self._get_run_form(wait_id)
+
+    async def _get_run_form(self, wait_id: str) -> dict[str, Any]:
         return await self._form_request("GET", f"/internal/run-forms/{path_segment(wait_id)}")
 
     @activity.defn(name=COMPLETE_RUN_FORM_ACTIVITY)
@@ -2940,7 +2943,7 @@ async def _run_form_delivery_state(forms: TemplateActivities, hint: _RunFormHint
     # which correctly remains fenced when the parent execution has ended.
     if hint.status == "cleared":
         return hint
-    state = _RunFormState.model_validate(await forms.get_run_form(hint.wait_id))
+    state = _RunFormState.model_validate(await forms._get_run_form(hint.wait_id))
     if (state.wait_id, state.temporal_workflow_id, state.temporal_run_id) != (
         hint.wait_id,
         hint.temporal_workflow_id,

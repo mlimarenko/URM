@@ -90,11 +90,46 @@ pub(crate) struct ManagedAccessRequest<'a> {
     pub(crate) require_run: bool,
 }
 
+/// Which authority admitted one managed access mutation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManagedAccessMode {
+    /// Existing source manager: global `sources.manage` authority.
+    SourceManager,
+    /// Least-privilege `access.grant` for stored person/account/group IDs.
+    DelegatedGrant,
+}
+
+/// The single managed access authority rule. The caller passes the governing
+/// live snapshot: the session principal at HTTP eligibility, or the
+/// request/token-scoped execution authority at execution and effect claim.
+pub(crate) fn managed_access_authority(
+    actor: &auth::principal::PrincipalAuthorization,
+    action: &str,
+    permission: &str,
+    require_run: bool,
+) -> Option<ManagedAccessMode> {
+    if actor.holds("sources.manage")
+        && actor.holds(permission)
+        && (!require_run || actor.holds("runs.start"))
+    {
+        return Some(ManagedAccessMode::SourceManager);
+    }
+    if action == "access.grant"
+        && actor.holds("runs.start")
+        && actor.holds("access.manage")
+        && actor.holds(permission)
+        && actor.holds("access.read")
+        && actor.holds("people.read")
+    {
+        return Some(ManagedAccessMode::DelegatedGrant);
+    }
+    None
+}
+
 /// Authorize the exact access target and each separately scoped reference.
 pub(crate) async fn authorize_managed_access(
     tx: &mut Tx<'_>,
-    auth: &auth::AuthState,
-    principal: Uuid,
+    actor: &auth::principal::PrincipalAuthorization,
     request: &ManagedAccessRequest<'_>,
 ) -> Result<ProviderReceipt, ApiError> {
     validate_references(request.target.source_id, request.target, request.references)?;
@@ -107,7 +142,16 @@ pub(crate) async fn authorize_managed_access(
         .spec
         .managed_access_operation(&request.target.resource_type, "access.revoke")
         .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
-    current_authority(tx, auth, principal, &operation.permission, request.require_run).await?;
+    let mode =
+        managed_access_authority(actor, request.action, &operation.permission, request.require_run)
+            .ok_or(StatusCode::FORBIDDEN)?;
+    if mode == ManagedAccessMode::DelegatedGrant
+        && (request.references.len() != 1
+            || !matches!(request.references[0].role, ScopedReferenceRole::ReferencedAccount))
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let principal = actor.principal_id;
     require_scope_key(
         tx,
         principal,
@@ -148,7 +192,8 @@ pub(crate) async fn authorize_managed_access(
         match object_scope {
             Ok(()) => {}
             Err(StatusCode::FORBIDDEN)
-                if matches!(reference.role, ScopedReferenceRole::ReferencedAccount) =>
+                if matches!(reference.role, ScopedReferenceRole::ReferencedAccount)
+                    && mode == ManagedAccessMode::SourceManager =>
             {
                 let allowed: Option<i32> = sqlx::query_scalar("select 1 from resource_operation_grant where principal_id=$1 and source_id=$2 and resource_type=$3 and operation=$4 and target='collection' and scope='target' and container_type='' and cardinality(external_ids)=0 and cardinality(attributes)=0 for share")
                     .bind(principal).bind(request.target.source_id).bind(&reference.reference.resource_type)
@@ -245,6 +290,86 @@ mod tests {
         references: &'a [ScopedResourceReference],
     ) -> ManagedAccessRequest<'a> {
         ManagedAccessRequest { action: "access.grant", target, references, require_run: true }
+    }
+
+    async fn authorize(
+        tx: &mut Tx<'_>,
+        actor: Uuid,
+        request: &ManagedAccessRequest<'_>,
+    ) -> Result<ProviderReceipt, ApiError> {
+        let auth = auth::AuthState::stub();
+        let actor = auth::principal::resolve_principal_authorization(
+            &mut **tx,
+            auth.authorization_context(),
+            actor,
+        )
+        .await
+        .unwrap()
+        .expect("fixture actor has authorized evidence");
+        authorize_managed_access(tx, &actor, request).await
+    }
+
+    #[test]
+    fn delegated_authority_is_limited_to_access_grant_with_all_four_permissions() {
+        fn authorization(permissions: &[&str]) -> auth::principal::PrincipalAuthorization {
+            auth::principal::PrincipalAuthorization {
+                principal_id: Uuid::nil(),
+                role: None,
+                permissions: permissions.iter().map(|name| (*name).to_owned()).collect(),
+                evidence_revision: 1,
+                subject: String::new(),
+                display_name: String::new(),
+                execution_authority: auth::principal::ExecutionAuthority::Principal,
+            }
+        }
+        let delegated = ["runs.start", "access.manage", "access.read", "people.read"];
+        let actor = authorization(&delegated);
+        assert_eq!(
+            managed_access_authority(&actor, "access.grant", "access.manage", true),
+            Some(ManagedAccessMode::DelegatedGrant)
+        );
+        assert_eq!(managed_access_authority(&actor, "access.adopt", "access.manage", true), None);
+        assert_eq!(managed_access_authority(&actor, "access.renew", "access.manage", true), None);
+        assert_eq!(managed_access_authority(&actor, "access.revoke", "access.manage", true), None);
+        assert_eq!(
+            managed_access_authority(&actor, "access.grant", "sources.manage", true),
+            None,
+            "an operation permission other than access.manage is not covered by the delegation"
+        );
+        for missing in delegated {
+            let narrowed: Vec<&str> =
+                delegated.into_iter().filter(|name| *name != missing).collect();
+            assert_eq!(
+                managed_access_authority(
+                    &authorization(&narrowed),
+                    "access.grant",
+                    "access.manage",
+                    true
+                ),
+                None,
+                "missing {missing}"
+            );
+        }
+        let manager = authorization(&["sources.manage", "access.manage", "runs.start"]);
+        assert_eq!(
+            managed_access_authority(&manager, "access.revoke", "access.manage", true),
+            Some(ManagedAccessMode::SourceManager)
+        );
+        assert_eq!(
+            managed_access_authority(&manager, "access.grant", "access.manage", true),
+            Some(ManagedAccessMode::SourceManager),
+            "existing source-manager authority keeps its broad path"
+        );
+        assert_eq!(
+            managed_access_authority(
+                &authorization(&["sources.manage", "access.manage"]),
+                "access.grant",
+                "access.manage",
+                true
+            ),
+            None,
+            "a source manager still needs runs.start when a run is required"
+        );
     }
 
     fn descriptor() -> Value {
@@ -414,7 +539,6 @@ mod tests {
                 },
             },
         ];
-        let auth = auth::AuthState::stub();
         let grant = "insert into resource_operation_grant(principal_id,source_id,resource_type,operation,target,external_ids,attributes) values($1,$2,$3,$4,'object',array[$5]::text[],array[]::text[])";
         sqlx::query(grant)
             .bind(actor)
@@ -426,9 +550,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            authorize_managed_access(&mut tx, &auth, actor, &admission(&target, &references))
-                .await
-                .err(),
+            authorize(&mut tx, actor, &admission(&target, &references)).await.err(),
             Some(StatusCode::FORBIDDEN)
         );
         sqlx::query("delete from resource_operation_grant where principal_id=$1 and source_id=$2 and operation='grant'")
@@ -436,9 +558,7 @@ mod tests {
         sqlx::query("insert into resource_operation_grant(principal_id,source_id,resource_type,operation,target,external_ids,attributes) values($1,$2,'user','access.grant','collection',array[]::text[],array[]::text[])")
             .bind(actor).bind(source).execute(&mut *tx).await.unwrap();
         assert_eq!(
-            authorize_managed_access(&mut tx, &auth, actor, &admission(&target, &references))
-                .await
-                .err(),
+            authorize(&mut tx, actor, &admission(&target, &references)).await.err(),
             Some(StatusCode::FORBIDDEN)
         );
         sqlx::query(grant)
@@ -453,9 +573,7 @@ mod tests {
         sqlx::query("insert into resource_operation_grant(principal_id,source_id,resource_type,operation,target,external_ids,attributes) values($1,$2,'group','access.grant','collection',array[]::text[],array[]::text[])")
             .bind(actor).bind(source).execute(&mut *tx).await.unwrap();
         assert_eq!(
-            authorize_managed_access(&mut tx, &auth, actor, &admission(&target, &references))
-                .await
-                .err(),
+            authorize(&mut tx, actor, &admission(&target, &references)).await.err(),
             Some(StatusCode::FORBIDDEN)
         );
         sqlx::query(grant)
@@ -467,25 +585,17 @@ mod tests {
             .execute(&mut *tx)
             .await
             .unwrap();
-        assert!(
-            authorize_managed_access(&mut tx, &auth, actor, &admission(&target, &references))
-                .await
-                .is_ok()
-        );
+        assert!(authorize(&mut tx, actor, &admission(&target, &references)).await.is_ok());
         sqlx::query("delete from resource_operation_grant where principal_id=$1 and source_id=$2 and resource_type='user' and operation='access.grant' and target='collection'")
             .bind(actor).bind(source).execute(&mut *tx).await.unwrap();
         assert_eq!(
-            authorize_managed_access(&mut tx, &auth, actor, &admission(&target, &references))
-                .await
-                .err(),
+            authorize(&mut tx, actor, &admission(&target, &references)).await.err(),
             Some(StatusCode::FORBIDDEN)
         );
         sqlx::query("insert into resource_operation_grant(principal_id,source_id,resource_type,operation,target,external_ids,attributes) values($1,$2,'user','access.revoke','collection',array[]::text[],array[]::text[])")
             .bind(actor).bind(source).execute(&mut *tx).await.unwrap();
         assert_eq!(
-            authorize_managed_access(&mut tx, &auth, actor, &admission(&target, &references))
-                .await
-                .err(),
+            authorize(&mut tx, actor, &admission(&target, &references)).await.err(),
             Some(StatusCode::FORBIDDEN)
         );
         sqlx::query("delete from resource_operation_grant where principal_id=$1 and source_id=$2")
@@ -504,9 +614,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            authorize_managed_access(&mut tx, &auth, actor, &admission(&target, &references))
-                .await
-                .err(),
+            authorize(&mut tx, actor, &admission(&target, &references)).await.err(),
             Some(StatusCode::FORBIDDEN)
         );
         sqlx::query(grant)
@@ -519,9 +627,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            authorize_managed_access(&mut tx, &auth, actor, &admission(&target, &references))
-                .await
-                .err(),
+            authorize(&mut tx, actor, &admission(&target, &references)).await.err(),
             Some(StatusCode::FORBIDDEN)
         );
         sqlx::query(grant)
@@ -533,16 +639,13 @@ mod tests {
             .execute(&mut *tx)
             .await
             .unwrap();
-        let accepted =
-            authorize_managed_access(&mut tx, &auth, actor, &admission(&target, &references))
-                .await
-                .expect("exact target and references permit admission");
+        let accepted = authorize(&mut tx, actor, &admission(&target, &references))
+            .await
+            .expect("exact target and references permit admission");
         let mut foreign = references.clone();
         foreign[1].reference.source_id = Uuid::new_v4();
         assert_eq!(
-            authorize_managed_access(&mut tx, &auth, actor, &admission(&target, &foreign))
-                .await
-                .err(),
+            authorize(&mut tx, actor, &admission(&target, &foreign)).await.err(),
             Some(StatusCode::BAD_REQUEST)
         );
         sqlx::query("delete from group_role_mapping where group_name=$1")
@@ -551,9 +654,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            authorize_managed_access(&mut tx, &auth, actor, &admission(&target, &references))
-                .await
-                .err(),
+            authorize(&mut tx, actor, &admission(&target, &references)).await.err(),
             Some(StatusCode::FORBIDDEN)
         );
         // Identity revalidation alone does not prove lawful ledger cleanup.

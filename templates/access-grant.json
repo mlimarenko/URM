@@ -5,7 +5,7 @@
     "schema": {
       "type": "object",
       "title": "Выдача доступа",
-      "required": ["person_id", "account_id", "group_id"],
+      "required": ["person_id", "account_id", "group_id", "expires_at"],
       "x-urm-order": ["person_id", "account_id", "group_id", "expires_at"],
       "additionalProperties": false,
       "properties": {

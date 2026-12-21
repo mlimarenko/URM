@@ -876,16 +876,30 @@ async fn sync_people(
     let source_id = parse_source_id(&batch.source_id)?;
     validate_sync_batch(&batch)?;
     let mut tx = begin_sync(&state.pool, source_id).await?;
-    let config_text: String = sqlx::query_scalar("select config::text from source where id = $1")
-        .bind(source_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|error| SyncError::Database(error.to_string()))?
-        .ok_or(SyncError::UnknownSource)?;
+    let source_row: (String, String) =
+        sqlx::query_as("select kind, config::text from source where id = $1")
+            .bind(source_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error| SyncError::Database(error.to_string()))?
+            .ok_or(SyncError::UnknownSource)?;
+    let (source_kind, config_text) = source_row;
 
     let source_config: Value = serde_json::from_str(&config_text)
         .map_err(|error| SyncError::Database(error.to_string()))?;
-    let match_key = source_config.get("person_match_key").and_then(Value::as_str);
+    if source_kind == "idp.keycloak"
+        && source_config.get("sync_memberships").and_then(Value::as_bool) != Some(true)
+    {
+        return Err(SyncError::InvalidInput(
+            "an idp.keycloak source must opt in to membership synchronization".to_owned(),
+        ));
+    }
+    // Keycloak accounts never auto-link into persons from another source: an
+    // external IdP identity is not proof of same-person identity across URM's
+    // directory sources. Explicit registry operations remain the only merge path.
+    let match_key = (source_kind != "idp.keycloak")
+        .then(|| source_config.get("person_match_key").and_then(Value::as_str))
+        .flatten();
     let display_name_key = source_config.get("person_display_name_key").and_then(Value::as_str);
 
     let mut present_account_ids: Vec<&str> = Vec::with_capacity(batch.accounts.len());
@@ -3146,7 +3160,16 @@ const PENDING_APPLY_QUERY: &str = "select access_grant.id as grant_id, \
        where access_grant.apply_state = 'pending' \
         and account.source_id = directory_group.source_id \
         and account.absent_since is null and directory_group.absent_since is null \
-        and directory_group.attributes->>'membership_support' = 'member_dn' \
+        and (case when source.kind = 'idp.keycloak' then \
+            directory_group.attributes->>'membership_support' = 'keycloak_direct' \
+            and source.config->'sync_memberships' = 'true'::jsonb \
+            and source.config->'allow_writes' = 'true'::jsonb \
+            and exists (select 1 from jsonb_array_elements_text( \
+                case when jsonb_typeof(source.config->'managed_group_ids') = 'array' \
+                    then source.config->'managed_group_ids' else '[]'::jsonb end \
+            ) managed(id) \
+                where managed.id = directory_group.external_id) \
+         else directory_group.attributes->>'membership_support' = 'member_dn' end) \
         and access_grant.write_operation_id is null \
        and access_grant.revoked_at is null \
        and (access_grant.expires_at is null or access_grant.expires_at > now()) \
@@ -3167,7 +3190,16 @@ const PENDING_REMOVE_QUERY: &str = "select access_grant.id as grant_id, \
       where access_grant.revoked_at is not null \
         and account.source_id = directory_group.source_id \
         and account.absent_since is null and directory_group.absent_since is null \
-        and directory_group.attributes->>'membership_support' = 'member_dn' \
+        and (case when source.kind = 'idp.keycloak' then \
+            directory_group.attributes->>'membership_support' = 'keycloak_direct' \
+            and source.config->'sync_memberships' = 'true'::jsonb \
+            and source.config->'allow_writes' = 'true'::jsonb \
+            and exists (select 1 from jsonb_array_elements_text( \
+                case when jsonb_typeof(source.config->'managed_group_ids') = 'array' \
+                    then source.config->'managed_group_ids' else '[]'::jsonb end \
+            ) managed(id) \
+                where managed.id = directory_group.external_id) \
+         else directory_group.attributes->>'membership_support' = 'member_dn' end) \
        and access_grant.apply_state = 'applied' \
         and access_grant.ownership in ('urm', 'adopted') \
          and access_grant.membership_removed_at is null \
@@ -4237,6 +4269,9 @@ impl From<TemplateRunsError> for InternalError {
                 Self::Unprocessable("process permissions are unavailable".to_owned())
             }
             error @ TemplateRunsError::ResourceContext(_) => Self::Conflict(error.to_string()),
+            TemplateRunsError::ManagedGroupUnavailable { field, detail } => {
+                Self::Conflict(format!("field '{field}' {detail}"))
+            }
             TemplateRunsError::InvalidInput(detail) => Self::Conflict(detail),
             // `NotFound` cannot happen here — `template_schedule.template_id`
             // cascades from `template` — so it shares the terminal conflict.

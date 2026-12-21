@@ -186,6 +186,61 @@ def test_closed_cycle_is_refused() -> None:
     _refused(payload, "не имеет пути к завершению")
 
 
+@pytest.mark.parametrize(
+    ("right_join", "returns_to_fork", "message"),
+    [
+        pytest.param("first", False, None, id="local-cycle-and-join-boundary"),
+        pytest.param(
+            "first",
+            True,
+            "ветка parallel-узла 'split' не должна возвращаться в развилку",
+            id="return-to-fork",
+        ),
+        pytest.param(
+            "second",
+            False,
+            "ветки parallel-узла 'split' не могут сходиться в нескольких join",
+            id="different-joins",
+        ),
+        pytest.param(
+            "second",
+            True,
+            "ветка parallel-узла 'split' не должна возвращаться в развилку",
+            id="return-to-fork-before-different-joins",
+        ),
+    ],
+)
+def test_parallel_region_validation(
+    right_join: str, returns_to_fork: bool, message: str | None
+) -> None:
+    payload: dict[str, Any] = {
+        "schema_version": 1,
+        "start": "split",
+        "nodes": [
+            {"id": "split", "type": "parallel"},
+            {"id": "left", "type": "condition"},
+            {"id": "right", "type": "condition"},
+            {"id": "first", "type": "join"},
+            {"id": "second", "type": "join"},
+        ],
+        "edges": [
+            {"from": "split", "to": "left"},
+            {"from": "split", "to": "right"},
+            {"from": "left", "to": "left", "when": "false"},
+            {"from": "left", "to": "first"},
+            {"from": "right", "to": right_join},
+            # A join beyond the first join is outside this parallel region.
+            {"from": "first", "to": "second"},
+        ],
+    }
+    if returns_to_fork:
+        payload["edges"].append({"from": "right", "to": "split", "when": "false"})
+    if message is None:
+        Graph.model_validate(payload)
+    else:
+        _refused(payload, message)
+
+
 @pytest.mark.parametrize("version", [True, 1.0, "1", 2])
 def test_schema_version_must_be_the_integer_one(version: object) -> None:
     payload = _minimal()

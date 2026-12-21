@@ -25,6 +25,12 @@ These version domains are independent:
 | Executable format | Graph `schema_version: 1` and fingerprint `sandboxed-jinja2-typed-filters-v1` |
 | Process revision | Each newly published catalog process starts at revision `1`; later publication changes increment its own revision |
 
+Compose runs `postgres:19-trixie`. An existing PostgreSQL 18 volume needs an
+explicit migration that preserves the URM database and both Temporal databases
+(`temporal` and `temporal_visibility`) before changing the major image; never
+delete the volume or accept an empty database as an upgrade. See
+[PostgreSQL 19](installation.md#postgresql-19).
+
 ### Fresh database baseline
 
 The initial migration replaces the former migration chain. Its version-1
@@ -48,7 +54,7 @@ database and workflow state, not merely an older image.
 ### Initial catalog publication
 
 The API image owns the catalog copied from `templates/`. After the worker
-registers its current plugin manifest, native catalog sync publishes the 24
+registers its current plugin manifest, native catalog sync publishes the 27
 root JSON documents. In an empty database, each starts at revision `1` with
 current executable pins. This initialization does not execute the processes
 or import requests, run history, grants or custom templates.

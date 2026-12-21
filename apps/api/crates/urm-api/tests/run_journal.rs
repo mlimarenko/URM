@@ -55,7 +55,7 @@ async fn template_authority_fixture(
     }
     let template: sqlx::types::Uuid = sqlx::query_scalar("insert into template(name,body,published,execution_manifest) values($1,$2,true,$3) returning id")
         .bind(&name).bind(&body).bind(&manifest).fetch_one(&pool).await.unwrap();
-    let token: sqlx::types::Uuid = sqlx::query_scalar("insert into api_token(principal_id,name,token_hash,permissions) values($1,'journal',$2,array['runs.start','access.manage']) returning id")
+    let token: sqlx::types::Uuid = sqlx::query_scalar("insert into api_token(principal_id,name,token_hash,permissions) values($1,'journal',$2,array['runs.start','access.manage','sources.manage']) returning id")
         .bind(actor).bind(uuid::Uuid::new_v4().as_bytes().as_slice()).fetch_one(&pool).await.unwrap();
     let request: sqlx::types::Uuid = sqlx::query_scalar("insert into template_run_request(template_id,template_name,template_revision,requested_by_principal_id,body,execution_manifest,status,temporal_run_id,dry_run,authority_token_id,authority_permission_ceiling) values($1,$2,1,$3,$4,$5,'started',$6,$7,$8,$9) returning id")
         .bind(template).bind(&name).bind(actor).bind(&body).bind(&manifest).bind(&temporal).bind(dry_run)
@@ -72,7 +72,7 @@ async fn template_authority_fixture(
 async fn template_action_and_compensation_recheck_token_on_each_open() {
     let (internal, pool, temporal, token, _) = template_authority_fixture(
         true,
-        &["runs.start", "access.manage"],
+        &["runs.start", "access.manage", "sources.manage"],
         false,
         "keycloak.test",
         None,
@@ -91,7 +91,7 @@ async fn template_action_and_compensation_recheck_token_on_each_open() {
         post(&internal, &path, opening("effect", "compensation", 1)).await.0,
         StatusCode::UNPROCESSABLE_ENTITY
     );
-    sqlx::query("update api_token set permissions=array['runs.start','access.manage'],expires_at=now()-interval '1 second' where id=$1").bind(token).execute(&pool).await.unwrap();
+    sqlx::query("update api_token set permissions=array['runs.start','access.manage','sources.manage'],expires_at=now()-interval '1 second' where id=$1").bind(token).execute(&pool).await.unwrap();
     assert_eq!(post(&internal, &path, first.clone()).await.0, StatusCode::UNPROCESSABLE_ENTITY);
     sqlx::query("update api_token set expires_at=null,revoked_at=now() where id=$1")
         .bind(token)
@@ -121,7 +121,7 @@ async fn accepted_tree_includes_the_permissions_of_pinned_compensation() {
     }
     let (internal, _, temporal, _, _) = template_authority_fixture(
         true,
-        &["runs.start", "access.manage"],
+        &["runs.start", "access.manage", "sources.manage"],
         false,
         "fixture.read",
         Some("keycloak.reset_otp"),

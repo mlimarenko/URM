@@ -245,6 +245,10 @@ renders a textarea without changing the type or its checks.
 selection: the portal allows one value. It does not change the schema type, so
 the API and worker still accept and validate a string.
 
+`x-urm-managed-group-source: "source"` binds a scalar `urm-group-id` field
+to the required `source` field of kind `idp.keycloak`. Only managed groups
+from that source are listed. Changing the source clears the selection.
+
 `x-urm-role-groups` maps role values to one or more catalog group names on a
 string group property. Its keys must belong to the `role` field's enum; values
 are non-blank, free of control characters, at most 300 characters, and a list

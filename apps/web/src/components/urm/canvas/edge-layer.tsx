@@ -1,8 +1,10 @@
-import { memo, useId, useRef, useState, type DragEvent } from 'react';
+import { memo, useId, useMemo, useRef, useState, type DragEvent } from 'react';
 import type { ProcessBody } from '@/api';
 import { cn } from '@/lib/utils';
+import { useLanguage } from '@/i18n/context';
 import { useText } from '@/i18n/messages';
 import { roundedOrthogonalPath, type EdgeGeometry } from './model/edge-geometry';
+import { nodeDisplayLabel } from './model/node-label';
 import type { Point, Rect, Selection } from './model/types';
 
 interface PendingEdge {
@@ -16,6 +18,10 @@ export interface EdgeLayerProps {
   selection: Selection;
   pending: PendingEdge | null;
   readOnly?: boolean | undefined;
+  /** Canvas zoom keeps the invisible edge hit stroke usable at low zoom. */
+  zoom?: number | undefined;
+  /** Explicit canvas-space hit width; overrides the zoom-derived width. */
+  hitStrokeWidth?: number | undefined;
   onSelectEdge: (index: number) => void;
   onSetWhen: (index: number, when: string | undefined) => void;
   onDropBlockOnEdge?: ((event: DragEvent<SVGPathElement>, index: number) => void) | undefined;
@@ -138,11 +144,24 @@ export const EdgeLayer = memo(function EdgeLayer({
   selection,
   pending,
   readOnly = false,
+  zoom = 1,
+  hitStrokeWidth,
   onSelectEdge,
   onSetWhen,
   onDropBlockOnEdge,
 }: EdgeLayerProps) {
   const arrow = useId();
+  const t = useText();
+  const { language } = useLanguage();
+  const nodesById = useMemo(() => new Map(body.nodes.map((node) => [node.id, node])), [body.nodes]);
+  const labelOf = (id: string): string => {
+    const node = nodesById.get(id);
+    return node ? nodeDisplayLabel(node, language) : id;
+  };
+  // Keep the hit stroke about 12 screen pixels wide at any zoom, capped so a
+  // very shrunk overview does not turn the whole graph into one hit target.
+  const hitWidth = hitStrokeWidth ?? Math.min(80, Math.max(12, 12 / Math.max(zoom, 0.04)));
+  const hasFocus = selection.nodeIds.length > 0 || selection.edgeIndexes.length > 0;
 
   return (
     <svg
@@ -181,15 +200,23 @@ export const EdgeLayer = memo(function EdgeLayer({
       {body.edges.map((edge, index) => {
         const geometry = routes[index];
         if (!geometry) return null;
-        const hasFocus = selection.nodeIds.length > 0 || selection.edgeIndexes.length > 0;
+        const edgeSelected = selection.edgeIndexes.includes(index);
         const selected =
-          selection.edgeIndexes.includes(index) ||
+          edgeSelected ||
           selection.nodeIds.includes(edge.from) ||
           (edge.to !== null && selection.nodeIds.includes(edge.to));
+        const targetLabel = edge.to === null ? t('canvasNodeFinish') : labelOf(edge.to);
+        const edgeName = [
+          t('canvasEdgeDiagnostic', { row: index + 1 }),
+          `${labelOf(edge.from)} → ${targetLabel}`,
+          edge.when ? `${t('canvasEditWhen')}: ${edge.when}` : '',
+        ]
+          .filter(Boolean)
+          .join(', ');
         return (
           <g
             key={`${edge.from}->${edge.to ?? 'null'}:${String(index)}`}
-            className={hasFocus && !selected ? 'opacity-35' : undefined}
+            className={cn('group', hasFocus && !selected && 'opacity-35')}
           >
             {/* Невидимая широкая полоса под линией: тонкое ребро иначе
                 попадает под курсор только точным попаданием в 1.5 px. */}
@@ -198,12 +225,32 @@ export const EdgeLayer = memo(function EdgeLayer({
               d={geometry.path}
               fill="none"
               stroke="transparent"
-              strokeWidth={12}
-              className="cursor-pointer"
+              strokeWidth={hitWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              role="button"
+              tabIndex={0}
+              aria-label={edgeName}
+              aria-pressed={edgeSelected}
+              className="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
               style={{ pointerEvents: 'stroke' }}
               onPointerDown={(event) => {
+                if (event.button !== 0) return;
                 event.stopPropagation();
                 event.preventDefault();
+                onSelectEdge(index);
+              }}
+              onClick={(event) => {
+                // Mouse and touch selection happens on pointerdown; this is the
+                // assistive-technology click path for the focusable SVG target.
+                if (event.detail !== 0) return;
+                event.stopPropagation();
+                onSelectEdge(index);
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter' && event.key !== ' ') return;
+                event.preventDefault();
+                event.stopPropagation();
                 onSelectEdge(index);
               }}
               onDragOver={(event) => {
@@ -223,7 +270,10 @@ export const EdgeLayer = memo(function EdgeLayer({
               fill="none"
               strokeWidth={selected ? 2.5 : 1.75}
               strokeDasharray={geometry.isBackEdge || geometry.isSelfLoop ? '6 4' : undefined}
-              className={selected ? 'stroke-primary' : 'stroke-muted-foreground'}
+              className={cn(
+                selected ? 'stroke-primary' : 'stroke-muted-foreground',
+                'group-focus-within:stroke-primary',
+              )}
               markerEnd={`url(#${arrow}${selected ? '-selected' : ''})`}
             />
           </g>

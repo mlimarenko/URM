@@ -705,7 +705,12 @@ function TableHead<T>({
                 column.className,
               )}
             >
-              <div className="flex min-w-max items-center gap-1">
+              <div
+                className={cn(
+                  'flex min-w-max items-center gap-1',
+                  column.className?.includes('text-right') && 'justify-end',
+                )}
+              >
                 {onSort && column.getSortValue ? (
                   <Button
                     type="button"
@@ -1031,7 +1036,7 @@ export function DataTable<T>({
           />
         </table>
       </fieldset>
-      {showControls && pagination !== false ? (
+      {showControls && pagination !== false && paging.total > 0 ? (
         <ListPagination
           {...paging}
           totalPages={Math.max(1, Math.ceil(paging.total / paging.pageSize))}

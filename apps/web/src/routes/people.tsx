@@ -12,7 +12,7 @@ import { createFileRoute, Link, Outlet, useNavigate, useRouterState } from '@tan
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
-import { Plus, Search, UserPlus, X } from 'lucide-react';
+import { Check, Plus, Search, UserPlus, X } from 'lucide-react';
 import {
   api,
   ApiError,
@@ -27,6 +27,7 @@ import { avatarTone, getInitials } from '@/lib/avatar';
 import { AppShell } from '@/components/urm/app-shell';
 import { FilterSelect, ListTabs } from '@/components/urm/list-controls';
 import { DataTable, type DataColumn } from '@/components/urm/data-table';
+import { RowActionBar } from '@/components/urm/row-actions';
 import { isSourceId } from '@/lib/sourceOptions';
 import { Panel, PanelHeader, Pill, FormActions } from '@/components/urm/primitives';
 import { EmptyState, ErrorState, NoPermission, SkeletonRows } from '@/components/urm/states';
@@ -752,29 +753,34 @@ function buildRequestColumns({
       id: 'actions',
       header: t('tableActions'),
       required: true,
+      className: 'w-px whitespace-nowrap text-right',
       cell: (request) =>
         request.state === 'pending_approval' ? (
-          <div className="flex flex-wrap gap-2">
-            <Button
-              size="sm"
-              disabled={decidePending}
-              onClick={() => {
-                onApprove(request);
-              }}
-            >
-              {t('requestsApprove')}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={decidePending}
-              onClick={() => {
-                onReject(request);
-              }}
-            >
-              {t('requestsReject')}
-            </Button>
-          </div>
+          <RowActionBar
+            menuLabel={t('entityActions', { name: request.login })}
+            inline={[
+              {
+                id: 'approve',
+                label: t('requestsApprove'),
+                icon: <Check className="size-4" aria-hidden="true" />,
+                tone: 'ok',
+                disabled: decidePending,
+                onSelect: () => {
+                  onApprove(request);
+                },
+              },
+              {
+                id: 'reject',
+                label: t('requestsReject'),
+                icon: <X className="size-4" aria-hidden="true" />,
+                tone: 'danger',
+                disabled: decidePending,
+                onSelect: () => {
+                  onReject(request);
+                },
+              },
+            ]}
+          />
         ) : null,
     });
   }

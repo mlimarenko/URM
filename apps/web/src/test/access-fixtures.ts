@@ -101,6 +101,7 @@ export const ACCESS_PERSON: PersonDetail = {
       attributes: {},
       capabilities: null,
       management_available: true,
+      management_unavailable_reason: null,
       absent_since: null,
       groups: [
         {

@@ -27,14 +27,12 @@ SYNC_SOURCE_DIRECT_ACTIVITY = "urm.sync-source-direct"
 
 #: Вид источника, у которого есть каталог людей.
 DIRECTORY_LDAP = "directory.ldap"
+IDP_KEYCLOAK = "idp.keycloak"
 
 #: Вид источника с почтовыми ящиками Stalwart.
 MAIL_STALWART = "mail.stalwart"
 
-#: Виды источников, которым сверка расписаний заводит расписание: у обоих есть
-#: синхронизируемый срез. Прочие виды (IdP и подобные) расписания
-#: синхронизации не получают.
-SYNCABLE_KINDS = frozenset({DIRECTORY_LDAP, MAIL_STALWART})
+SYNCABLE_KINDS = frozenset({DIRECTORY_LDAP, MAIL_STALWART, IDP_KEYCLOAK})
 
 #: Интервал по умолчанию, когда у источника нет своего ``sync_schedule``.
 DEFAULT_SYNC_INTERVAL = timedelta(minutes=15)
@@ -69,6 +67,12 @@ class SourceRecord(BaseModel):
     kind: str
     config: dict[str, Any] = Field(default_factory=dict)
     sync_schedule: dict[str, Any] | None = None
+
+    @property
+    def sync_enabled(self) -> bool:
+        if self.kind == IDP_KEYCLOAK:
+            return self.config.get("sync_memberships") is True
+        return self.kind in SYNCABLE_KINDS
 
 
 class SourceReadInput(BaseModel):

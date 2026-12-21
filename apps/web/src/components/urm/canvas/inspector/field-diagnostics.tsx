@@ -2,7 +2,7 @@ import type { Violation } from '@/api';
 import { cn } from '@/lib/utils';
 import { useText } from '@/i18n/messages';
 import { useLanguage } from '@/i18n/context';
-import { graphDiagnosticLabel } from '@/lib/vocabulary';
+import { graphViolationLabel } from '../model/diagnostics';
 
 /**
  * Violations attached to one field: a `role="alert"` list next to the input,
@@ -30,7 +30,7 @@ export function FieldDiagnostics({
     >
       {violations.map((violation, index) => (
         <li key={`${violation.code}-${String(index)}`} className="[overflow-wrap:anywhere]">
-          {graphDiagnosticLabel(violation.code, language)}
+          {graphViolationLabel(violation.code, language)}
         </li>
       ))}
     </ul>
@@ -54,7 +54,7 @@ export function NodeDiagnostics({
       <ul role="alert" className="space-y-0.5 text-xs text-foreground/80">
         {violations.map((violation, index) => (
           <li key={`${violation.code}-${String(index)}`} className="[overflow-wrap:anywhere]">
-            {graphDiagnosticLabel(violation.code, language)}
+            {graphViolationLabel(violation.code, language)}
           </li>
         ))}
       </ul>

@@ -1408,7 +1408,8 @@ describe('schema-declared launch accounts', () => {
     async (intent) => {
       accountForm(intent === 'batch');
       await submit(intent);
-      expect(getPerson).not.toHaveBeenCalled();
+      // A scalar readonly person_id resolves its display label; no account is inferred.
+      expect(getPerson).toHaveBeenCalledTimes(intent === 'batch' ? 0 : 1);
       const method = intent === 'dry-run' ? dryRunTemplate : runTemplate;
       expect(method).toHaveBeenNthCalledWith(
         1,
@@ -1427,7 +1428,7 @@ describe('schema-declared launch accounts', () => {
       getPerson.mockResolvedValue({ accounts: [{ id: accountUuid }] });
       accountForm(false, accountUuid);
       await submit(intent);
-      expect(getPerson).not.toHaveBeenCalled();
+      expect(getPerson).toHaveBeenCalledTimes(1);
       expect(intent === 'dry-run' ? dryRunTemplate : runTemplate).toHaveBeenCalledWith(
         'demo',
         { person_id: personUuid, grant_id: 'grant-1', account_id: accountUuid },
@@ -1453,7 +1454,7 @@ describe('schema-declared launch accounts', () => {
           7,
         );
       });
-      expect(getPerson).not.toHaveBeenCalled();
+      expect(getPerson).toHaveBeenCalledTimes(multiple ? 0 : 1);
     },
   );
 });
@@ -1521,8 +1522,8 @@ describe('process launch form', () => {
   it('uses schema controls and preserves typed false/zero with the loaded concurrency token', async () => {
     renderHarness();
     expect(await screen.findByLabelText('Enabled')).not.toBeChecked();
-    expect(screen.getByText(/Без изменений во внешних системах/)).toBeVisible();
-    expect(screen.getByText(/Изменит подключённые системы/)).toBeVisible();
+    expect(screen.getByText(/«Проверить» не меняет данные/)).toBeVisible();
+    expect(screen.getByText(/«Запустить» выполняет процесс после подтверждения/)).toBeVisible();
     expect(screen.getByLabelText('Count')).toHaveValue(0);
     expect(screen.getByLabelText('Token')).toHaveAttribute('type', 'password');
     await checkForm({ enabled: false, count: 0 });

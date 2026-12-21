@@ -291,22 +291,6 @@ export interface Paths {
     patch?: never;
     trace?: never;
   };
-  '/api/me/preferences/telemetry-consent': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get: Operations['get_telemetry_consent'];
-    put: Operations['put_telemetry_consent'];
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
   '/api/notifications': {
     parameters: {
       query?: never;
@@ -1337,6 +1321,22 @@ export interface Paths {
     patch?: never;
     trace?: never;
   };
+  '/api/telemetry/config': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: Operations['telemetry_config'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/telemetry/rum': {
     parameters: {
       query?: never;
@@ -1704,6 +1704,7 @@ export interface Components {
     AccessGrantItem: {
       account_id: string;
       account_locator_dn: string | null;
+      account_login?: string | null;
       /** Format: date-time */
       applied_at: string | null;
       apply_error: string | null;
@@ -1722,6 +1723,7 @@ export interface Components {
       group_external_id: string;
       group_id: string;
       group_locator_dn: string | null;
+      group_name?: string | null;
       id: string;
       /** Format: date-time */
       membership_removed_at: string | null;
@@ -1905,9 +1907,20 @@ export interface Components {
     AuditEventSummary: {
       action: string;
       actor: Components['schemas']['AuditActor'] | null;
+      /**
+       * @description Exact grant UUID when a grant audit event targets a grant owned by the
+       *     filtered person; omitted otherwise and always omitted without `person_id`.
+       */
+      grant_id?: string | null;
       id: string;
       /** Format: date-time */
       occurred_at: string;
+      /**
+       * @description Internal run UUID when proven for the person: a run event's stored
+       *     `run_id`, or a grant create/revoke event's unambiguous matching process
+       *     command run. Omitted otherwise and always omitted without `person_id`.
+       */
+      run_id?: string | null;
       target: string;
     };
     AuthMethods: {
@@ -3423,16 +3436,9 @@ export interface Components {
         [key: string]: FormAnswerValue;
       };
     };
-    /**
-     * @description Stored telemetry consent. The wire values are the contract.
-     * @enum {string}
-     */
-    TelemetryConsent: 'granted' | 'denied';
-    TelemetryConsentInput: {
-      consent: Components['schemas']['TelemetryConsent'];
-    };
-    TelemetryConsentResponse: {
-      consent?: Components['schemas']['TelemetryConsent'] | null;
+    /** @description Public bootstrap payload returned by `GET /api/telemetry/config`. */
+    TelemetryConfig: {
+      enabled: boolean;
     };
     /** @description Current definition and nullable publication pins. */
     TemplateDetail: {
@@ -3762,6 +3768,8 @@ interface Operations {
         limit?: number;
         /** @description Defaults to 0; negative values become 0; values above 10000 are rejected with 400 */
         offset?: number;
+        /** @description Exact person UUID: returns that person's `person.*` events by exact target, grant audit events whose exact target is an `access_grant` owned by the person, and run events whose `run_id` is proven through `access_process_command.grant_ids` without another person's grant in the run. Requires `people.read` and `access.read`; `runs.read` gates run events and run links. Proven links are returned as optional `grant_id` and `run_id` fields */
+        person_id?: string;
       };
       header?: never;
       path?: never;
@@ -4543,95 +4551,6 @@ interface Operations {
         };
         content: {
           'text/plain': string;
-        };
-      };
-    };
-  };
-  get_telemetry_consent: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description OK */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': Components['schemas']['TelemetryConsentResponse'];
-        };
-      };
-      /** @description Unauthorized */
-      401: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'text/plain; charset=utf-8': string;
-        };
-      };
-      /** @description Internal Server Error */
-      500: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'text/plain; charset=utf-8': string;
-        };
-      };
-    };
-  };
-  put_telemetry_consent: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        'application/json': Components['schemas']['TelemetryConsentInput'];
-      };
-    };
-    responses: {
-      /** @description OK */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': Components['schemas']['TelemetryConsentResponse'];
-        };
-      };
-      /** @description Unauthorized */
-      401: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'text/plain; charset=utf-8': string;
-        };
-      };
-      /** @description Unprocessable Entity */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'text/plain; charset=utf-8': string;
-        };
-      };
-      /** @description Internal Server Error */
-      500: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'text/plain; charset=utf-8': string;
         };
       };
     };
@@ -8600,6 +8519,8 @@ interface Operations {
     parameters: {
       query?: {
         limit?: number;
+        /** @description When true, return only ready managed Keycloak groups of this source */
+        managed_only?: boolean;
         offset?: number;
         q?: string;
       };
@@ -9431,6 +9352,26 @@ interface Operations {
       };
     };
   };
+  telemetry_config: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Browser telemetry configuration */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': Components['schemas']['TelemetryConfig'];
+        };
+      };
+    };
+  };
   ingest_rum: {
     parameters: {
       query?: never;
@@ -9459,6 +9400,13 @@ interface Operations {
         content: {
           'text/plain; charset=utf-8': string;
         };
+      };
+      /** @description Telemetry disabled */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
       };
       /** @description Peer rate limit exceeded */
       429: {

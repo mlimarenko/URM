@@ -9,9 +9,10 @@ import {
 } from '@/components/ui/context-menu';
 import { useLanguage } from '@/i18n/context';
 import { useText } from '@/i18n/messages';
-import { graphDiagnosticLabel, stepStatusLabel } from '@/lib/vocabulary';
+import { stepStatusLabel } from '@/lib/vocabulary';
 import { cn } from '@/lib/utils';
 import { BlockTypeIcon, blockTypeLabel } from './block-types';
+import { graphViolationLabel } from './model/diagnostics';
 import { nodeDisplayLabel } from './model/node-label';
 import { NODE_HEIGHT, NODE_WIDTH, type Point } from './model/types';
 import { Pill, type Tone } from '../primitives';
@@ -55,7 +56,7 @@ export interface CanvasNodeProps {
   onPointerDown: (event: ReactPointerEvent, id: string) => void;
   onActivate: (id: string) => void;
   onStartConnect?: ((event: ReactPointerEvent, id: string) => void) | undefined;
-  onClickOutPort?: ((id: string) => void) | undefined;
+  onClickOutPort?: ((id: string, detail?: number) => void) | undefined;
   onDropConnect?: ((event: ReactPointerEvent, id: string) => void) | undefined;
   onClickInPort?: ((id: string) => void) | undefined;
   onDropBlock?: ((event: DragEvent<HTMLButtonElement>, id: string) => void) | undefined;
@@ -168,6 +169,29 @@ export const CanvasNode = memo(function CanvasNode({
     t,
   });
 
+  const inputDot = (
+    <span
+      aria-hidden="true"
+      className={cn(
+        'pointer-events-none size-[10px] rounded-full border-2 border-card bg-muted-foreground motion-safe:transition-colors',
+        !readOnly &&
+          connect === undefined &&
+          'group-hover:bg-primary group-hover:ring-2 group-hover:ring-primary/40',
+        connect === 'valid' && 'scale-125 bg-primary ring-2 ring-primary',
+        connect === 'invalid' && 'opacity-30',
+      )}
+    />
+  );
+  const outputDot = (
+    <span
+      aria-hidden="true"
+      className={cn(
+        'pointer-events-none size-[10px] rounded-full border-2 border-card motion-safe:transition-colors',
+        readOnly ? 'bg-muted-foreground' : 'bg-primary',
+        !readOnly && 'group-hover:ring-2 group-hover:ring-primary/40',
+      )}
+    />
+  );
   const card = (
     <button
       ref={measure}
@@ -178,21 +202,14 @@ export const CanvasNode = memo(function CanvasNode({
       aria-pressed={selected}
       tabIndex={tabIndex}
       className={cn(
-        'group absolute flex select-none items-center gap-[8px] rounded-lg border border-muted-foreground/80 bg-card px-[10px] py-[8px] text-start shadow-xs motion-safe:transition-colors',
+        'relative flex w-full cursor-pointer select-none items-center gap-[8px] rounded-lg border border-muted-foreground/80 bg-card px-[10px] py-[8px] text-start shadow-xs motion-safe:transition-colors',
         'focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring',
         hasViolations && 'border-danger',
         selected
           ? 'border-primary bg-accent ring-1 ring-primary'
           : 'hover:border-primary hover:bg-accent',
-        dimmed && !selected && !hasViolations && 'opacity-50',
-        readOnly ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing',
       )}
-      style={{
-        left: position.x,
-        top: position.y,
-        width: NODE_WIDTH,
-        minHeight: NODE_HEIGHT,
-      }}
+      style={{ minHeight: NODE_HEIGHT }}
       onPointerDown={(event) => {
         onPointerDown(event, node.id);
       }}
@@ -207,9 +224,10 @@ export const CanvasNode = memo(function CanvasNode({
         onDropBlock(event, node.id);
       }}
       onClick={(event) => {
-        // Native Enter/Space activation has no pointerdown. Mouse selection
-        // belongs to the drag hook, including its multi-select semantics.
-        if (readOnly || event.detail === 0) onActivate(node.id);
+        // Pointer selection belongs to canvas pointerdown. A click only
+        // activates for keyboard/native activation, read-only inspection, or
+        // while choosing the target of an armed connection.
+        if (readOnly || event.detail === 0 || connect !== undefined) onActivate(node.id);
       }}
     >
       <span
@@ -241,7 +259,7 @@ export const CanvasNode = memo(function CanvasNode({
             {hasViolations && (
               <span
                 title={violationList
-                  .map((violation) => graphDiagnosticLabel(violation.code, language))
+                  .map((violation) => graphViolationLabel(violation.code, language))
                   .join('\n')}
                 className="inline-flex items-center gap-1 font-medium text-danger"
               >
@@ -252,65 +270,110 @@ export const CanvasNode = memo(function CanvasNode({
           </span>
         ) : null}
       </span>
-      <span
-        data-port="in"
-        data-connect={connect ?? 'idle'}
-        aria-hidden="true"
-        className={cn(
-          'absolute -top-px left-1/2 size-[10px] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-card bg-muted-foreground before:absolute before:-inset-2 motion-safe:transition-colors',
-          readOnly && 'pointer-events-none',
-          connect === 'valid' && 'scale-125 bg-primary ring-2 ring-primary',
-          connect === 'invalid' && 'opacity-30',
-          connect === undefined &&
-            'group-hover:bg-primary group-hover:ring-2 group-hover:ring-primary/40',
-        )}
-        onPointerDown={(event) => {
-          event.stopPropagation();
-        }}
-        onPointerUp={(event) => {
-          onDropConnect?.(event, node.id);
-        }}
-        onClick={(event) => {
-          if (!onClickInPort) return;
-          event.stopPropagation();
-          onClickInPort(node.id);
-        }}
-      />
-      <span
-        data-port="out"
-        aria-hidden="true"
-        className={cn(
-          'absolute -bottom-px left-1/2 size-[10px] -translate-x-1/2 translate-y-1/2 rounded-full border-2 border-card bg-muted-foreground before:absolute before:-inset-2 motion-safe:transition-colors group-hover:bg-primary group-hover:ring-2 group-hover:ring-primary/40',
-          readOnly ? 'pointer-events-none' : 'cursor-crosshair',
-        )}
-        onPointerDown={(event) => {
-          onStartConnect?.(event, node.id);
-        }}
-        onClick={(event) => {
-          if (!onClickOutPort) return;
-          event.stopPropagation();
-          onClickOutPort(node.id);
-        }}
-      />
     </button>
   );
 
-  if (readOnly || !onDelete) return card;
+  const inputPortClassName = cn(
+    'absolute -top-px left-1/2 z-10 grid size-6 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+    readOnly ? 'pointer-events-none' : 'cursor-pointer',
+  );
+  const outputPortClassName = cn(
+    'absolute -bottom-px left-1/2 z-10 grid size-6 -translate-x-1/2 translate-y-1/2 place-items-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+    readOnly ? 'pointer-events-none' : 'cursor-crosshair',
+  );
+
+  const inputPort = readOnly ? (
+    <span
+      data-port="in"
+      data-connect={connect ?? 'idle'}
+      aria-hidden="true"
+      className={inputPortClassName}
+    >
+      {inputDot}
+    </span>
+  ) : (
+    <button
+      type="button"
+      data-port="in"
+      data-connect={connect ?? 'idle'}
+      aria-label={`${t('canvasTarget')}: ${displayLabel}, ${node.id}`}
+      title={t('canvasTarget')}
+      className={inputPortClassName}
+      onPointerDown={(event) => {
+        event.stopPropagation();
+      }}
+      onPointerUp={(event) => {
+        event.stopPropagation();
+        onDropConnect?.(event, node.id);
+      }}
+      onClick={(event) => {
+        event.stopPropagation();
+        if (onClickInPort) {
+          onClickInPort(node.id);
+          return;
+        }
+        if (event.detail === 0) onActivate(node.id);
+      }}
+    >
+      {inputDot}
+    </button>
+  );
+
+  const outputPort = readOnly ? (
+    <span data-port="out" aria-hidden="true" className={outputPortClassName}>
+      {outputDot}
+    </span>
+  ) : (
+    <button
+      type="button"
+      data-port="out"
+      aria-label={`${t('canvasPortHint')}: ${displayLabel}, ${node.id}`}
+      title={t('canvasPortHint')}
+      className={outputPortClassName}
+      onPointerDown={(event) => {
+        event.stopPropagation();
+        onStartConnect?.(event, node.id);
+      }}
+      onClick={(event) => {
+        event.stopPropagation();
+        onClickOutPort?.(node.id, event.detail);
+      }}
+    >
+      {outputDot}
+    </button>
+  );
+
+  const nodeCard =
+    readOnly || !onDelete ? (
+      card
+    ) : (
+      <ContextMenu>
+        <ContextMenuTrigger asChild>{card}</ContextMenuTrigger>
+        <ContextMenuContent>
+          <ContextMenuItem
+            variant="destructive"
+            onSelect={() => {
+              onDelete(node.id);
+            }}
+          >
+            <Trash2 className="size-4" aria-hidden="true" />
+            {t('canvasDeleteNode')}
+          </ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>
+    );
 
   return (
-    <ContextMenu>
-      <ContextMenuTrigger asChild>{card}</ContextMenuTrigger>
-      <ContextMenuContent>
-        <ContextMenuItem
-          variant="destructive"
-          onSelect={() => {
-            onDelete(node.id);
-          }}
-        >
-          <Trash2 className="size-4" aria-hidden="true" />
-          {t('canvasDeleteNode')}
-        </ContextMenuItem>
-      </ContextMenuContent>
-    </ContextMenu>
+    <div
+      className={cn(
+        'group absolute select-none',
+        dimmed && !selected && !hasViolations && 'opacity-50',
+      )}
+      style={{ left: position.x, top: position.y, width: NODE_WIDTH }}
+    >
+      {nodeCard}
+      {inputPort}
+      {outputPort}
+    </div>
   );
 });

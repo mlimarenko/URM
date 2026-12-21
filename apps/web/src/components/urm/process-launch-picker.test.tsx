@@ -33,7 +33,11 @@ it('loads only published choices and reuses the existing launch form without pub
   ]);
   const onOpenChange = vi.fn<(open: boolean) => void>();
   renderPeople(<ProcessLaunchPicker open onOpenChange={onOpenChange} />, { withSession: false });
-  fireEvent.click(await screen.findByRole('button', { name: 'organisation-access-request' }));
+  fireEvent.click(
+    await screen.findByRole('button', {
+      name: 'Organisation access request organisation-access-request',
+    }),
+  );
   expect(choices).toHaveBeenCalledExactlyOnceWith({ published_only: true });
   expect(screen.getByRole('dialog')).toHaveTextContent(
     'Pinned launch form: organisation-access-request',
@@ -97,12 +101,47 @@ it('filters resource catalog by observation and needs source permission, not acc
     />,
     { withSession: false },
   );
-  expect(await screen.findByRole('button', { name: 'compatible' })).toBeVisible();
+  expect(await screen.findByRole('button', { name: 'Process compatible' })).toBeVisible();
   expect(screen.queryByRole('button', { name: 'undeclared' })).toBeNull();
   expect(choices).toHaveBeenCalledWith({
     published_only: true,
     resource_observation_id: 'observation',
   });
+});
+
+it('searches title and name, clears the query, and resets it on close', async () => {
+  const base = {
+    display_title: 'Access request',
+    is_system: false,
+    category: 'access',
+    revision: 3,
+    published: true,
+    updated_at: '2026-10-08T00:00:00Z',
+  };
+  vi.spyOn(api, 'listTemplates').mockResolvedValue([
+    { ...base, name: 'access-one' },
+    { ...base, name: 'access-two' },
+    { ...base, name: 'draft', published: false },
+  ]);
+  const onOpenChange = vi.fn();
+  renderPeople(<ProcessLaunchPicker open onOpenChange={onOpenChange} />, {
+    withSession: false,
+  });
+  const search = await screen.findByRole('textbox', { name: 'Поиск по названию или коду…' });
+  expect(screen.getByRole('button', { name: 'Access request access-one' })).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Access request access-two' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Access request draft' })).toBeNull();
+  fireEvent.change(search, { target: { value: 'TWO' } });
+  expect(screen.queryByRole('button', { name: 'Access request access-one' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Access request access-two' })).toBeVisible();
+  fireEvent.change(search, { target: { value: 'missing' } });
+  expect(screen.getByRole('status')).toHaveTextContent('Ничего не найдено');
+  fireEvent.click(screen.getByRole('button', { name: 'Очистить поиск' }));
+  fireEvent.change(search, { target: { value: 'request' } });
+  expect(screen.getByRole('button', { name: 'Access request access-one' })).toBeVisible();
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(onOpenChange).toHaveBeenCalledWith(false);
+  expect(screen.getByRole('textbox', { name: 'Поиск по названию или коду…' })).toHaveValue('');
 });
 
 it('denies resource catalog without source permission even with access permission', () => {

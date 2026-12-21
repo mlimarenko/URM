@@ -3,45 +3,6 @@ import { useLanguage, type Language } from './context';
 // Единственный владелец текстов интерфейса URM. Ключи плоские, значения — пары
 // ru/en. Подстановки вида {name} разворачиваются translate/useText.
 const messages = {
-  telemetryConsentTitle: { ru: 'Помочь улучшить URM?', en: 'Help improve URM?' },
-  telemetryConsentBody: {
-    ru: 'Можно отправлять обезличенные показатели скорости, ошибки интерфейса и отказы API. Имена, почта, введённые значения и тексты ошибок не отправляются.',
-    en: 'Optionally send anonymous speed metrics, interface errors and API failures. Names, email addresses, entered values and error messages are never sent.',
-  },
-  telemetryConsentAccept: { ru: 'Разрешить', en: 'Allow' },
-  telemetryConsentDecline: { ru: 'Отклонить', en: 'Decline' },
-  telemetryConsentError: {
-    ru: 'Не удалось получить сохранённый выбор. Повторите попытку.',
-    en: 'Could not load your saved choice. Try again.',
-  },
-  telemetryConsentRetry: { ru: 'Повторить', en: 'Retry' },
-  telemetrySettingsTitle: { ru: 'Телеметрия', en: 'Telemetry' },
-  telemetrySettingsBody: {
-    ru: 'Обезличенные показатели скорости, ошибки интерфейса и отказы API помогают улучшать URM.',
-    en: 'Anonymous speed metrics, interface errors and API failures help improve URM.',
-  },
-  telemetrySettingsToggle: { ru: 'Отправлять телеметрию', en: 'Send telemetry' },
-  telemetrySettingsAccountScope: {
-    ru: 'Выбор хранится в аккаунте и действует на всех устройствах после входа.',
-    en: 'The choice is stored with your account and applies on every device after sign-in.',
-  },
-  telemetrySettingsBrowserScope: {
-    ru: 'Выбор хранится только в этом браузере, пока вы не вошли.',
-    en: 'The choice is stored only in this browser while you are signed out.',
-  },
-  telemetrySettingsLoading: {
-    ru: 'Загружаем сохранённый выбор…',
-    en: 'Loading your saved choice…',
-  },
-  telemetrySettingsError: {
-    ru: 'Не удалось загрузить выбор телеметрии.',
-    en: 'Could not load the telemetry choice.',
-  },
-  telemetrySettingsSaveFailed: {
-    ru: 'Не удалось сохранить выбор телеметрии.',
-    en: 'Could not save the telemetry choice.',
-  },
-  telemetrySettingsRetry: { ru: 'Повторить', en: 'Retry' },
   resourceOperationTarget: { ru: 'Цель операции', en: 'Operation target' },
   resourceOperationResultIdentity: { ru: 'Полученный ресурс', en: 'Resulting resource' },
   resourceOperationTargetCount: { ru: 'Выбрано целей: {count}', en: 'Selected targets: {count}' },
@@ -593,6 +554,10 @@ const messages = {
     en: 'Selected groups: {count}',
   },
   pickerGroupSourceLabel: { ru: 'Источник групп', en: 'Group source' },
+  managedGroupSourceMissing: {
+    ru: 'Нужен источник Keycloak с синхронизацией, записью и управляемыми группами.',
+    en: 'Choose a Keycloak source with sync, writes and managed groups enabled.',
+  },
   pickerGroupSourcePlaceholder: { ru: 'Выберите источник', en: 'Select source' },
   pickerGroupSourcePrompt: {
     ru: 'Выберите источник групп.',
@@ -936,8 +901,8 @@ const messages = {
     en: 'Source configuration does not allow group changes.',
   },
   accessReasonOpenLdap: {
-    ru: 'Управление членством OpenLDAP недоступно: DN участника может быть повторно использован.',
-    en: 'OpenLDAP membership management is unavailable because a member DN can be reused.',
+    ru: 'Группы OpenLDAP доступны только для просмотра. Адрес записи (DN) может перейти другому пользователю, поэтому URM не добавляет участников и не удаляет их.',
+    en: 'OpenLDAP groups are read-only. Another user can inherit the same directory address (DN), so URM does not add or remove members.',
   },
   accessReasonPosix: {
     ru: 'POSIX-группа доступна только для чтения.',
@@ -1292,6 +1257,7 @@ const messages = {
   processHidden: { ru: 'Скрыт', en: 'Hidden' },
   processAvailable: { ru: 'В рабочих', en: 'Available' },
   columnActor: { ru: 'Кто выполнил', en: 'Actor' },
+  grantIssuedBy: { ru: 'Кто выдал', en: 'Granted by' },
   columnDuration: { ru: 'Длительность', en: 'Duration' },
   tableColumnSearch: { ru: 'Найти колонку…', en: 'Find a column…' },
   tableColumnCount: { ru: 'Показано: {visible} из {total}', en: 'Visible: {visible} of {total}' },
@@ -1773,6 +1739,39 @@ const messages = {
     en: 'Set an empty external notice policy',
   },
   grantAccess: { ru: 'Выдать доступ', en: 'Grant access' },
+  grantReview: { ru: 'Проверить выбор', en: 'Review selection' },
+  grantRequestId: { ru: 'Заявка: {id}', en: 'Request: {id}' },
+  grantConfirmCount: { ru: 'Запросить доступы: {count}', en: 'Request access ({count})' },
+  grantSeparateRequests: {
+    ru: 'Для каждой группы запустится отдельный процесс access-grant, версия {revision}.',
+    en: 'Each group starts a separate access-grant process, revision {revision}.',
+  },
+  grantNoAccounts: {
+    ru: 'Нет активной учётной записи, для которой можно изменить группы.',
+    en: 'No active account supports group changes.',
+  },
+  grantResults: { ru: 'Результат отправки', en: 'Request results' },
+  grantAlreadyManaged: {
+    ru: 'Проверьте текущее назначение в доступах сотрудника',
+    en: 'Check the existing assignment in the person’s access list',
+  },
+  grantCheckResult: {
+    ru: 'Принятая заявка еще не означает выдачу. Проверьте результат в запусках или в доступах сотрудника.',
+    en: 'Acceptance is not a grant. Check the runs or the person’s access for the result.',
+  },
+  grantNotEligible: {
+    ru: 'Не отправлено. Проверьте права и доступность группы.',
+    en: 'Not submitted. Check permissions and group availability.',
+  },
+  grantRequestUnknown: {
+    ru: 'Ответ не получен. Проверьте запуски перед повтором.',
+    en: 'No confirmation. Check the runs before trying again.',
+  },
+  grantNotSent: { ru: 'Заявка не принята', en: 'Request not accepted' },
+  grantEdit: { ru: 'Изменить выбор', en: 'Edit selection' },
+  grantViewRuns: { ru: 'К запускам', en: 'View runs' },
+  grantRemoveAction: { ru: 'Убрать', en: 'Remove' },
+  grantRemove: { ru: 'Убрать группу «{name}»', en: 'Remove group “{name}”' },
   retire: { ru: 'Уволить', en: 'Retire' },
   retryOffboarding: { ru: 'Повторить офбординг', en: 'Retry offboarding' },
   offboardingLabel: { ru: 'Офбординг', en: 'Offboarding' },
@@ -2036,9 +2035,10 @@ const messages = {
   },
   processRunDialogTitle: { ru: 'Запуск «{name}»', en: 'Run “{name}”' },
   processRunDialogDescription: {
-    ru: 'Заполните поля для запуска процесса.',
-    en: 'Complete the fields to run the process.',
+    ru: '«Проверить» не меняет данные. «Запустить» выполняет процесс после подтверждения.',
+    en: 'Check makes no changes. Run executes the process after confirmation.',
   },
+  processBackToPicker: { ru: 'К выбору процесса', en: 'Back to processes' },
   processNoVariables: { ru: 'Переменные не требуются.', en: 'No variables required.' },
   processSecretSuffix: { ru: ' · секрет', en: ' · secret' },
   processDryRunResult: {
@@ -2051,21 +2051,13 @@ const messages = {
   },
   processTrialRun: { ru: 'Проверить', en: 'Check' },
   processRealRun: { ru: 'Запустить', en: 'Run' },
-  processTrialHint: {
-    ru: 'Без изменений во внешних системах.',
-    en: 'No changes to external systems.',
-  },
-  processExecutionHint: {
-    ru: 'Изменит подключённые системы.',
-    en: 'Changes connected systems.',
-  },
   processConfirmRunTitle: {
     ru: 'Запустить процесс на источниках?',
     en: 'Run the process against sources?',
   },
   processConfirmRunDescription: {
-    ru: 'Процесс «{name}» изменит подключённые системы.',
-    en: 'Process “{name}” will change connected systems.',
+    ru: 'Процесс «{name}» может изменить данные в подключенных системах.',
+    en: 'Process “{name}” may change data in connected systems.',
   },
   processConfirmRunWord: { ru: 'запустить', en: 'run' },
   processConfirmRunLabel: { ru: 'Подтвердить запуск', en: 'Confirm run' },
@@ -2629,7 +2621,6 @@ const messages = {
   settingsSave: { ru: 'Сохранить', en: 'Save' },
   settingsSsoRolesTitle: { ru: 'Группы SSO и роли', en: 'SSO groups and roles' },
   settingsTabs: { ru: 'Разделы настроек', en: 'Settings sections' },
-  settingsPersonalTab: { ru: 'Личные', en: 'Personal' },
   settingsAccessTab: { ru: 'Доступ', en: 'Access' },
   settingsSsoTitle: { ru: 'Группы SSO', en: 'SSO groups' },
   settingsAdd: { ru: 'Добавить', en: 'Add' },
@@ -2861,7 +2852,17 @@ const messages = {
   canvasZoomIn: { ru: 'Приблизить', en: 'Zoom in' },
   canvasZoomOut: { ru: 'Отдалить', en: 'Zoom out' },
   canvasFit: { ru: 'Показать целиком', en: 'Fit to content' },
-  canvasAutoLayout: { ru: 'Упорядочить', en: 'Auto-layout' },
+  canvasLegend: { ru: 'Легенда', en: 'Legend' },
+  canvasLegendHelp: {
+    ru: 'Стрелка показывает следующий шаг. Подпись на линии — условие перехода. Пунктир ведёт к предыдущему шагу.',
+    en: 'An arrow points to the next step. A line label shows the transition condition. A dashed line returns to an earlier step.',
+  },
+  canvasTransition: { ru: 'Переход', en: 'Transition' },
+  canvasReturn: { ru: 'Возврат', en: 'Return' },
+  canvasPortHint: {
+    ru: 'Выход: нажмите, затем выберите блок',
+    en: 'Output: click, then choose a block',
+  },
   canvasUndo: { ru: 'Отменить', en: 'Undo' },
   canvasRedo: { ru: 'Вернуть', en: 'Redo' },
   canvasShowMinimap: { ru: 'Показать карту', en: 'Show minimap' },
@@ -3978,6 +3979,10 @@ const messages = {
     en: 'Cannot remove the last administrator permission: no group would be able to manage settings.',
   },
   launchCheckFailedTitle: { ru: 'Проверка не пройдена', en: 'Preflight check failed' },
+  launchCheckGroupUnavailable: {
+    ru: 'группа недоступна для выдачи. Выберите другую группу в этом источнике.',
+    en: 'This group is unavailable for assignment. Choose another group from this source.',
+  },
   launchCheckLoginTaken: {
     ru: 'логин уже занят в каталоге',
     en: 'login is already taken in directory',

@@ -113,6 +113,24 @@ An old image against a newer database schema is not a verified rollback.
 Restoration must preserve execution pins, grant ownership and external-effect
 history. Do not erase unknown outcomes or blindly repeat writes.
 
+### PostgreSQL 19
+
+The supplied Compose stack runs `postgres:19-trixie`. PostgreSQL major versions
+use incompatible data directories, and PostgreSQL 18 and later keep the cluster
+under a versioned directory inside `/var/lib/postgresql`. An existing
+PostgreSQL 18 `postgres-data` volume is therefore not a PostgreSQL 19 cluster:
+the official image detects the old directory and exits instead of silently
+initializing an empty database.
+
+Migrate an existing installation explicitly before switching the image to
+PostgreSQL 19. Preserve the URM database, both Temporal databases
+(`temporal` and `temporal_visibility`) and their roles; verify the migration on
+a copy and migrate all three databases into a PostgreSQL 19 volume. Keep the
+old volume until the migrated data and Temporal histories are verified. Do not
+delete or replace `postgres-data`, run `docker compose down -v` or
+`make harness-reset`, or accept an empty database as an upgrade. These actions
+are destructive and are not upgrade paths.
+
 `make harness-down` preserves volumes. `make harness-reset` deletes volumes for
 the selected local Compose project and recreates synthetic data; it is not an
 upgrade or recovery command for an existing URM installation.

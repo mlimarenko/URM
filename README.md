@@ -9,6 +9,7 @@
   <a href="https://github.com/mlimarenko/URM/stargazers"><img src="https://img.shields.io/github/stars/mlimarenko/URM?style=flat-square&amp;logo=github&amp;color=e3a008" alt="GitHub stars"></a>
   <a href="https://github.com/mlimarenko/URM/releases"><img src="https://img.shields.io/github/v/release/mlimarenko/URM?style=flat-square&amp;logo=github&amp;color=16855b" alt="Latest release"></a>
   <a href="https://github.com/mlimarenko/URM/issues"><img src="https://img.shields.io/github/issues/mlimarenko/URM?style=flat-square&amp;logo=github&amp;color=3178c6" alt="Open issues"></a>
+  <a href="https://hub.docker.com/r/pipingspace/urm-api"><img src="https://img.shields.io/docker/pulls/pipingspace/urm-api?style=flat-square&amp;logo=docker&amp;logoColor=white&amp;color=2496ed" alt="Docker pulls for pipingspace/urm-api"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-7654c4?style=flat-square" alt="License: MIT"></a>
 </p>
 
@@ -16,7 +17,7 @@
   <a href="./apps/api/Cargo.toml"><img src="https://img.shields.io/badge/API-Rust-b84f2b?style=flat-square&amp;logo=rust" alt="Rust API"></a>
   <a href="./apps/worker/pyproject.toml"><img src="https://img.shields.io/badge/Worker-Python_Temporal-0f9d58?style=flat-square&amp;logo=temporal" alt="Python Temporal worker"></a>
   <a href="./apps/web/package.json"><img src="https://img.shields.io/badge/Portal-React_TypeScript-3178c6?style=flat-square&amp;logo=react" alt="React and TypeScript"></a>
-  <a href="./deploy/compose/docker-compose.yml"><img src="https://img.shields.io/badge/PostgreSQL-18-4169e1?style=flat-square&amp;logo=postgresql" alt="PostgreSQL"></a>
+  <a href="./deploy/compose/docker-compose.yml"><img src="https://img.shields.io/badge/PostgreSQL-19-4169e1?style=flat-square&amp;logo=postgresql" alt="PostgreSQL"></a>
   <a href="./docs/en/providers.md"><img src="https://img.shields.io/badge/LDAP-Keycloak-385a92?style=flat-square&amp;logo=keycloak&amp;logoColor=white" alt="LDAP and Keycloak connectors"></a>
 </p>
 
@@ -33,22 +34,24 @@
   <sub>Current UI with anonymized data. See the <a href="./docs/en/UI-TOUR.md">visual UI tour</a> (<a href="./docs/ru/UI-TOUR.md">на русском</a>).</sub>
 </p>
 
-When a teammate joins, changes teams, or leaves, one request can provision a directory account, create a mailbox, grant SSO groups, notify owners, and enforce expirations across the systems you already run. Your directories and providers stay the source of truth while Temporal guarantees durable execution, human approvals, and step-level rollback.
+## Grant access and follow the outcome
 
-## Build and run workflows visually
+Open **People**, select a person and choose **Grant access**. Pick groups from one or more accounts, set a shared expiry and confirm once. URM checks each group separately. **History** shows who granted or revoked access, what changed in the directory and which run handled the request.
 
-Describe each operational workflow in the visual DAG editor (`Diagram` or keyboard-accessible `List` view), publish an immutable revision with pinned connector manifests, and track every execution on a synchronized timeline and live run graph:
-
-- **DAG authoring & execution:** Compose `action`, `condition`, `wait`, `set`, `form`, `approval`, `subflow`, `parallel` fan-out, and `join` barrier blocks with validation diagnostics, focus dimming, drop-to-edge insertion, and port-to-port wiring.
-- **Event-driven Temporal runtime:** PostgreSQL `LISTEN/NOTIFY` wakes internal runners immediately without poll lag, `RunTemplate` uses signal-driven Temporal waits (no 30-second sleep loops), and `sync` traffic is isolated onto dedicated worker queues (`WorkerPools`).
-- **Compensable automation:** Failed steps pass forward `prior_outputs` into undo actions so directory and mailbox changes roll back cleanly.
-- **Time-bound access & audit:** Grant expiring memberships with staged notifications, review inactive accounts, inspect step logs and tool outputs, and audit every API decision.
+- Delegate specific accounts and groups without giving operators control of the source. See [access permissions](docs/en/access.md).
+- Use the published onboarding and offboarding processes for Active Directory and Keycloak. Offboarding revokes managed grants across all sources but disables only the selected account. Unmanaged memberships and roles remain intact.
+- Build processes in the diagram or keyboard-accessible list. The diagram arranges blocks automatically. Select **Connect** and choose the next block, or select a transition to edit its condition. Open **Legend** for the symbols.
+- Open your user menu to change the language or theme. Use **Runs** to inspect individual steps. A failed step does not automatically undo earlier changes.
 
 ## Quick start
 
-Deploy URM locally or on a Docker host with Docker Engine (Compose v2) and Python 3. Run the installer from a checkout or clone directly into `./urm`:
+For a new installation, use Docker Engine with Compose v2 and Python 3. Run the installer from a checkout:
+
+**Upgrading from PostgreSQL 18?** Migrate the URM and Temporal databases before starting the PostgreSQL 19 stack. Do not remove the old volume. See [Installation and upgrades](docs/en/installation.md#upgrade-and-restore).
 
 ```sh
+git clone https://github.com/mlimarenko/URM.git
+cd URM
 sh install.sh --auth local
 ```
 
@@ -61,6 +64,16 @@ Available authentication modes work out of the box with no code edits or rebuild
 | Full proof harness | `sh install.sh --auth harness` | Local sandbox with Keycloak, Samba AD, OpenLDAP, Stalwart Mail, Mailpit, and seeded synthetic accounts. |
 
 Open `http://127.0.0.1:8080` once `http://127.0.0.1:8080/readyz` returns `200 OK`. Private encryption and session keys are stored once in `deploy/compose/.env` (mode `0600`); `generate-env.py` uses exclusive creation (`O_EXCL`) and refuses to overwrite existing keys.
+
+## Docker images
+
+The installer builds from source. To use published Linux amd64 images instead, check out a release and use the same version for [API and portal](https://hub.docker.com/r/pipingspace/urm-api) and [worker](https://hub.docker.com/r/pipingspace/urm-worker). For a fresh install from that checkout:
+
+```sh
+sh install.sh --auth local --no-start
+version=$(git describe --tags --exact-match HEAD) && export URM_API_IMAGE="pipingspace/urm-api:${version#v}" URM_WORKER_IMAGE="pipingspace/urm-worker:${version#v}"
+docker compose --env-file deploy/compose/.env -f deploy/compose/docker-compose.yml up -d --no-build
+```
 
 ## Configuration
 
@@ -87,7 +100,7 @@ Open `http://127.0.0.1:8080` once `http://127.0.0.1:8080/readyz` returns `200 OK
 | `apps/api` | Rust control plane (`axum` + `sqlx`): owns PostgreSQL schema/state, RBAC, envelope-encrypted secrets, OpenAPI contract, `/readyz` checks, `LISTEN/NOTIFY` SSE wakeups, and serves the built SPA. |
 | `apps/web` | React 19 + TypeScript + Vite portal: process graph DAG editor, live run graph, people directory, access grants, audit log, and light/dark UI. |
 | `apps/worker` | Python 3.13 + Temporal worker: executes workflow graphs on isolated template/sync task queues, pooled HTTP transport, chunked `sync_source_direct`, and trusted connector plugins. |
-| `deploy/compose` | Self-contained Compose stack (`postgres:18-trixie`, `temporalio/auto-setup`, `api`, `worker`, plus optional `ops` and `harness` profiles). |
+| `deploy/compose` | Self-contained Compose stack (`postgres:19-trixie`, `temporalio/auto-setup`, `api`, `worker`, plus optional `ops` and `harness` profiles). |
 | `docs/{en,ru}` | Bilingual operational guides, security contracts, connector SDK docs, and UI tours. |
 | `templates` | Versioned starter workflow catalog and opt-in examples. |
 
@@ -107,7 +120,7 @@ Open `http://127.0.0.1:8080` once `http://127.0.0.1:8080/readyz` returns `200 OK
 
 ## Provider boundaries
 
-Directory and connector capabilities differ across backends. Read [provider boundaries](docs/en/providers.md) before designing mutating workflows: Windows AD writes use ADWS/Kerberos under explicit non-atomic semantics, while OpenLDAP read-only inventories refuse group/membership writes. Never connect demonstration `harness` directories to organizational workflows.
+Windows AD account creation requires ADWS and Kerberos. OpenLDAP supports account operations, but group membership is read-only. For Keycloak, enable membership sync and reserve the managed groups for URM. See [provider requirements](docs/en/providers.md) before enabling writes. Keep the synthetic `harness` separate from organizational directories.
 
 ## Development
 

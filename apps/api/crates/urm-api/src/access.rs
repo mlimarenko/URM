@@ -74,6 +74,10 @@ const COUNT_QUERY: &str = "select count(*) from access_grant where access_grant.
 // these inner joins cannot silently drop a grant whose target was deleted.
 const LIST_QUERY: &str = "select access_grant.id, access_grant.person_id, access_grant.account_id, \
          account.source_id, source.name as source_name, access_grant.group_id, \
+         nullif(account.attributes->>'login', '') as account_login, \
+         coalesce(nullif(directory_group.attributes->>'name', ''), \
+                  nullif(directory_group.attributes->>'display_name', ''), \
+                  nullif(directory_group.attributes->>'cn', '')) as group_name, \
          account.locator_dn as account_locator_dn, \
          directory_group.external_id as group_external_id, directory_group.locator_dn as group_locator_dn, \
          access_grant.granted_at, \
@@ -120,6 +124,10 @@ pub(crate) struct AccessGrantItem {
     source_name: String,
     group_id: String,
     group_external_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account_login: Option<String>,
     #[schema(required = true)]
     account_locator_dn: Option<String>,
     #[schema(required = true)]
@@ -229,6 +237,8 @@ fn row_to_item(row: &PgRow) -> AccessGrantItem {
         source_name: row.get("source_name"),
         group_id: uuid_col(row, "group_id"),
         group_external_id: row.get("group_external_id"),
+        group_name: row.get("group_name"),
+        account_login: row.get("account_login"),
         account_locator_dn: row.get("account_locator_dn"),
         group_locator_dn: row.get("group_locator_dn"),
         granted_at: row.get("granted_at"),
@@ -401,6 +411,8 @@ mod tests {
             source_name: "ldap".to_owned(),
             group_id: "group".to_owned(),
             group_external_id: "admins".to_owned(),
+            group_name: None,
+            account_login: None,
             account_locator_dn: None,
             group_locator_dn: None,
             granted_at: datetime!(2026-01-01 12:30:00 UTC),

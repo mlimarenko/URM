@@ -212,6 +212,14 @@ fn catalog_action_input_schema(action: &str) -> Value {
                         "person_id":{"type":"string","format":"uuid"},
                         "source_id":{"type":"string","format":"uuid"}}}
             ]}}}),
+        "access.revoke" => serde_json::json!({
+            "type":"object","additionalProperties":false,"required":["person_id","scope"],
+            "properties":{
+                "person_id":{"type":"string","format":"uuid"},
+                "scope":{"type":"string","enum":["grant","person"]},
+                "grant_id":{"anyOf":[{"type":"string","format":"uuid"},{"type":"null"}]}
+            }
+        }),
         "access.grant" | "access.adopt" => serde_json::json!({"type":"object","properties":{
             "person_id":{"type":"string","format":"uuid"},"account_id":{"type":"string","format":"uuid"}
         }}),
@@ -265,12 +273,14 @@ fn resource_plan_input_schema() -> Value {
             }},
             "operation":{"type":"string"},
             "required_guarantee":{"type":"string"},
-            "values":{"type":"object","additionalProperties":{
-                "type":"object","additionalProperties":false,"properties":{
-                    "kind":{"type":"string"},
-                    "value":{"type":"array","items":{"type":"string"}}
-                }
-            }},
+            "values":{"type":"object","additionalProperties":{"oneOf":[
+                {"type":"object","additionalProperties":false,"required":["kind","value"],
+                 "properties":{"kind":{"const":"string","type":"string"},"value":{"type":"string"}}},
+                {"type":"object","additionalProperties":false,"required":["kind","value"],
+                 "properties":{"kind":{"const":"boolean","type":"string"},"value":{"type":"boolean"}}},
+                {"type":"object","additionalProperties":false,"required":["kind","value"],
+                 "properties":{"kind":{"const":"string_list","type":"string"},"value":{"type":"array","items":{"type":"string"}}}}
+            ],"discriminator":{"propertyName":"kind"}}},
             "secret_refs":{"type":"object","patternProperties":{
                 "^[a-z][a-z0-9_.-]*$":{"type":"string","format":"urm-secret-ref"}
             }},

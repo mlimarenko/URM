@@ -450,6 +450,9 @@ fn entry_core(row: &PgRow) -> EntryCore {
 /// closed with its own reason.
 fn management(core: &EntryCore, catalog: &CapabilityCatalog) -> (bool, Option<String>) {
     crate::sources::group_management_decision(
+        &core.source_kind,
+        &core.source_config,
+        &core.group_external_id,
         catalog.membership_unavailable_reason(&core.source_kind, &core.source_config),
         core.membership_support.as_deref(),
     )

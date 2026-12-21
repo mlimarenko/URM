@@ -87,6 +87,7 @@ pub(crate) fn router() -> Router<AppState> {
 pub(crate) enum RegistryInputError {
     Forbidden,
     Invalid,
+    ManagedGroupUnavailable { field: String, detail: String },
     Database(sqlx::Error),
 }
 
@@ -95,6 +96,9 @@ impl From<RegistryInputError> for crate::template_runs::TemplateRunsError {
         match error {
             RegistryInputError::Forbidden => Self::Forbidden,
             RegistryInputError::Invalid => Self::InvalidInput("invalid registry input".to_owned()),
+            RegistryInputError::ManagedGroupUnavailable { field, detail } => {
+                Self::ManagedGroupUnavailable { field, detail }
+            }
             RegistryInputError::Database(error) => Self::Database(error.to_string()),
         }
     }
@@ -107,6 +111,9 @@ impl From<RegistryInputError> for crate::internal::InternalError {
                 Self::Unprocessable("required registry permissions are unavailable".to_owned())
             }
             RegistryInputError::Invalid => Self::InvalidInput("invalid registry input".to_owned()),
+            RegistryInputError::ManagedGroupUnavailable { field, detail } => {
+                Self::InvalidInput(format!("field '{field}' {detail}"))
+            }
             RegistryInputError::Database(error) => Self::Database(error.to_string()),
         }
     }
@@ -145,6 +152,7 @@ pub(crate) async fn admit_registry_inputs(
             .map_err(RegistryInputError::Database)?
             .ok_or(RegistryInputError::Forbidden)?;
     require_registry_input_permissions(&actor, schema, values)?;
+    crate::sources::admit_managed_group_selections(tx, &actor, schema, values).await?;
     crate::sources::admit_group_ids(tx, &actor, &ids.groups).await?;
     if !ids.people.is_empty() {
         let count: i64 = sqlx::query_scalar("select count(*) from person where id = any($1)")

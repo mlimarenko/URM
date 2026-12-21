@@ -134,6 +134,82 @@ pub(crate) struct SourceGroupsQuery {
     q: Option<String>,
     limit: Option<i64>,
     offset: Option<i64>,
+    managed_only: Option<bool>,
+}
+
+const SOURCE_GROUPS_FROM: &str = "from (select id, external_id, locator_dn, attributes, \
+    absent_since, directory_retired_at, \
+    coalesce(nullif(attributes->>'name', ''), nullif(attributes->>'display_name', ''), \
+             case when $3 = 'idp.keycloak' then nullif(attributes->>'cn', '') end, \
+             locator_dn, external_id) as display_name \
+    from directory_group where source_id = $1) g \
+   where ($2::text is null or position(lower($2) in lower(g.external_id)) > 0 or \
+    position(lower($2) in lower(g.locator_dn)) > 0 or \
+    position(lower($2) in lower(g.display_name)) > 0) \
+    and ($4::text[] is null or (g.absent_since is null and g.directory_retired_at is null \
+         and g.attributes->>'membership_support' = 'keycloak_direct' \
+         and g.external_id = any($4::text[])))";
+
+fn managed_group_filter_ids(
+    managed_only: bool,
+    source_kind: &str,
+    source_config: &Value,
+    source_management_reason: Option<&'static str>,
+) -> Option<Vec<String>> {
+    if !managed_only {
+        return None;
+    }
+    if source_kind != "idp.keycloak" || source_management_reason.is_some() {
+        return Some(Vec::new());
+    }
+    Some(
+        source_config
+            .get("managed_group_ids")
+            .and_then(Value::as_array)
+            .map_or_else(Vec::new, |items| {
+                items.iter().filter_map(Value::as_str).map(str::to_owned).collect()
+            }),
+    )
+}
+
+struct SourceGroupQuery<'a> {
+    source_id: sqlx::types::Uuid,
+    source_kind: &'a str,
+    search: Option<&'a str>,
+    managed_ids: &'a Option<Vec<String>>,
+    limit: i64,
+    offset: i64,
+}
+
+async fn query_source_groups(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    query: &SourceGroupQuery<'_>,
+) -> Result<(i64, Vec<sqlx::postgres::PgRow>), SourcesError> {
+    let total: i64 =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!("select count(*) {SOURCE_GROUPS_FROM}")))
+            .bind(query.source_id)
+            .bind(query.search)
+            .bind(query.source_kind)
+            .bind(query.managed_ids)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|error| SourcesError::Database(error.to_string()))?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "select g.id, g.external_id, g.locator_dn, g.display_name, \
+         g.attributes->>'membership_support' as membership_support, \
+         (select count(*) from group_membership m where m.group_id = g.id) as members_count \
+         {SOURCE_GROUPS_FROM} order by g.external_id, g.id limit $5 offset $6"
+    )))
+    .bind(query.source_id)
+    .bind(query.search)
+    .bind(query.source_kind)
+    .bind(query.managed_ids)
+    .bind(query.limit)
+    .bind(query.offset)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| SourcesError::Database(error.to_string()))?;
+    Ok((total, rows))
 }
 
 pub(crate) async fn admit_group_ids(
@@ -159,12 +235,194 @@ pub(crate) async fn admit_group_ids(
     Ok(())
 }
 
+fn managed_group_unavailable(
+    field: &str,
+    detail: impl Into<String>,
+) -> crate::people::RegistryInputError {
+    crate::people::RegistryInputError::ManagedGroupUnavailable {
+        field: field.to_owned(),
+        detail: detail.into(),
+    }
+}
+
+/// Admission for `x-urm-managed-group-source` selections. Each selected group
+/// must be a present, non-retired group in the chosen live Keycloak source whose
+/// membership model and source configuration satisfy the canonical policy
+/// (write opt-in, membership sync opt-in, exclusive allowlist, provider
+/// descriptor), and the actor must hold the group/grant scope execution needs.
+pub(crate) async fn admit_managed_group_selections(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: &crate::auth::principal::PrincipalAuthorization,
+    schema: &Value,
+    values: &serde_json::Map<String, Value>,
+) -> Result<(), crate::people::RegistryInputError> {
+    use crate::people::RegistryInputError;
+    let bindings = crate::form_schema::managed_group_bindings(schema);
+    if bindings.is_empty() {
+        return Ok(());
+    }
+    let catalog = CapabilityCatalog::load(tx).await.map_err(RegistryInputError::Database)?;
+    for binding in bindings {
+        admit_managed_group_selection(tx, actor, &catalog, &binding, values).await?;
+    }
+    Ok(())
+}
+
+struct ManagedGroupTarget {
+    source_id: sqlx::types::Uuid,
+    source_kind: String,
+    source_config: Value,
+    external_id: String,
+    membership_support: Option<String>,
+}
+
+async fn admit_managed_group_selection(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: &crate::auth::principal::PrincipalAuthorization,
+    catalog: &CapabilityCatalog,
+    binding: &crate::form_schema::ManagedGroupBinding,
+    values: &serde_json::Map<String, Value>,
+) -> Result<(), crate::people::RegistryInputError> {
+    let Some(target) = load_managed_group_target(tx, binding, values).await? else { return Ok(()) };
+    authorize_managed_group_selection(tx, actor, catalog, binding, target).await
+}
+
+async fn load_managed_group_target(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    binding: &crate::form_schema::ManagedGroupBinding,
+    values: &serde_json::Map<String, Value>,
+) -> Result<Option<ManagedGroupTarget>, crate::people::RegistryInputError> {
+    use crate::people::RegistryInputError;
+    let Some(group_value) = values.get(&binding.group) else { return Ok(None) };
+    let Some(group_id) =
+        group_value.as_str().and_then(|value| sqlx::types::Uuid::parse_str(value).ok())
+    else {
+        return Err(RegistryInputError::Invalid);
+    };
+    let Some(source_id) = values
+        .get(&binding.source)
+        .and_then(Value::as_str)
+        .and_then(|value| sqlx::types::Uuid::parse_str(value).ok())
+    else {
+        return Err(managed_group_unavailable(
+            &binding.group,
+            "requires a configured Keycloak source selection",
+        ));
+    };
+    let source_row = sqlx::query("select kind, config from source where id = $1")
+        .bind(source_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(RegistryInputError::Database)?;
+    let Some(source_row) = source_row else {
+        return Err(managed_group_unavailable(
+            &binding.group,
+            "references a source which is not configured",
+        ));
+    };
+    let source_kind: String = source_row.get("kind");
+    if source_kind != "idp.keycloak" {
+        return Err(managed_group_unavailable(
+            &binding.group,
+            "references a source which is not an idp.keycloak source",
+        ));
+    }
+    let group_row = sqlx::query(
+        "select source_id, external_id, absent_since, directory_retired_at, \
+                attributes->>'membership_support' as membership_support \
+         from directory_group where id = $1",
+    )
+    .bind(group_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(RegistryInputError::Database)?;
+    let Some(group_row) = group_row else {
+        return Err(managed_group_unavailable(
+            &binding.group,
+            "references a group which is not present in the registry",
+        ));
+    };
+    if group_row.get::<sqlx::types::Uuid, _>("source_id") != source_id {
+        return Err(managed_group_unavailable(
+            &binding.group,
+            "references a group from another source",
+        ));
+    }
+    if group_row.get::<Option<time::OffsetDateTime>, _>("absent_since").is_some()
+        || group_row.get::<Option<time::OffsetDateTime>, _>("directory_retired_at").is_some()
+    {
+        return Err(managed_group_unavailable(
+            &binding.group,
+            "references a group which is absent or retired from its source",
+        ));
+    }
+    Ok(Some(ManagedGroupTarget {
+        source_id,
+        source_kind,
+        source_config: source_row.get("config"),
+        external_id: group_row.get("external_id"),
+        membership_support: group_row.get("membership_support"),
+    }))
+}
+
+async fn authorize_managed_group_selection(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: &crate::auth::principal::PrincipalAuthorization,
+    catalog: &CapabilityCatalog,
+    binding: &crate::form_schema::ManagedGroupBinding,
+    target: ManagedGroupTarget,
+) -> Result<(), crate::people::RegistryInputError> {
+    use crate::people::RegistryInputError;
+    let source_reason =
+        catalog.membership_unavailable_reason(&target.source_kind, &target.source_config);
+    let (available, reason) = group_management_decision(
+        &target.source_kind,
+        &target.source_config,
+        &target.external_id,
+        source_reason,
+        target.membership_support.as_deref(),
+    );
+    if !available {
+        return Err(managed_group_unavailable(
+            &binding.group,
+            reason.unwrap_or_else(|| {
+                "references a group which is not managed for the selected source".to_owned()
+            }),
+        ));
+    }
+    let Some(operation) = catalog.membership_grant_operation(&target.source_kind) else {
+        return Err(managed_group_unavailable(
+            &binding.group,
+            "references a group whose provider does not advertise managed group grants",
+        ));
+    };
+    let scoped: bool = sqlx::query_scalar(
+        "select exists(select 1 from resource_operation_grant \
+         where principal_id=$1 and source_id=$2 and resource_type='group' \
+           and operation=$3 and target='object' and scope='target' \
+           and container_type='' and $4 = any(external_ids))",
+    )
+    .bind(actor.principal_id)
+    .bind(target.source_id)
+    .bind(operation)
+    .bind(&target.external_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(RegistryInputError::Database)?;
+    if !scoped {
+        return Err(RegistryInputError::Forbidden);
+    }
+    Ok(())
+}
+
 #[utoipa::path(
     get,
     path = "/api/sources/{name}/groups",
     tag = "sources",
     security(("session" = [])),
     params(("name" = String, Path), ("q" = Option<String>, Query),
+           ("managed_only" = Option<bool>, Query,
+            description = "When true, return only ready managed Keycloak groups of this source"),
            ("limit" = Option<i64>, Query, minimum = 1, maximum = 100),
            ("offset" = Option<i64>, Query, minimum = 0, maximum = 10000)),
     responses(
@@ -217,73 +475,89 @@ pub(crate) async fn list_source_groups(
         .map_err(|error| SourcesError::Database(error.to_string()))?;
     let source_management_reason =
         catalog.membership_unavailable_reason(&source_kind, &source_config);
-    let total: i64 = sqlx::query_scalar(
-        "select count(*) from directory_group g where g.source_id = $1 and \
-          ($2::text is null or position(lower($2) in lower(g.external_id)) > 0 or \
-          position(lower($2) in lower(coalesce(g.locator_dn, ''))) > 0 or \
-          position(lower($2) in lower(coalesce(g.attributes->>'name', ''))) > 0)",
+    let managed_ids = managed_group_filter_ids(
+        query.managed_only.unwrap_or(false),
+        &source_kind,
+        &source_config,
+        source_management_reason,
+    );
+    let (total, rows) = query_source_groups(
+        &mut tx,
+        &SourceGroupQuery {
+            source_id,
+            source_kind: &source_kind,
+            search,
+            managed_ids: &managed_ids,
+            limit,
+            offset,
+        },
     )
-    .bind(source_id)
-    .bind(search)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| SourcesError::Database(error.to_string()))?;
-    let rows = sqlx::query(
-        "select g.id, g.external_id, g.locator_dn, \
-         coalesce(nullif(g.attributes->>'name', ''), nullif(g.attributes->>'display_name', ''), g.locator_dn, g.external_id) as display_name, \
-         g.attributes->>'membership_support' as membership_support, \
-         (select count(*) from group_membership m where m.group_id = g.id) as members_count \
-         from directory_group g where g.source_id = $1 and \
-          ($2::text is null or position(lower($2) in lower(g.external_id)) > 0 or \
-          position(lower($2) in lower(coalesce(g.locator_dn, ''))) > 0 or \
-          position(lower($2) in lower(coalesce(g.attributes->>'name', ''))) > 0) \
-         order by g.external_id, g.id limit $3 offset $4"
-    )
-    .bind(source_id).bind(search).bind(limit).bind(offset).fetch_all(&mut *tx).await
-    .map_err(|error| SourcesError::Database(error.to_string()))?;
+    .await?;
     tx.commit().await.map_err(|error| SourcesError::Database(error.to_string()))?;
-    Ok(Json(SourceGroupList {
-        items: rows
-            .into_iter()
-            .map(|row| {
-                let (management_available, management_unavailable_reason) =
-                    group_management_decision(
-                        source_management_reason,
-                        row.get::<Option<String>, _>("membership_support").as_deref(),
-                    );
-                SourceGroupSummary {
-                    id: row.get::<sqlx::types::Uuid, _>("id").to_string(),
-                    source_id: source_id.to_string(),
-                    source_name: name.clone(),
-                    external_id: row.get("external_id"),
-                    locator_dn: row.get("locator_dn"),
-                    display_name: row.get("display_name"),
-                    members_count: row.get("members_count"),
-                    management_available,
-                    management_unavailable_reason,
-                }
-            })
-            .collect(),
-        total,
-        limit,
-        offset,
-    }))
+    let items = rows
+        .into_iter()
+        .map(|row| {
+            let external_id: String = row.get("external_id");
+            let (management_available, management_unavailable_reason) = group_management_decision(
+                &source_kind,
+                &source_config,
+                &external_id,
+                source_management_reason,
+                row.get::<Option<String>, _>("membership_support").as_deref(),
+            );
+            SourceGroupSummary {
+                id: row.get::<sqlx::types::Uuid, _>("id").to_string(),
+                source_id: source_id.to_string(),
+                source_name: name.clone(),
+                external_id: row.get("external_id"),
+                locator_dn: row.get("locator_dn"),
+                display_name: row.get("display_name"),
+                members_count: row.get("members_count"),
+                management_available,
+                management_unavailable_reason,
+            }
+        })
+        .collect();
+    Ok(Json(SourceGroupList { items, total, limit, offset }))
 }
 
 /// Per-group membership-management decision: the source capability is
-/// necessary but not sufficient. A group whose observed model is not the
-/// writable DN form (`member_dn`) is unmanaged even when the source allows
-/// writes. A row without an observed model (legacy sync, unknown/malformed
+/// necessary but not sufficient. A Keycloak group is writable only when its
+/// exact external ID is on the source's managed group allowlist and its
+/// observed model is `keycloak_direct`; other providers keep the `member_dn`
+/// rule. A row without an observed model (legacy sync, unknown/malformed
 /// value) fails closed as `unknown`.
 pub(crate) fn group_management_decision(
+    kind: &str,
+    config: &Value,
+    external_id: &str,
     source_reason: Option<&'static str>,
     observed_support: Option<&str>,
 ) -> (bool, Option<String>) {
     if let Some(reason) = source_reason {
         return (false, Some(reason.to_owned()));
     }
+    if kind == "idp.keycloak" && !managed_group_allowed(config, external_id) {
+        return (
+            false,
+            Some("the group is not on the source's managed group allowlist".to_owned()),
+        );
+    }
+    if kind == "idp.keycloak" && observed_support == Some("keycloak_direct") {
+        return (true, None);
+    }
+    if kind != "idp.keycloak" && observed_support == Some("member_dn") {
+        return (true, None);
+    }
     match observed_support {
-        Some("member_dn") => (true, None),
+        Some("keycloak_direct") => (
+            false,
+            Some("Keycloak direct membership is supported only for an idp.keycloak source".to_owned()),
+        ),
+        Some("member_dn") => (
+            false,
+            Some("the group's observed model is not writable for this provider".to_owned()),
+        ),
         Some("posix_member_uid") =>
             (false, Some("the group is a POSIX group; URM reads its membership read-only".to_owned())),
         Some("mixed") => (
@@ -343,6 +617,8 @@ pub(crate) struct CapabilityCatalog {
     validators: HashMap<String, Arc<Validator>>,
     /// Config validators for providers with managed group grant and revoke descriptors.
     membership_validators: HashMap<String, Arc<Validator>>,
+    /// The provider operation name bound to `access.grant` for a managed group.
+    membership_grant_operations: HashMap<String, String>,
 }
 
 const VALIDATOR_CACHE_LIMIT: usize = 256;
@@ -420,7 +696,8 @@ impl CapabilityCatalog {
         let validators =
             validators_for_packages(&providers, &create_action_packages, &secret_names);
         let membership_validators = membership_validators(&providers, &secret_names);
-        Ok(Self { validators, membership_validators })
+        let membership_grant_operations = membership_grant_operations(&providers);
+        Ok(Self { validators, membership_validators, membership_grant_operations })
     }
 
     /// One decision for list, detail, write summaries and POST /api/people.
@@ -442,6 +719,12 @@ impl CapabilityCatalog {
         self.membership_unavailable_reason(kind, config).is_none()
     }
 
+    /// The provider operation name that owns a managed group grant for `kind`.
+    /// Absent when the provider does not advertise managed group access.
+    pub(crate) fn membership_grant_operation(&self, kind: &str) -> Option<&str> {
+        self.membership_grant_operations.get(kind).map(String::as_str)
+    }
+
     /// Why URM cannot manage memberships for `kind`, or `None` when it can.
     /// The reason names the failing layer — writes disabled, provider without
     /// managed descriptors, or an invalid config — never the stored
@@ -451,15 +734,23 @@ impl CapabilityCatalog {
         kind: &str,
         config: &Value,
     ) -> Option<&'static str> {
-        if !source_allows_writes(config) {
-            return Some("the source does not allow writes");
-        }
         if kind == "directory.ldap"
             && config.get("dialect").and_then(Value::as_str) == Some("openldap")
         {
             return Some(
                 "OpenLDAP membership writes are unavailable because member DNs can be reused",
             );
+        }
+        if !source_allows_writes(config) {
+            return Some("the source does not allow writes");
+        }
+        if kind == "idp.keycloak" {
+            if config.get("sync_memberships").and_then(Value::as_bool) != Some(true) {
+                return Some("the source does not opt in to membership synchronization");
+            }
+            if !valid_managed_group_ids(config) {
+                return Some("the source does not declare an exclusive managed group allowlist");
+            }
         }
         let Some(validator) = self.membership_validators.get(kind) else {
             return Some("the provider does not advertise managed group access");
@@ -469,6 +760,51 @@ impl CapabilityCatalog {
         }
         None
     }
+}
+
+/// Keycloak's only writable group allowlist: a nonempty array of unique
+/// canonical group identity UUIDs. Absent, empty, malformed, duplicate or
+/// noncanonical values deny.
+pub(crate) fn valid_managed_group_ids(config: &Value) -> bool {
+    let Some(Value::Array(items)) = config.get("managed_group_ids") else {
+        return false;
+    };
+    if items.is_empty() {
+        return false;
+    }
+    let mut seen = HashSet::with_capacity(items.len());
+    items.iter().all(|item| {
+        item.as_str().is_some_and(|value| {
+            crate::directory_identity::canonical_directory_id(value) && seen.insert(value)
+        })
+    })
+}
+
+/// Whether `external_id` is exactly one member of the source's managed group
+/// allowlist. Re-read from the live config at every capability decision.
+pub(crate) fn managed_group_allowed(config: &Value, external_id: &str) -> bool {
+    config
+        .get("managed_group_ids")
+        .and_then(Value::as_array)
+        .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(external_id)))
+}
+
+fn membership_grant_operations(
+    providers: &HashMap<String, Vec<RegisteredProvider>>,
+) -> HashMap<String, String> {
+    providers
+        .iter()
+        .filter_map(|(kind, manifests)| {
+            let [RegisteredProvider { resource_spec: Some(raw), .. }] = manifests.as_slice() else {
+                return None;
+            };
+            let spec: crate::resource_contract::ResourceProviderSpec =
+                serde_json::from_value(raw.clone()).ok()?;
+            let grant = spec.managed_access_operation("group", "access.grant").ok()?;
+            spec.managed_access_operation("group", "access.revoke").ok()?;
+            Some((kind.clone(), grant.name))
+        })
+        .collect()
 }
 
 fn membership_validators(
@@ -546,22 +882,35 @@ pub(crate) async fn management_available(
 }
 
 /// Whether URM may write this specific group's membership: the owning source
-/// must be management-capable AND the group's observed model must be the
-/// writable DN form. A POSIX/mixed/unknown group is unmanaged even on a source
+/// must be management-capable, a Keycloak group must be exactly named on the
+/// live source allowlist, and the group's observed model must be writable for
+/// its provider. A POSIX/mixed/unknown group is unmanaged even on a source
 /// that allows writes. Absence of an observed model fails closed.
 pub(crate) async fn group_management_available(
     connection: &mut PgConnection,
     group_id: sqlx::types::Uuid,
 ) -> Result<bool, sqlx::Error> {
     let row = sqlx::query(
-        "select g.source_id, g.attributes->>'membership_support' as membership_support \
-         from directory_group g where g.id = $1",
+        "select g.source_id, g.external_id, g.attributes->>'membership_support' as membership_support, \
+                s.kind as source_kind, s.config::text as source_config \
+         from directory_group g join source s on s.id = g.source_id where g.id = $1",
     )
     .bind(group_id)
     .fetch_optional(&mut *connection)
     .await?;
     let Some(row) = row else { return Ok(false) };
-    if row.get::<Option<String>, _>("membership_support").as_deref() != Some("member_dn") {
+    let config: Value = serde_json::from_str(&row.get::<String, _>("source_config"))
+        .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+    let kind: String = row.get("source_kind");
+    let external_id: String = row.get("external_id");
+    let support: Option<String> = row.get("membership_support");
+    if kind == "idp.keycloak"
+        && (!managed_group_allowed(&config, &external_id)
+            || support.as_deref() != Some("keycloak_direct"))
+    {
+        return Ok(false);
+    }
+    if kind != "idp.keycloak" && support.as_deref() != Some("member_dn") {
         return Ok(false);
     }
     let source_id: sqlx::types::Uuid = row.get("source_id");
@@ -1074,10 +1423,11 @@ mod tests {
 
     use serde_json::{Value, json};
     use time::macros::datetime;
+    use uuid::Uuid;
 
     use super::{
-        CapabilityCatalog, RegisteredProvider, SourceSummary, membership_validators,
-        validators_for_packages,
+        CapabilityCatalog, RegisteredProvider, SourceSummary, membership_grant_operations,
+        membership_validators, validators_for_packages,
     };
 
     fn provider(package: &str, schema: Value, resource_spec: Option<Value>) -> RegisteredProvider {
@@ -1106,16 +1456,96 @@ mod tests {
         let catalog = CapabilityCatalog {
             validators: validators_for_packages(&providers, &packages, &HashSet::new()),
             membership_validators: membership_validators(&providers, &HashSet::new()),
+            membership_grant_operations: membership_grant_operations(&providers),
         };
         let openldap = json!({"allow_writes":true,"dialect":"openldap"});
         let ad = json!({"allow_writes":true,"dialect":"active_directory"});
         assert!(catalog.can_create_person("directory.ldap", &openldap));
+        assert_eq!(
+            catalog.membership_unavailable_reason("directory.ldap", &json!({"dialect":"openldap"})),
+            catalog.membership_unavailable_reason("directory.ldap", &openldap)
+        );
         assert!(!catalog.can_manage_membership("directory.ldap", &openldap));
         assert_eq!(
             catalog.membership_unavailable_reason("directory.ldap", &openldap),
             Some("OpenLDAP membership writes are unavailable because member DNs can be reused")
         );
         assert!(catalog.can_manage_membership("directory.ldap", &ad));
+    }
+
+    #[test]
+    fn keycloak_membership_requires_opt_in_allowlist_and_keycloak_direct() {
+        let providers = HashMap::from([(
+            "idp.keycloak".to_owned(),
+            vec![provider("provider", json!({"type":"object"}), Some(managed_descriptor()))],
+        )]);
+        let catalog = CapabilityCatalog {
+            validators: HashMap::new(),
+            membership_validators: membership_validators(&providers, &HashSet::new()),
+            membership_grant_operations: membership_grant_operations(&providers),
+        };
+        let group = Uuid::new_v4().to_string();
+        let valid = json!({
+            "allow_writes": true,
+            "sync_memberships": true,
+            "managed_group_ids": [group],
+        });
+        assert!(catalog.can_manage_membership("idp.keycloak", &valid));
+        let no_sync = json!({
+            "allow_writes": true,
+            "managed_group_ids": [group],
+        });
+        assert!(!catalog.can_manage_membership("idp.keycloak", &no_sync));
+        let empty_allowlist = json!({
+            "allow_writes": true,
+            "sync_memberships": true,
+            "managed_group_ids": [],
+        });
+        assert!(!catalog.can_manage_membership("idp.keycloak", &empty_allowlist));
+        let uppercase = json!({
+            "allow_writes": true,
+            "sync_memberships": true,
+            "managed_group_ids": [group.to_uppercase()],
+        });
+        assert!(!catalog.can_manage_membership("idp.keycloak", &uppercase));
+        let duplicate = json!({
+            "allow_writes": true,
+            "sync_memberships": true,
+            "managed_group_ids": [group, group],
+        });
+        assert!(!catalog.can_manage_membership("idp.keycloak", &duplicate));
+        let (ok, reason) = super::group_management_decision(
+            "idp.keycloak",
+            &valid,
+            &group,
+            catalog.membership_unavailable_reason("idp.keycloak", &valid),
+            Some("keycloak_direct"),
+        );
+        assert!(ok, "{reason:?}");
+        let (ok, _) = super::group_management_decision(
+            "idp.keycloak",
+            &valid,
+            &Uuid::new_v4().to_string(),
+            None,
+            Some("keycloak_direct"),
+        );
+        assert!(!ok, "a group outside the allowlist is never writable");
+        let (ok, _) = super::group_management_decision(
+            "idp.keycloak",
+            &valid,
+            &group,
+            None,
+            Some("member_dn"),
+        );
+        assert!(!ok, "Keycloak IDs are not LDAP DNs");
+        let (ok, _) = super::group_management_decision(
+            "directory.ldap",
+            &json!({"allow_writes":true,"dialect":"active_directory"}),
+            &group,
+            None,
+            Some("keycloak_direct"),
+        );
+        assert!(!ok, "keycloak_direct is only for idp.keycloak");
     }
 
     #[test]
@@ -1149,6 +1579,7 @@ mod tests {
         let catalog = CapabilityCatalog {
             validators: HashMap::new(),
             membership_validators: membership_validators(&providers, &HashSet::new()),
+            membership_grant_operations: membership_grant_operations(&providers),
         };
         let valid_config = json!({"allow_writes":true,"dialect":"active_directory"});
         assert!(catalog.can_manage_membership("valid", &valid_config));

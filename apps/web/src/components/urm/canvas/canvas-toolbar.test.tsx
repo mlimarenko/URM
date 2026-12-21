@@ -17,7 +17,6 @@ function renderToolbar(props: Partial<Parameters<typeof CanvasToolbar>[0]> = {})
         onZoomIn={noop}
         onZoomOut={noop}
         onFit={noop}
-        onAutoLayout={noop}
         onUndo={noop}
         onRedo={noop}
         onToggleMinimap={noop}
@@ -42,14 +41,14 @@ describe('CanvasToolbar', () => {
     expect(undo).toBeEnabled();
     fireEvent.click(undo);
     expect(onUndo).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole('menuitem', { name: 'Упорядочить' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Скрыть карту' })).not.toBeInTheDocument();
     const trigger = screen.getByRole('button', { name: 'Инструменты' });
     await userEvent.click(trigger);
-    expect(screen.getByRole('menuitem', { name: 'Упорядочить' })).not.toHaveAttribute(
+    expect(screen.getByRole('menuitem', { name: 'Скрыть карту' })).not.toHaveAttribute(
       'data-disabled',
     );
     await userEvent.keyboard('{Escape}');
-    expect(screen.queryByRole('menuitem', { name: 'Упорядочить' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Скрыть карту' })).not.toBeInTheDocument();
     expect(trigger).toHaveFocus();
   });
 
@@ -64,7 +63,7 @@ describe('CanvasToolbar', () => {
     expect(screen.queryByRole('button', { name: 'Отменить' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Вернуть' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Каталог блоков' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Сохранить · черновик' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Сохранить' })).not.toBeInTheDocument();
     expect(screen.getByText('Только чтение')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Инструменты' }));
     expect(screen.queryByRole('menuitem', { name: 'Упорядочить' })).not.toBeInTheDocument();

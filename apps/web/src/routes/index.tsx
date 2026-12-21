@@ -7,6 +7,7 @@ import { AppShell } from '@/components/urm/app-shell';
 import { DataTable, type DataColumn } from '@/components/urm/data-table';
 import { Panel, Pill, type Tone } from '@/components/urm/primitives';
 import { GrantNoticeSummary } from '@/components/urm/grant-notice-policy';
+import { PersonHistory } from '@/components/urm/person-history';
 import { Button } from '@/components/ui/button';
 import { useSession } from '@/hooks/use-session';
 import { formatDateTime, formatNumber, formatRelativeDays } from '@/lib/format';
@@ -323,6 +324,7 @@ function DashboardPage() {
   const t = useText();
   const { me, can, query: meQuery } = useSession();
   const canReadAudit = can('audit.read');
+  const canReadAccess = can('access.read');
   const canReadRuns = can('runs.read');
   const canReadPeople = can('people.read');
 
@@ -442,6 +444,13 @@ function DashboardPage() {
           </MetricTile>
         </div>
       </section>
+
+      {riskGrant?.person_id && canReadAccess && canReadAudit ? (
+        <PersonHistory
+          personId={riskGrant.person_id}
+          personName={spotlightPerson.data?.display_name}
+        />
+      ) : null}
 
       <section className="overflow-hidden rounded-lg border border-border bg-card">
         <div className="flex items-center justify-between border-b border-border px-5 py-3">

@@ -62,6 +62,7 @@ export const Route = createFileRoute('/processes/$name')({
 function ProcessActions({
   published,
   canPublish,
+  publishHint,
   pending,
   canStart,
   onPublish,
@@ -69,6 +70,7 @@ function ProcessActions({
 }: Readonly<{
   published: boolean;
   canPublish: boolean;
+  publishHint?: string | undefined;
   pending: boolean;
   canStart: boolean;
   onPublish: () => void;
@@ -78,7 +80,12 @@ function ProcessActions({
   return (
     <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
       {!published ? (
-        <Button variant="outline" disabled={!canPublish || pending} onClick={onPublish}>
+        <Button
+          variant="outline"
+          disabled={!canPublish || pending}
+          title={!canPublish && publishHint ? publishHint : undefined}
+          onClick={onPublish}
+        >
           <Send className="size-3.5" /> {t('processPublish')}
         </Button>
       ) : null}
@@ -513,6 +520,7 @@ function ProcessGraphContent({
         key={workspaceKey}
         body={data.body}
         parentPublished={data.published}
+        newDraft={data.revision === 1 && !data.published}
         executionManifest={data.execution_manifest}
         violations={violations}
         onDirtyChange={reportDirty}
@@ -639,6 +647,7 @@ function ProcessPage() {
         <ProcessActions
           published={data.published}
           canPublish={policy.canPublish && !conflict}
+          publishHint={dirty ? t('workspaceUnsaved') : undefined}
           pending={save.isPending || publish.isPending}
           canStart={policy.canStart && !conflict}
           onPublish={() => {

@@ -81,6 +81,22 @@ const ACCESS_REVOKE: Canonical = Canonical {
     actions: &["access.revoke"],
 };
 
+const AD_OFFBOARDING: Canonical = Canonical {
+    file: "ad-offboarding.json",
+    name: "ad-offboarding",
+    start: "resolve",
+    node_ids: &["resolve", "confirm", "plan_disable", "revoke_access", "execute_disable"],
+    edges: &[
+        ("resolve", Some("confirm")),
+        ("confirm", Some("plan_disable")),
+        ("confirm", None),
+        ("plan_disable", Some("revoke_access")),
+        ("revoke_access", Some("execute_disable")),
+        ("execute_disable", None),
+    ],
+    actions: &["access.resolve_account", "access.revoke", "resource.execute", "resource.plan"],
+};
+
 const ACCESS_GRANT: Canonical = Canonical {
     file: "access-grant.json",
     name: "access-grant",
@@ -305,6 +321,11 @@ async fn access_revoke_catalog_template_is_structurally_valid_and_publishes() {
 }
 
 #[tokio::test]
+async fn ad_offboarding_catalog_template_is_structurally_valid_and_publishes() {
+    assert_catalog_document(&AD_OFFBOARDING).await;
+}
+
+#[tokio::test]
 async fn access_grant_catalog_template_is_structurally_valid_and_publishes() {
     assert_catalog_document(&ACCESS_GRANT).await;
 }
@@ -336,7 +357,7 @@ async fn access_google_workspace_catalog_template_is_structurally_valid_and_publ
 
 /// Every shipped Keycloak process publishes through the structural gate; their
 /// execution (branches, confirmation, direct secret binding) is covered by the
-/// worker's `test_keycloak_processes.py`.
+/// worker's `test_run_template.py`.
 #[tokio::test]
 async fn keycloak_catalog_templates_are_structurally_valid_and_publish() {
     let _registry = common::CATALOG_SUITE.lock().await;
@@ -349,7 +370,7 @@ async fn keycloak_catalog_templates_are_structurally_valid_and_publish() {
         })
         .collect();
     files.sort_unstable();
-    assert_eq!(files.len(), 10, "{files:?}");
+    assert_eq!(files.len(), 12, "{files:?}");
 
     let (router, pool) = common::router_and_pool().await;
     common::register_catalog_actions(&pool).await;

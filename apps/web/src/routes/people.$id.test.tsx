@@ -15,6 +15,7 @@ vi.mock('@tanstack/react-router', () =>
 vi.mock('@/api', async (importOriginal) =>
   (await import('@/test/mocks')).createApiMock(importOriginal, {
     getPerson: vi.fn(),
+    listGrants: vi.fn().mockResolvedValue([]),
     retirePerson: vi.fn(),
     listTemplates: vi.fn(),
     getRunForm: vi.fn(),
@@ -48,7 +49,8 @@ vi.mock('@/components/urm/access-inventory', () => ({
   ),
 }));
 const session = vi.hoisted(() => ({ permissions: ['people.read'] }));
-vi.mock('@/hooks/use-session', () => ({
+vi.mock('@/hooks/use-session', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   useSession: () => ({ can: (permission: string) => session.permissions.includes(permission) }),
 }));
 
@@ -61,6 +63,7 @@ const account: PersonDetail['accounts'][number] = {
   attributes: {},
   capabilities: null,
   management_available: false,
+  management_unavailable_reason: null,
   groups: [
     {
       id: '33333333-3333-4333-8333-333333333333',
@@ -211,7 +214,7 @@ it.each([
     id: secondGroup.id,
   },
 ] as const)(
-  'passes the clicked $kind UUID through the common picker',
+  'shows the selected $kind in the common picker',
   async ({ kind, button, id }) => {
     session.permissions.push('runs.start', 'access.manage');
     vi.mocked(api.getRunForm).mockResolvedValue({
@@ -231,7 +234,9 @@ it.each([
     if (kind !== 'person') await userEvent.click(screen.getByText('Учётные записи'));
     await userEvent.click(screen.getByRole('button', { name: button }));
     await userEvent.click(await screen.findByRole('button', { name: 'demo' }));
-    expect(await screen.findByLabelText('Subject')).toHaveValue(id);
+    expect(await screen.findByLabelText('Subject')).toHaveValue(
+      kind === 'person' ? person.display_name : id,
+    );
   },
 );
 
@@ -291,6 +296,19 @@ it('offers process launch without granting template publication authority', asyn
   expect(screen.getByRole('button', { name: 'Запустить процесс' })).toBeVisible();
   expect(screen.queryByRole('button', { name: 'Выдать доступ' })).toBeNull();
   expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('offers scoped grants without exposing administration to a delegated operator', async () => {
+  session.permissions.push('runs.start', 'access.manage', 'access.read');
+  vi.mocked(api.getPerson).mockResolvedValue({
+    ...person,
+    accounts: [{ ...account, management_available: true }],
+  });
+  renderRoutePage({ Route }, { withSession: false });
+  await userEvent.click(await screen.findByRole('button', { name: 'Выдать доступ' }));
+  expect(await screen.findByRole('dialog')).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Действия с человеком' })).toBeNull();
+  expect(api.listTemplates).toHaveBeenCalledWith({ published_only: true });
 });
 
 it('preserves retirement reason and requires destructive confirmation', async () => {

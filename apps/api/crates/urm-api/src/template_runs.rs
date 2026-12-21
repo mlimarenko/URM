@@ -430,7 +430,7 @@ pub(crate) async fn preflight_template(
 ) -> Result<Json<PreflightResult>, TemplateRunsError> {
     let mut tx =
         state.pool.begin().await.map_err(|error| TemplateRunsError::Database(error.to_string()))?;
-    let prepared = prepare_context_run(
+    let prepared = match prepare_context_run(
         &state,
         &mut tx,
         guard.authorization(),
@@ -438,7 +438,21 @@ pub(crate) async fn preflight_template(
         &input.variables,
         input.resource_context.as_ref(),
     )
-    .await?;
+    .await
+    {
+        Ok(prepared) => prepared,
+        Err(TemplateRunsError::ManagedGroupUnavailable { field, detail }) => {
+            return Ok(Json(PreflightResult {
+                valid: false,
+                issues: vec![PreflightIssue {
+                    field,
+                    code: "managed_group_unavailable".to_owned(),
+                    message: detail,
+                }],
+            }));
+        }
+        Err(error) => return Err(error),
+    };
     let checks = prepared.body.get("launch_checks").and_then(Value::as_array);
     let mut issues = Vec::new();
     for check in checks.into_iter().flatten() {
@@ -1126,6 +1140,10 @@ fn to_json_text(value: &Value) -> Result<String, TemplateRunsError> {
 pub(crate) enum TemplateRunsError {
     Forbidden,
     ResourceContext(StatusCode),
+    ManagedGroupUnavailable {
+        field: String,
+        detail: String,
+    },
     InvalidInput(String),
     NotFound,
     NotPublished,
@@ -1152,6 +1170,9 @@ impl fmt::Display for TemplateRunsError {
                 write!(f, "required permissions are unavailable")
             }
             Self::ResourceContext(_) => write!(f, "resource context is unavailable or changed"),
+            Self::ManagedGroupUnavailable { field, detail } => {
+                write!(f, "field '{field}' {detail}")
+            }
             Self::InvalidInput(detail) => write!(f, "invalid input: {detail}"),
             Self::NotFound => write!(f, "no template with this name"),
             Self::NotPublished => write!(f, "template is not published"),
@@ -1199,6 +1220,9 @@ impl IntoResponse for TemplateRunsError {
             }
             Self::Forbidden => {
                 (StatusCode::FORBIDDEN, "required permissions are unavailable".to_owned())
+            }
+            Self::ManagedGroupUnavailable { field, detail } => {
+                (StatusCode::BAD_REQUEST, format!("field '{field}' {detail}"))
             }
             Self::InvalidInput(detail) => (StatusCode::BAD_REQUEST, detail),
             Self::NotFound => (StatusCode::NOT_FOUND, "no template with this name".to_owned()),

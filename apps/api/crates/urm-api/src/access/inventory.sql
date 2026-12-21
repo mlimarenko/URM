@@ -36,10 +36,14 @@ with live as (
     select p.account_id, p.group_id, a.person_id,
         a.external_id as account_external_id, a.locator_dn as account_locator_dn,
         a.attributes::text as account_attributes,
+        nullif(a.attributes->>'login', '') as account_login,
         a.absent_since, dg.external_id as group_external_id,
         dg.locator_dn as group_locator_dn,
         dg.attributes::text as group_attributes,
-        coalesce(nullif(dg.attributes->>'display_name', ''), dg.locator_dn, dg.external_id) as group_name,
+        case when s.kind = 'idp.keycloak'
+            then coalesce(nullif(dg.attributes->>'name', ''), nullif(dg.attributes->>'cn', ''), nullif(dg.attributes->>'display_name', ''), dg.locator_dn, dg.external_id)
+            else coalesce(nullif(dg.attributes->>'display_name', ''), dg.locator_dn, dg.external_id)
+        end as group_name,
         coalesce(nullif(a.attributes->>'display_name', ''), a.locator_dn, a.external_id) as account_name,
         s.id as source_id, s.name as source_name, s.kind as source_kind,
         s.config as source_config, s.memberships_observed_at as observed_at,
@@ -55,7 +59,18 @@ with live as (
         -- sources whose validated config allows membership writes and the
         -- group model comes from the joined row.
         (s.id = any($5::uuid[])
-            and coalesce(dg.attributes->>'membership_support', '') = 'member_dn'
+            and case
+                when s.kind = 'idp.keycloak' then
+                    coalesce(dg.attributes->>'membership_support', '') = 'keycloak_direct'
+                    and exists (
+                        select 1 from jsonb_array_elements_text(
+                            case when jsonb_typeof(s.config->'managed_group_ids') = 'array'
+                                then s.config->'managed_group_ids' else '[]'::jsonb end
+                        ) managed(id)
+                        where managed.id = dg.external_id
+                    )
+                else coalesce(dg.attributes->>'membership_support', '') = 'member_dn'
+            end
             and a.absent_since is null and pe.retired_at is null)
             as manageable,
         g.id, g.granted_at, g.expires_at, g.revoked_at,

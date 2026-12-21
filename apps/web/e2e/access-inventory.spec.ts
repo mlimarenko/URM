@@ -47,8 +47,8 @@ async function inventoryFixture(
     (url) => url.pathname.startsWith('/api/'),
     async (route) => {
       const url = new URL(route.request().url());
-      if (url.pathname === '/api/me/preferences/telemetry-consent')
-        return route.fulfill({ json: { consent: 'denied' } });
+      if (url.pathname === '/api/telemetry/config')
+        return route.fulfill({ json: { enabled: false } });
       if (url.pathname === '/api/auth/me')
         return route.fulfill({
           json: {
@@ -66,6 +66,8 @@ async function inventoryFixture(
           },
         });
       if (url.pathname === '/api/people/person') return route.fulfill({ json: person });
+      if (url.pathname === '/api/people/person/grants' || url.pathname === '/api/audit/events')
+        return route.fulfill({ json: { items: [], total: 0, limit: 100, offset: 0 } });
       if (archivedPageStatus && url.pathname === '/api/people/person/grants/grant/notices') {
         if (url.searchParams.has('after')) {
           noticeCursors.push(url.searchParams.get('after') ?? '');
@@ -455,16 +457,19 @@ for (const theme of ['light', 'dark'] as const) {
     ).toBeVisible();
     await details.press('Enter');
     await expect(page.getByRole('button', { name: /^Действия: Developers/ })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Выдать доступ' })).toHaveCount(0);
+    const grant = page.getByRole('button', { name: 'Выдать доступ', exact: true });
+    await expect(grant).toBeEnabled();
+    await grant.press('Enter');
+    await expect(page.getByRole('dialog').getByRole('alert')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(grant).toBeFocused();
     const processes = page.getByRole('button', { name: 'Запустить процесс', exact: true });
     await expect(processes).toBeEnabled();
     await processes.focus();
     await processes.press('Enter');
     const picker = page.getByRole('dialog', { name: 'Запустить процесс', exact: true });
     await expect(picker).toBeVisible();
-    await expect(
-      picker.getByText('Выберите опубликованный процесс и заполните его форму.'),
-    ).toBeVisible();
+    await expect(picker.getByRole('textbox')).toHaveCount(0);
     await expect(
       picker.getByText(
         'Нет опубликованных процессов. Автор должен настроить и опубликовать процесс.',

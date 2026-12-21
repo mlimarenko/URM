@@ -1,7 +1,6 @@
 import {
   useCallback,
   useEffect,
-  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -10,7 +9,6 @@ import {
   type Dispatch,
   type DragEvent,
   type PointerEvent as ReactPointerEvent,
-  type Ref,
 } from 'react';
 import type { ActionDefinition, Violation } from '@/api';
 import { Button } from '@/components/ui/button';
@@ -18,7 +16,11 @@ import { useText } from '@/i18n/messages';
 import { cn } from '@/lib/utils';
 import { parseBlockPayload } from './block-types';
 import { indexViolations } from './model/diagnostics';
-import type { PlaceBlock } from './model/body-layout';
+import { useLanguage } from '@/i18n/context';
+import { nodeDisplayLabel } from './model/node-label';
+import { ArrowRight, CornerUpLeft, Circle, BookOpen } from 'lucide-react';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { BlockTypeIcon, blockTypeLabel } from './block-types';
 import {
   canRedo,
   canUndo,
@@ -27,10 +29,9 @@ import {
   type EditorState,
 } from './model/editor-state';
 import { toast } from 'sonner';
-import { nodesInRect, selectEdge, selectNode } from './model/selection';
+import { nodesInRect, selectEdge, selectNode, toggleNode } from './model/selection';
 import {
   GRID,
-  ROW_GAP,
   emptySelection,
   type Point,
   type ProcessEdge,
@@ -52,7 +53,6 @@ import {
 } from './hooks/use-canvas-viewport';
 import { useCanvasKeyboard } from './hooks/use-canvas-keyboard';
 import { useEdgeConnection } from './hooks/use-edge-connection';
-import { useNodeDrag } from './hooks/use-node-drag';
 import { useWindowPointerDrag } from './hooks/use-window-pointer-drag';
 import { useCanvasGesture } from './hooks/use-canvas-gesture';
 
@@ -78,7 +78,6 @@ function connectTarget(
 }
 
 export interface CanvasProps {
-  placementRef?: Ref<PlaceBlock> | undefined;
   state: EditorState;
   catalog?: readonly ActionDefinition[] | undefined;
   dispatch: Dispatch<EditorAction>;
@@ -92,6 +91,7 @@ export interface CanvasProps {
   onSelectNode?: ((nodeId: string) => void) | undefined;
   onOpenPalette?: (() => void) | undefined;
   onSave?: (() => void) | undefined;
+  saveDisabled?: boolean | undefined;
   initialViewport?: Viewport | undefined;
   className?: string | undefined;
 }
@@ -103,7 +103,6 @@ export interface CanvasProps {
  * SVG edge layer and the HTML node layer shares one transform.
  */
 export function Canvas({
-  placementRef,
   state,
   catalog,
   dispatch,
@@ -117,6 +116,7 @@ export function Canvas({
   onSelectNode,
   onOpenPalette,
   onSave,
+  saveDisabled = false,
   initialViewport,
   className,
 }: Readonly<CanvasProps>) {
@@ -135,37 +135,9 @@ export function Canvas({
     centerOn,
     hold,
   } = viewportApi;
-  // Selecting a block opens the inspector on pointerdown. Keep the world under
-  // the pointer steady until the click or drag is complete.
-  const [pressedWidth, setPressedWidth] = useState<number | null>(null);
-  const { measure, boxes, positions, routes, bounds, placeBlock } = useCanvasGeometry(
-    state.doc,
-    pressedWidth ?? size.width,
-  );
-  const setPressed = useCallback(
-    (pressed: boolean) => {
-      setPressedWidth(pressed ? size.width : null);
-    },
-    [size.width],
-  );
-  const dispatchGesture = useCallback(
-    (action: EditorAction) => {
-      if (action.type === 'addNode' || (action.type === 'moveNodes' && action.phase === 'begin')) {
-        hold();
-        dispatch({ ...action, origin: positions });
-      } else dispatch(action);
-    },
-    [dispatch, hold, positions],
-  );
-
-  const stateRef = useRef(state);
-  useEffect(() => {
-    stateRef.current = state;
-  }, [state]);
-  const getSelection = useCallback(() => stateRef.current.selection, []);
-  const getPositions = useCallback(() => positions, [positions]);
+  const { language } = useLanguage();
+  const { measure, boxes, positions, routes, bounds } = useCanvasGeometry(state.doc, size.width);
   const getBoxes = useCallback(() => boxes, [boxes]);
-  useImperativeHandle(placementRef, () => placeBlock, [placeBlock]);
 
   const [minimapOverride, setMinimapOverride] = useState<boolean | null>(null);
   const [overview, setOverview] = useState(false);
@@ -187,7 +159,7 @@ export function Canvas({
   const followId = typeof framing === 'object' ? framing.nodeId : null;
   const auto = framing === 'auto';
   useLayoutEffect(() => {
-    if (pressedWidth !== null || !size.width || !size.height) return;
+    if (!size.width || !size.height) return;
     if (auto) fitToContent(bounds, overview ? undefined : focus);
     // Search can open the inspector and reflow a whole branch after the
     // initial focus request. Follow its id, not its old screen coordinate.
@@ -206,7 +178,6 @@ export function Canvas({
     followId,
     hold,
     overview,
-    pressedWidth,
     selected,
     size,
   ]);
@@ -243,7 +214,7 @@ export function Canvas({
     state,
     positions,
     onFit: fit,
-    dispatch: dispatchGesture,
+    dispatch,
     viewport: viewportApi,
     readOnly,
     onNavigateNode: requestNodeFocus,
@@ -257,24 +228,15 @@ export function Canvas({
     },
   });
 
-  const drag = useNodeDrag({
-    dispatch: dispatchGesture,
-    onPress: setPressed,
-    viewport,
-    getSelection,
-    getPositions,
-    readOnly,
-    onFocus: keyboard.setFocusedId,
-  });
   const clearSelection = useCallback(() => {
+    connection.cancel();
     dispatch({ type: 'setSelection', selection: emptySelection() });
-  }, [dispatch]);
+  }, [connection, dispatch]);
   const camera = useCanvasGesture({
     panBy,
     zoomAt,
     onBlankClick: clearSelection,
     onPinchStart: () => {
-      drag.finish();
       connection.cancel();
       marqueeStart.current = null;
       marqueeRect.current = null;
@@ -355,16 +317,27 @@ export function Canvas({
     viewport,
   ]);
 
+  const canConnect = useCallback(
+    (from: string, to: string) => {
+      const refusal = connectRefusal(state.doc.body, from, to);
+      if (!refusal) return true;
+      connection.cancel();
+      toast.error(refusal === 'duplicate' ? t('canvasConnectDuplicate') : t('canvasConnectSelf'));
+      return false;
+    },
+    [connection, state.doc.body, t],
+  );
   const handleActivateNode = useCallback(
     (id: string) => {
       if (!readOnly && connection.armedFromId !== null) {
-        if (connection.completeArmed(id)) return;
+        if (canConnect(connection.armedFromId, id)) connection.completeArmed(id);
+        return;
       }
       dispatch({ type: 'setSelection', selection: selectNode(emptySelection(), id) });
       keyboard.setFocusedId(id);
       onSelectNode?.(id);
     },
-    [connection, dispatch, keyboard, onSelectNode, readOnly],
+    [canConnect, connection, dispatch, keyboard, onSelectNode, readOnly],
   );
   const handleSelectSearchResult = useCallback(
     (id: string) => {
@@ -505,13 +478,10 @@ export function Canvas({
     event.preventDefault();
     const payload = parseBlockPayload(event.dataTransfer.getData('application/x-urm-block'));
     if (!payload) return;
-    const at = toGraph(event.clientX, event.clientY);
-    if (!Number.isFinite(at.x) || !Number.isFinite(at.y)) return;
-    dispatchGesture({
+    dispatch({
       type: 'addNode',
       kind: payload.kind,
       ...(payload.action ? { action: payload.action } : {}),
-      at,
     });
   };
 
@@ -522,16 +492,14 @@ export function Canvas({
       if (!payload) return;
       event.preventDefault();
       event.stopPropagation();
-      const box = boxes[nodeId];
-      dispatchGesture({
+      dispatch({
         type: 'addNode',
         kind: payload.kind,
         ...(payload.action ? { action: payload.action } : {}),
         connectFrom: nodeId,
-        ...(box ? { at: { x: box.x, y: box.y + box.height + ROW_GAP } } : {}),
       });
     },
-    [boxes, dispatchGesture, readOnly],
+    [dispatch, readOnly],
   );
 
   const handleDropOnEdge = useCallback(
@@ -541,16 +509,14 @@ export function Canvas({
       if (!payload) return;
       event.preventDefault();
       event.stopPropagation();
-      const at = toGraph(event.clientX, event.clientY);
-      dispatchGesture({
+      dispatch({
         type: 'addNode',
         kind: payload.kind,
         ...(payload.action ? { action: payload.action } : {}),
         insertOnEdge: edgeIndex,
-        ...(Number.isFinite(at.x) && Number.isFinite(at.y) ? { at } : {}),
       });
     },
-    [dispatchGesture, readOnly, toGraph],
+    [dispatch, readOnly],
   );
 
   const activeNodeId =
@@ -578,20 +544,14 @@ export function Canvas({
   const dropConnect = (event: ReactPointerEvent, nodeId: string) => {
     const from = connection.pending?.fromId;
     if (!from || connection.pending?.pointerId !== event.pointerId) return;
-    const refusal = connectRefusal(state.doc.body, from, nodeId);
-    if (refusal !== null) {
-      connection.cancel();
-      toast.error(refusal === 'duplicate' ? t('canvasConnectDuplicate') : t('canvasConnectSelf'));
-      return;
-    }
-    connection.onInputPointerUp(event, nodeId);
+    if (canConnect(from, nodeId)) connection.onInputPointerUp(event, nodeId);
   };
 
   const singleSelectedNodeId =
     !readOnly && state.selection.nodeIds.length === 1 && state.selection.edgeIndexes.length === 0
       ? state.selection.nodeIds[0]
       : undefined;
-  const selectedNodeBox = singleSelectedNodeId ? boxes[singleSelectedNodeId] : undefined;
+  const armedNode = state.doc.body.nodes.find((node) => node.id === connection.armedFromId);
 
   const gridSize = GRID * 3 * viewport.zoom;
   const gridStyle: CSSProperties = {
@@ -619,10 +579,6 @@ export function Canvas({
           viewportApi.zoomBy(1 / ZOOM_STEP);
         }}
         onFit={fit}
-        onAutoLayout={() => {
-          dispatch({ type: 'autoLayout' });
-          fit();
-        }}
         onUndo={() => {
           dispatch({ type: 'undo' });
         }}
@@ -640,6 +596,7 @@ export function Canvas({
         }}
         onOpenPalette={onOpenPalette}
         onSave={onSave}
+        saveDisabled={saveDisabled}
       />
 
       <div
@@ -669,6 +626,7 @@ export function Canvas({
           <EdgeLayer
             body={state.doc.body}
             routes={routes}
+            zoom={viewport.zoom}
             selection={state.selection}
             pending={connection.pending}
             readOnly={readOnly}
@@ -693,75 +651,37 @@ export function Canvas({
               readOnly={readOnly}
               connect={connectTarget(node.id, pendingFrom, state.doc.body.edges)}
               tabIndex={activeNodeId === node.id ? 0 : -1}
-              onPointerDown={drag.onNodePointerDown}
+              onPointerDown={(event, id) => {
+                event.stopPropagation();
+                if (event.button !== 0 || connection.armedFromId !== null || connection.pending)
+                  return;
+                const select =
+                  event.ctrlKey || event.metaKey || event.shiftKey ? toggleNode : selectNode;
+                dispatch({ type: 'setSelection', selection: select(state.selection, id) });
+                keyboard.setFocusedId(id);
+              }}
               onActivate={handleActivateNode}
               onStartConnect={readOnly ? undefined : connection.onOutputPointerDown}
               onClickOutPort={readOnly ? undefined : connection.startArmed}
               onDropConnect={readOnly ? undefined : dropConnect}
               onClickInPort={
-                readOnly || connection.armedFromId === null
-                  ? undefined
-                  : (targetId) => {
-                      connection.completeArmed(targetId);
-                    }
+                readOnly || connection.armedFromId === null ? undefined : handleActivateNode
               }
               onDropBlock={readOnly ? undefined : handleDropOnNode}
               onDelete={readOnly ? undefined : handleDeleteNode}
             />
           ))}
-          {singleSelectedNodeId && selectedNodeBox && connection.armedFromId === null ? (
-            <div
-              data-testid="canvas-node-quick-actions"
-              className="pointer-events-auto absolute flex items-center gap-1 rounded-md border border-border bg-card/95 p-1 shadow-xs"
-              style={{
-                left: selectedNodeBox.x,
-                top: selectedNodeBox.y + selectedNodeBox.height + 6,
-              }}
-              onPointerDown={(event) => {
-                event.stopPropagation();
-              }}
-            >
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                onClick={() => {
-                  if (onOpenPalette) {
-                    onOpenPalette();
-                  } else {
-                    dispatchGesture({
-                      type: 'addNode',
-                      kind: 'action',
-                      connectFrom: singleSelectedNodeId,
-                      at: {
-                        x: selectedNodeBox.x,
-                        y: selectedNodeBox.y + selectedNodeBox.height + ROW_GAP,
-                      },
-                    });
-                  }
-                }}
-              >
-                {t('canvasAddAfter')}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                onClick={() => {
-                  connection.startArmed(singleSelectedNodeId);
-                }}
-              >
-                {t('canvasConnectFrom')}
-              </Button>
-            </div>
-          ) : null}
         </div>
-        {connection.armedFromId ? (
+        {armedNode ? (
           <div
             role="status"
-            className="pointer-events-auto absolute left-3 top-3 z-10 flex items-center gap-2 rounded-md border border-primary bg-card px-2.5 py-1.5 text-xs shadow-sm"
+            className="pointer-events-auto absolute inset-x-3 top-3 z-10 max-w-fit flex items-center gap-2 rounded-md border border-primary bg-card px-2.5 py-1.5 text-xs shadow-sm"
           >
-            <span>{t('canvasConnectPickTarget', { from: connection.armedFromId })}</span>
+            <span className="min-w-0 wrap-anywhere">
+              {t('canvasConnectPickTarget', {
+                from: nodeDisplayLabel(armedNode, language, catalog),
+              })}
+            </span>
             <Button type="button" variant="outline" size="xs" onClick={connection.cancel}>
               {t('canvasConnectCancel')}
             </Button>
@@ -807,6 +727,82 @@ export function Canvas({
           </div>
         ) : null}
       </div>
+      {state.doc.body.nodes.length > 0 && (
+        <div
+          className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-t border-border bg-card px-3 py-1.5 text-xs text-muted-foreground"
+          role="group"
+          aria-label={t('canvasLegend')}
+        >
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button variant="ghost" size="sm" type="button">
+                <BookOpen aria-hidden="true" className="size-4" />
+                {t('canvasLegend')}
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="start" side="top" aria-label={t('canvasLegend')}>
+              <ul className="grid gap-2 text-sm">
+                {[...new Set(state.doc.body.nodes.map((node) => node.type))].map((type) => (
+                  <li className="flex items-center gap-2" key={type}>
+                    <BlockTypeIcon type={type} className="size-4" />
+                    {blockTypeLabel(type, language)}
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-3 border-t pt-3 text-sm">{t('canvasLegendHelp')}</p>
+            </PopoverContent>
+          </Popover>
+          <span className="inline-flex items-center gap-1">
+            <ArrowRight aria-hidden="true" className="size-4" />
+            {t('canvasTransition')}
+          </span>
+          {routes.some((route) => route && (route.isBackEdge || route.isSelfLoop)) && (
+            <span className="inline-flex items-center gap-1">
+              <CornerUpLeft aria-hidden="true" className="size-4" strokeDasharray="4 2" />
+              {t('canvasReturn')}
+            </span>
+          )}
+          {!readOnly && (
+            <span className="hidden items-center gap-1 lg:inline-flex">
+              <Circle aria-hidden="true" className="size-3 fill-primary text-primary" />
+              {t('canvasPortHint')}
+            </span>
+          )}
+          {singleSelectedNodeId && !connection.armedFromId && (
+            <div
+              data-testid="canvas-node-quick-actions"
+              className="ml-auto flex flex-wrap items-center gap-1"
+            >
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  if (onOpenPalette) onOpenPalette();
+                  else
+                    dispatch({
+                      type: 'addNode',
+                      kind: 'action',
+                      connectFrom: singleSelectedNodeId,
+                    });
+                }}
+              >
+                {t('canvasAddAfter')}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  connection.startArmed(singleSelectedNodeId);
+                }}
+              >
+                {t('canvasConnectFrom')}
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

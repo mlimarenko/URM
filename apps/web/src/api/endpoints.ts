@@ -351,6 +351,12 @@ export const listGrants = async (personId: string) =>
     z.array(grantIdentity),
   );
 
+export const checkAccessEligibility = (body: Components['schemas']['AccessEligibilityInput']) =>
+  request<Components['schemas']['AccessEligibility']>('/access/eligibility', {
+    method: 'POST',
+    body,
+  });
+
 export const listGrantNotices = (personId: string, gid: string, after?: string) =>
   request<Components['schemas']['GrantNoticeDeliveryPage']>(
     `/people/${encodeURIComponent(personId)}/grants/${encodeURIComponent(gid)}/notices`,
@@ -411,7 +417,12 @@ export const listProviders = () => request<Provider[]>('/providers');
 // URM-STUB(api): GET /api/sources/{name}/groups — группы того же источника, что и учётка.
 export const listSourceGroups = async (
   name: string,
-  query: { q?: string | undefined; limit?: number | undefined; offset?: number | undefined } = {},
+  query: {
+    q?: string | undefined;
+    limit?: number | undefined;
+    offset?: number | undefined;
+    managed_only?: boolean;
+  } = {},
 ) =>
   validateIdentity(
     await request<Page<DirectoryGroup>>(`/sources/${encodeURIComponent(name)}/groups`, { query }),
@@ -758,6 +769,7 @@ export const reportAccessGrants = async (query: {
 
 // URM-STUB(api): GET /api/audit/events
 export const listAuditEvents = (query: {
+  person_id?: string | undefined;
   filters?: string | undefined;
   action?: string | undefined;
   actor?: string | undefined;

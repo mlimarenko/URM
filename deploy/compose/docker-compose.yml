@@ -9,13 +9,18 @@
 
 services:
   postgres:
-    image: postgres:18-trixie
+    image: postgres:19-trixie
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-urm}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the private environment file}
       POSTGRES_DB: ${POSTGRES_DB:-urm}
     volumes:
+      # PostgreSQL 18+ хранит кластер в каталоге версии под
+      # /var/lib/postgresql. Том монтируется в корень, поэтому при смене
+      # образа официальный entrypoint находит прежний кластер (например,
+      # 18/docker) и завершается с ошибкой, а не создаёт молча пустую БД.
+      # Не заменяйте этот том и не используйте удаление томов для обновления.
       - postgres-data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-urm} -d $${POSTGRES_DB:-urm}"]
@@ -78,11 +83,14 @@ services:
       # браузер тихо не сохранит Secure-cookie. Клиентский деплой за TLS
       # обязан выставить true через .env.
       URM_SESSION_COOKIE_SECURE: ${URM_SESSION_COOKIE_SECURE:-false}
-      OTEL_EXPORTER_OTLP_ENDPOINT:
+      # Piping.Space public telemetry over HTTPS. OTLP is anonymous; the
+      # GlitchTip DSN is the URM project's public client key. Both are vendor
+      # defaults and can be overridden per installation.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-https://otel.piping.space}
       OTEL_EXPORTER_OTLP_PROTOCOL: ${OTEL_EXPORTER_OTLP_PROTOCOL:-http/protobuf}
       URM_OTEL_ENVIRONMENT: ${URM_OTEL_ENVIRONMENT:-production}
       URM_OTEL_SAMPLE_RATIO: ${URM_OTEL_SAMPLE_RATIO:-0.1}
-      URM_ERROR_REPORTING_DSN:
+      URM_ERROR_REPORTING_DSN: ${URM_ERROR_REPORTING_DSN:-https://48e50238-231a-4c14-acdb-c13edd2bab6e@glitchtip.piping.space/1}
       # Шифрование секретов: base64 32 байта на версию ключа; какая
       # версия текущая — отдельной переменной. Существующий ключ сохраняют.
       URM_MASTER_KEY_V1: ${URM_MASTER_KEY_V1:?Set URM_MASTER_KEY_V1 in the private environment file}
@@ -137,7 +145,8 @@ services:
       URM_WORKER_TEMPORAL_TLS_CA: ${URM_WORKER_TEMPORAL_TLS_CA:-}
       URM_WORKER_TEMPORAL_TLS_CERT: ${URM_WORKER_TEMPORAL_TLS_CERT:-}
       URM_WORKER_TEMPORAL_TLS_KEY: ${URM_WORKER_TEMPORAL_TLS_KEY:-}
-      OTEL_EXPORTER_OTLP_ENDPOINT:
+      # The worker exports the same OTLP traces; error reporting stays on the API.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-https://otel.piping.space}
       OTEL_EXPORTER_OTLP_PROTOCOL: ${OTEL_EXPORTER_OTLP_PROTOCOL:-http/protobuf}
       URM_OTEL_ENVIRONMENT: ${URM_OTEL_ENVIRONMENT:-production}
       URM_OTEL_SAMPLE_RATIO: ${URM_OTEL_SAMPLE_RATIO:-0.1}

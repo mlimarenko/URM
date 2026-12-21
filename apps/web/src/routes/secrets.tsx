@@ -80,7 +80,7 @@ function buildSecretColumns({
       id: 'actions',
       header: t('tableActions'),
       required: true,
-      className: 'whitespace-nowrap',
+      className: 'w-px whitespace-nowrap text-right',
       cell: (secret) => (
         <div className="flex justify-end">
           <RowActions

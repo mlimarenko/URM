@@ -25,7 +25,8 @@ from pydantic import (
 )
 from temporalio.exceptions import ApplicationError
 
-from urm_worker.plugins import ActionContext, Capabilities, Provider, SecretRef, action
+from urm_worker.plugins import ActionContext, Capabilities, DirectoryProvider, SecretRef, action
+from urm_worker.plugins.capabilities import MembershipWriteOutcome, MembershipWriteRequest
 from urm_worker.plugins.resources import (
     ResourceActionInput,
     ResourceAttributeSpec,
@@ -78,6 +79,12 @@ class KeycloakConfig(Model):
     client_id: Identity = Field(title="Client ID сервисной учётки")
     client_secret_ref: SecretRef = Field(title="Секрет клиента")
     allow_writes: bool = Field(default=False, title="Разрешить изменения")
+    sync_memberships: bool = Field(default=False, title="Синхронизировать членства")
+    managed_group_ids: list[str] = Field(
+        default_factory=list,
+        title="Группы, исключительно управляемые URM",
+        description="Требуются полная видимость членств и отсутствие внешних изменений членств.",
+    )
     allow_insecure_http: bool = Field(
         default=False,
         title="Разрешить HTTP без TLS",
@@ -87,6 +94,13 @@ class KeycloakConfig(Model):
 
     @model_validator(mode="after")
     def endpoint(self) -> Self:
+        try:
+            if len(set(self.managed_group_ids)) != len(self.managed_group_ids) or any(
+                str(UUID(value)) != value for value in self.managed_group_ids
+            ):
+                raise ValueError
+        except ValueError:
+            raise ValueError("managed_group_ids requires unique canonical UUIDs") from None
         url = self.base_url
         if (
             (url.scheme != "https" and not self.allow_insecure_http)
@@ -237,11 +251,11 @@ _RESOURCE_FIELDS: dict[str, dict[str, Literal["string", "boolean"]]] = {
         "last_name": "string",
         "enabled": "boolean",
     },
-    "group": {"id": "string", "name": "string", "path": "string"},
+    "group": {"id": "string", "name": "string", "path": "string", "membership_support": "string"},
 }
 
 
-class KeycloakProvider(Provider):
+class KeycloakProvider(DirectoryProvider):
     kind = "idp.keycloak"
     config_schema = KeycloakConfig
 
@@ -292,6 +306,19 @@ class KeycloakProvider(Provider):
                     )
                     if kind == "user"
                     else (
+                        *(
+                            ResourceOperationSpec(
+                                name=name,
+                                action=f"access.{name}",
+                                permission="access.manage",
+                                target="object",
+                                effect="access",
+                                idempotency="unsafe",
+                                guarantee="access_owner",
+                                managed_by="access",
+                            )
+                            for name in ("grant", "adopt", "renew", "revoke")
+                        ),
                         ResourceOperationSpec(
                             name="create",
                             action="keycloak.resource_create_group",
@@ -330,6 +357,57 @@ class KeycloakProvider(Provider):
 
     def capabilities(self) -> Capabilities:
         return Capabilities(actions=tuple(f"keycloak.{name}" for name in _ACTIONS))
+
+    async def membership_write(
+        self, ctx: ActionContext, config: BaseModel, request: MembershipWriteRequest
+    ) -> MembershipWriteOutcome:
+        if not isinstance(config, KeycloakConfig):
+            raise ResourceError("invalid_request")
+        try:
+            request = MembershipWriteRequest.model_validate(request.model_dump())
+        except (ValidationError, AttributeError):
+            raise ResourceError("invalid_request") from None
+        if (
+            not config.allow_writes
+            or not config.sync_memberships
+            or request.group_ref.external_id not in config.managed_group_ids
+        ):
+            raise ResourceError("permission_denied")
+        user_id, group_id = request.member_ref.external_id, request.group_ref.external_id
+        try:
+            async with _api(ctx, config, write=True) as api:
+                user = await api.obj(f"users/{user_id}")
+                if user.get("id") != user_id:
+                    raise _fail("InvalidResponse")
+                if user.get("serviceAccountClientId") is not None:
+                    raise _fail("Unsupported")
+                if not isinstance(user.get("username"), str) or user["username"].startswith(
+                    "service-account-"
+                ):
+                    raise _fail("Unsupported")
+                group = await api.obj(f"groups/{group_id}")
+                if group.get("id") != group_id:
+                    raise _fail("InvalidResponse")
+                path = f"users/{user_id}/groups"
+                desired = request.kind == "apply"
+                if await _direct_membership(api, user_id, group_id) == desired:
+                    return MembershipWriteOutcome(changed=False)
+                await api.request("PUT" if desired else "DELETE", f"{path}/{group_id}")
+                if await _direct_membership(api, user_id, group_id) != desired:
+                    raise _fail("EffectMismatch")
+                return MembershipWriteOutcome(changed=True)
+        except ApplicationError as error:
+            if error.type == "KeycloakUnsupported":
+                raise ResourceError("unsupported") from None
+            raise _resource_write_failure(error) from None
+
+    async def membership_snapshot(
+        self, ctx: ActionContext, config: BaseModel
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[tuple[str, str]]]:
+        if not isinstance(config, KeycloakConfig) or not config.sync_memberships:
+            raise ResourceError("permission_denied")
+        async with _resource_api(ctx, config) as api:
+            return await _membership_snapshot(api, config)
 
 
 class _API:
@@ -410,7 +488,11 @@ class _API:
                     params={**(params or {}), "first": page * _PAGE_SIZE, "max": _PAGE_SIZE},
                 )
             )
-            if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
+            if (
+                not isinstance(value, list)
+                or len(value) > _PAGE_SIZE
+                or any(not isinstance(item, dict) for item in value)
+            ):
                 raise _fail("InvalidResponse")
             for item in value:
                 identity = item.get("id")
@@ -484,6 +566,114 @@ async def _authenticate(
     return token
 
 
+def _canonical_id(value: object) -> str:
+    try:
+        if not isinstance(value, str) or str(UUID(value)) != value:
+            raise ValueError
+    except ValueError:
+        raise _fail("InvalidResponse") from None
+    return value
+
+
+async def _membership_snapshot(
+    api: _API,
+    config: KeycloakConfig,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[tuple[str, str]]]:
+    user_count = await _resource_root_count(api, "user")
+    root_count = await _resource_root_count(api, "group")
+    raw_users = await api.pages("users", {"briefRepresentation": "false"})
+    roots = await api.pages("groups", {"populateHierarchy": "false", "subGroupsCount": "true"})
+    if len(raw_users) != user_count or len(roots) != root_count:
+        raise _fail("InvalidResponse")
+    groups: list[dict[str, Any]] = []
+    group_ids: set[str] = set()
+    pending = [(group, 0) for group in roots]
+    while pending:
+        group, depth = pending.pop()
+        group_id = _canonical_id(group.get("id"))
+        name, count = group.get("name"), group.get("subGroupCount")
+        if (
+            group_id in group_ids
+            or not isinstance(name, str)
+            or not name
+            or type(count) is not int
+            or count < 0
+            or depth > _RESOURCE_MAX_DEPTH
+        ):
+            raise _fail("InvalidResponse")
+        group_ids.add(group_id)
+        groups.append(
+            {
+                "external_id": group_id,
+                "name": name,
+                "attributes": {
+                    "membership_support": (
+                        "keycloak_direct" if group_id in config.managed_group_ids else "unsupported"
+                    )
+                },
+            }
+        )
+        children = await api.pages(f"groups/{group_id}/children", {"subGroupsCount": "true"})
+        if len(children) != count:
+            raise _fail("InvalidResponse")
+        pending.extend((child, depth + 1) for child in children)
+    if not set(config.managed_group_ids) <= group_ids:
+        raise _fail("InvalidResponse")
+    users: list[dict[str, Any]] = []
+    pairs: list[tuple[str, str]] = []
+    all_pairs: set[tuple[str, str]] = set()
+    for raw in raw_users:
+        user_id = _canonical_id(raw.get("id"))
+        user = _user(raw)
+        service = raw.get("serviceAccountClientId") is not None or user.username.startswith(
+            "service-account-"
+        )
+        name = " ".join(part for part in (user.first_name, user.last_name) if part) or user.username
+        if not service:
+            users.append(
+                {
+                    "external_id": user_id,
+                    "name": user.username,
+                    "attributes": {
+                        "login": user.username,
+                        "mail": user.email,
+                        "display_name": name,
+                        "disabled": not user.enabled,
+                    },
+                }
+            )
+        memberships = await api.pages(f"users/{user_id}/groups")
+        for membership in memberships:
+            group_id = _canonical_id(membership.get("id"))
+            if group_id not in group_ids:
+                raise _fail("InvalidResponse")
+            all_pairs.add((user_id, group_id))
+            if not service:
+                pairs.append((user_id, group_id))
+    for group_id in config.managed_group_ids:
+        members = {
+            _canonical_id(item.get("id"))
+            for item in await api.pages(
+                f"groups/{group_id}/members", {"briefRepresentation": "false"}
+            )
+        }
+        if members != {user_id for user_id, gid in all_pairs if gid == group_id}:
+            raise _fail("InvalidResponse")
+    return users, groups, pairs
+
+
+async def _direct_membership(api: _API, user_id: str, group_id: str) -> bool:
+    """Verify only the claimed pair: sibling grants may change either collection."""
+    groups = {_canonical_id(item.get("id")) for item in await api.pages(f"users/{user_id}/groups")}
+    members = {
+        _canonical_id(item.get("id"))
+        for item in await api.pages(f"groups/{group_id}/members", {"briefRepresentation": "false"})
+    }
+    if (group_id in groups) != (user_id in members):
+        raise _fail("InvalidResponse")
+    return group_id in groups
+
+
 def _check_auth_status(status: int, resource: bool) -> None:
     if status == HTTPStatus.OK:
         return
@@ -535,7 +725,9 @@ def _freshness() -> ResourceFreshness:
     return ResourceFreshness(origin="live", observed_at=datetime.now(UTC))
 
 
-def _resource_object(source_id: UUID, kind: str, value: dict[str, Any]) -> ResourceObject:
+def _resource_object(
+    source_id: UUID, kind: str, value: dict[str, Any], config: KeycloakConfig
+) -> ResourceObject:
     fields = _RESOURCE_FIELDS[kind]
     identity = value.get("id")
     if not isinstance(identity, str) or not identity or len(identity) > _RESOURCE_MAX_ID:
@@ -543,7 +735,11 @@ def _resource_object(source_id: UUID, kind: str, value: dict[str, Any]) -> Resou
     attributes: dict[str, Any] = {}
     unavailable: list[str] = []
     for name, typ in fields.items():
-        item = value.get({"first_name": "firstName", "last_name": "lastName"}.get(name, name))
+        item = (
+            ("keycloak_direct" if identity in config.managed_group_ids else "unsupported")
+            if kind == "group" and name == "membership_support"
+            else value.get({"first_name": "firstName", "last_name": "lastName"}.get(name, name))
+        )
         if item is None and name != "id":
             unavailable.append(name)
         elif (typ == "string" and isinstance(item, str)) or (
@@ -569,6 +765,7 @@ def _cursor_binding(config: KeycloakConfig, request: ResourceListRequest) -> str
             request.query,
             str(config.base_url),
             config.realm,
+            sorted(config.managed_group_ids) if request.resource_type == "group" else None,
         ],
         ensure_ascii=True,
         separators=(",", ":"),
@@ -681,7 +878,7 @@ async def _resource_list(
         for _ in range(budget):
             if not stack or len(items) >= request.limit:
                 break
-            obj = await _resource_next(api, kind, stack, root_count, request.source_id)
+            obj = await _resource_next(api, request, stack, root_count, config)
             if obj is not None and (
                 request.query is None
                 or any(
@@ -700,8 +897,13 @@ async def _resource_list(
 
 
 async def _resource_next(
-    api: _API, kind: str, stack: list[list[Any]], root_count: int, source_id: UUID
+    api: _API,
+    request: ResourceListRequest,
+    stack: list[list[Any]],
+    root_count: int,
+    config: KeycloakConfig,
 ) -> ResourceObject | None:
+    kind = request.resource_type
     parent, offset = stack[-1]
     if parent is None and offset >= root_count:
         stack.pop()
@@ -713,7 +915,7 @@ async def _resource_next(
         else:
             stack.pop()
         return None
-    obj = _resource_object(source_id, kind, value[0])
+    obj = _resource_object(request.source_id, kind, value[0], config)
     _resource_advance(stack)
     if kind == "group":
         if len(stack) >= _RESOURCE_MAX_DEPTH + 1 or any(
@@ -732,7 +934,7 @@ async def _resource_get(
         raise ResourceError("unsupported")
     async with _resource_api(ctx, config) as api:
         value = await api.obj(f"{ref.resource_type}s/{_segment(ref.external_id)}")
-        obj = _resource_object(ref.source_id, ref.resource_type, value)
+        obj = _resource_object(ref.source_id, ref.resource_type, value, config)
         if obj.ref != ref:
             raise ResourceError("invalid_provider_response")
         return obj
@@ -892,6 +1094,7 @@ async def resource_create_user(
                 "lastName": observed.last_name,
                 "enabled": observed.enabled,
             },
+            inp.config,
         )
         return ResourceOperationResult(
             status="applied", resource=resource, changed_attributes=tuple(sorted(required))
@@ -940,7 +1143,7 @@ async def resource_create_group(
     except ApplicationError as error:
         raise _resource_write_failure(error) from None
     try:
-        resource = _resource_object(request.target.ref.source_id, "group", observed)
+        resource = _resource_object(request.target.ref.source_id, "group", observed, inp.config)
         return ResourceOperationResult(
             status="applied", resource=resource, changed_attributes=("name",)
         )
@@ -997,7 +1200,7 @@ async def resource_update_profile(
     except ApplicationError as error:
         raise _resource_write_failure(error) from None
     try:
-        resource = _resource_object(request.target.ref.source_id, "user", observed)
+        resource = _resource_object(request.target.ref.source_id, "user", observed, inp.config)
         return ResourceOperationResult(
             status="applied", resource=resource, changed_attributes=tuple(sorted(request.values))
         )
@@ -1112,6 +1315,12 @@ async def unlock_user(ctx: ActionContext, inp: UserIn) -> MutationOut:
 
 
 async def _group(ctx: ActionContext, inp: GroupIn, *, present: bool) -> GroupOut:
+    try:
+        group_id = str(UUID(inp.group_id))
+    except ValueError:
+        group_id = inp.group_id
+    if group_id in inp.source.managed_group_ids:
+        raise _fail("Unsupported")
     async with _api(ctx, inp.source, write=True) as api:
         path = _path(inp.user_id) + "/groups"
         await api.request("PUT" if present else "DELETE", path + "/" + _segment(inp.group_id))

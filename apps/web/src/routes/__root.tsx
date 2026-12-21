@@ -13,7 +13,6 @@ import { I18nProvider } from '@/i18n/I18nProvider';
 import { MockGate } from '@/components/urm/mock-gate';
 import { Toaster } from '@/components/ui/sonner';
 import { SessionGate } from '@/components/urm/session-gate';
-import { ConsentPrompt } from '@/components/urm/consent-prompt';
 import { BrandingSync } from '@/components/urm/branding';
 import { translate, documentLanguage } from '@/i18n/messages';
 import { useLanguage } from '@/i18n/context';
@@ -126,7 +125,6 @@ function RootComponent() {
               <SessionGate>
                 <Outlet />
               </SessionGate>
-              <ConsentPrompt />
               <Toaster position="bottom-left" />
             </SessionProvider>
           </ThemeProvider>

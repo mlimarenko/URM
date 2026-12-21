@@ -111,7 +111,24 @@ pub(crate) async fn open(
     token: &str,
     start: Start<'_>,
 ) -> Execution {
-    let (status, opened, execution) = open_call(pool, internal, token, start).await;
+    let (status, opened, execution) = open_call(pool, internal, token, start, None).await;
+    assert_eq!(status, StatusCode::OK, "{opened}");
+    execution.expect("a successful journal opening carries its identity")
+}
+
+/// Open the same pinned tree under an explicit request execution authority.
+/// The API token id and ceiling are frozen on the request, so every later
+/// execution decision is governed by that credential snapshot.
+#[allow(dead_code, reason = "shared integration test fixture included across test binaries")]
+pub(crate) async fn open_with_authority(
+    pool: &PgPool,
+    internal: &Router,
+    token: &str,
+    start: Start<'_>,
+    authority: (Uuid, &[&str]),
+) -> Execution {
+    let (status, opened, execution) =
+        open_call(pool, internal, token, start, Some(authority)).await;
     assert_eq!(status, StatusCode::OK, "{opened}");
     execution.expect("a successful journal opening carries its identity")
 }
@@ -128,7 +145,7 @@ pub(crate) async fn open_status(
     token: &str,
     start: Start<'_>,
 ) -> StatusCode {
-    open_call(pool, internal, token, start).await.0
+    open_call(pool, internal, token, start, None).await.0
 }
 
 async fn open_call(
@@ -136,6 +153,7 @@ async fn open_call(
     internal: &Router,
     token: &str,
     start: Start<'_>,
+    authority: Option<(Uuid, &[&str])>,
 ) -> (StatusCode, Value, Option<Execution>) {
     let Start { actor, action, inputs, dry_run } = start;
     let temporal = format!("process-{}", Uuid::new_v4());
@@ -153,9 +171,15 @@ async fn open_call(
         "launch_form_origin":{"kind":"inline"},"late_forms":{},"late_form_origins":{},"subflows":{}});
     let template: Uuid = sqlx::query_scalar("insert into template(name,body,revision,published,execution_manifest) values($1,$2,1,true,$3) returning id")
         .bind(&name).bind(&body).bind(&manifest).fetch_one(pool).await.unwrap();
-    let request: Uuid = sqlx::query_scalar("insert into template_run_request(template_id,template_name,template_revision,requested_by_principal_id,body,execution_manifest,status,temporal_run_id,dry_run) values($1,$2,1,$3,$4,$5,'started',$6,$7) returning id")
+    let authority_token = authority.as_ref().map(|(token, _)| *token);
+    let ceiling: Option<Vec<String>> = authority
+        .as_ref()
+        .map(|(_, ceiling)| ceiling.iter().map(|name| (*name).to_owned()).collect());
+    let request: Uuid = sqlx::query_scalar("insert into template_run_request(template_id,template_name,template_revision,requested_by_principal_id,body,execution_manifest,status,temporal_run_id,dry_run,authority_token_id,authority_permission_ceiling) values($1,$2,1,$3,$4,$5,'started',$6,$7,$8,$9) returning id")
         .bind(template).bind(&name).bind(actor).bind(body)
-        .bind(manifest).bind(&temporal).bind(dry_run).fetch_one(pool).await.unwrap();
+        .bind(manifest).bind(&temporal).bind(dry_run)
+        .bind(authority_token).bind(ceiling)
+        .fetch_one(pool).await.unwrap();
     let workflow =
         if dry_run { format!("dry-run/{temporal}") } else { format!("template-run-{request}") };
     let run: Uuid = sqlx::query_scalar("insert into run(temporal_workflow_id,temporal_run_id,workflow_type,status,started_at,template_run_request_id,is_dry_run,template_name,template_revision) values($1,$2,'urm.run-template','running',now(),$3,$4,$5,1) returning id")

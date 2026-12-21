@@ -50,13 +50,16 @@ from urm_worker.internal_api import (
     sync_mailboxes,
     sync_people,
 )
-from urm_worker.plugins import ActionContext, find_action
+from urm_worker.plugins import ActionContext, DirectoryProvider, find_action
+from urm_worker.plugins.loader import ResourceProviderPin, load_manifest, select_resource_provider
+from urm_worker.plugins.resources import ResourceError
 from urm_worker.run_contract import StepLogBatch, StepLogLine, ToolResultBatch
 from urm_worker.step_logs import StepLogCollector, capture_step_logs, journal_action_context
 from urm_worker.sync_contract import (
     APPLY_SYNC_REQUESTS_ACTIVITY,
     DEFAULT_SYNC_INTERVAL,
     DEFAULT_SYNC_REQUESTS_INTERVAL,
+    IDP_KEYCLOAK,
     LOAD_SOURCE_ACTIVITY,
     PUSH_MAILBOXES_ACTIVITY,
     PUSH_SNAPSHOT_ACTIVITY,
@@ -253,6 +256,8 @@ async def read_directory_snapshot(ctx: ActionContext, source: SourceRecord) -> S
 
 
 async def _read_directory_snapshot(ctx: ActionContext, source: SourceRecord) -> SyncBatch:
+    if source.kind == IDP_KEYCLOAK:
+        return await _keycloak_snapshot(ctx, source)
     started = perf_counter()
     users_out = await find_action(LIST_USERS_ACTION).invoke(ctx, {"source": source.config})
     users_read = perf_counter()
@@ -271,6 +276,52 @@ async def _read_directory_snapshot(ctx: ActionContext, source: SourceRecord) -> 
         },
     )
     return batch
+
+
+async def _keycloak_snapshot(ctx: ActionContext, source: SourceRecord) -> SyncBatch:
+    if not source.sync_enabled:
+        raise ResourceError("unsupported")
+    pins = [
+        ResourceProviderPin(plugin.package, source.kind, plugin.content_digest, provider.resources)
+        for plugin in load_manifest().plugins
+        for provider in plugin.providers
+        if provider.kind == source.kind
+    ]
+    if len(pins) != 1:
+        raise ResourceError("unsupported")
+    provider = select_resource_provider(pins[0])
+    if not issubclass(provider, DirectoryProvider):
+        raise ResourceError("unsupported")
+    config = provider.config_schema.model_validate(source.config)
+    users, groups, pairs = await provider().membership_snapshot(ctx, config)
+    user_ids = {user["external_id"] for user in users}
+    group_ids = {group["external_id"] for group in groups}
+    if any(user not in user_ids or group not in group_ids for user, group in pairs):
+        raise ResourceError("invalid_provider_response")
+    return SyncBatch.model_validate(
+        {
+            "source_id": source.id,
+            "accounts": [
+                {
+                    "external_id": user["external_id"],
+                    "locator_dn": f"users/{user['external_id']}",
+                    "attributes": user["attributes"],
+                }
+                for user in users
+            ],
+            "groups": [
+                {
+                    "external_id": group["external_id"],
+                    "locator_dn": f"groups/{group['external_id']}",
+                    "attributes": {**group["attributes"], "cn": group["name"]},
+                }
+                for group in groups
+            ],
+            "memberships": [
+                {"account_external_id": user, "group_external_id": group} for user, group in pairs
+            ],
+        }
+    )
 
 
 @dataclass(frozen=True)
@@ -485,7 +536,7 @@ class SyncActivities:
             if activity.in_activity():
                 activity.heartbeat(f"read mailboxes={len(mailbox_batch.mailboxes)}")
             return await self.push_mailboxes(mailbox_batch)
-        if source.kind == "directory.ldap":
+        if source.sync_enabled:
             people_batch = await self.read_directory(
                 SourceReadInput(
                     source=source,
@@ -522,11 +573,8 @@ async def _existing_schedule_ids(client: Client) -> set[str]:
 async def reconcile_schedules(client: Client, config: WorkerConfig) -> set[str]:
     """Привести расписания Temporal в соответствие с источниками API.
 
-    Заводит расписание каждому источнику вида из ``SYNCABLE_KINDS``
-    (``directory.ldap``, ``mail.stalwart``) и удаляет расписания источников,
-    которых больше нет: без удаления переименованный или удалённый источник
-    продолжал бы синхронизироваться вечно. Возвращает итоговый набор
-    идентификаторов расписаний.
+    Удаляет расписания удалённых источников и отключённых интеграций.
+    Возвращает итоговый набор идентификаторов расписаний.
 
     Недоступный API — не отказ старта воркера: он должен обслуживать очередь и
     без свежих расписаний (уже созданные продолжают работать), поэтому
@@ -540,7 +588,7 @@ async def reconcile_schedules(client: Client, config: WorkerConfig) -> set[str]:
         api_url=str(config.api_url),
         internal_token=config.internal_token,
     )
-    wanted = {schedule_id(source.id): source for source in sources if source.kind in SYNCABLE_KINDS}
+    wanted = {schedule_id(source.id): source for source in sources if source.sync_enabled}
     existing = await _existing_schedule_ids(client)
 
     for stale_id in existing - set(wanted):

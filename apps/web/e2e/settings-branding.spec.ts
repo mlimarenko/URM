@@ -91,8 +91,9 @@ test('branding survives reload, appears without a session, and resets', async ({
           .locator(':root')
           .evaluate((root) => root.classList.contains('dark'));
         if (isDark !== (mode === 'dark')) {
+          await page.locator('header [aria-haspopup=menu]').click();
           await page
-            .getByRole('button', {
+            .getByRole('menuitem', {
               name: mode === 'dark' ? 'Включить тёмную тему' : 'Включить светлую тему',
             })
             .click();

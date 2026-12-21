@@ -137,6 +137,10 @@ _SOURCE_CONFIGS: dict[str, dict[str, Any]] = {
 
 #: Какие имена источников называет каждый каталожный шаблон.
 _EXPECTED_SOURCES: dict[str, set[str]] = {
+    "ad-offboarding": set(),
+    # Увольнение в Keycloak сначала сверяет account registry, а форма
+    # подтверждения останавливает предпросмотр до действий с источником.
+    "keycloak-offboarding": set(),
     "access-adopt": set(),
     "access-grant": set(),
     "access-renew": set(),
@@ -158,6 +162,7 @@ _EXPECTED_SOURCES: dict[str, set[str]] = {
             "keycloak-user-unlock",
             "keycloak-group-membership",
             "keycloak-realm-role",
+            "keycloak-onboarding",
         )
     },
     # Создание учетной записи идет только через resource.plan/resource.execute:
@@ -326,11 +331,13 @@ async def test_catalog_source_names_resolve_in_dry_run(
         assert outcome.trace[0].status == "planned"
         assert outcome.trace[0].inputs
         assert str(outcome.trace[0].inputs["mail"]).endswith("@urm.qa")
-    # Resolver выше получил реальные имена. В trace строка не соответствует
-    # объектной схеме source и маскируется: ни имя, ни конфигурация не выдаются.
+    # Resolver выше получил реальные имена. В trace действия строка не
+    # соответствует объектной схеме source и маскируется: ни имя, ни конфигурация
+    # не выдаются. Предложение формы (``node_type == "form"``) объявляет своё
+    # строковое поле ``source`` по схеме формы и маскированию не подлежит.
     source_steps = 0
     for step in outcome.trace:
-        if step.inputs and "source" in step.inputs:
+        if step.node_type == "action" and step.inputs and "source" in step.inputs:
             source_steps += 1
             assert step.inputs["source"] == "[redacted]"
     assert bool(source_steps) is bool(_EXPECTED_SOURCES[template])

@@ -192,16 +192,12 @@ test.describe('конструктор процесса (узкий экран)',
     expect(save.status()).toBe(200);
     await expect(page.getByText('Есть несохранённые изменения')).toHaveCount(0);
 
-    // Перезагрузка: позиции `ui` вернулись из GET /api/templates/{name} (черновик).
+    // После перезагрузки порядок и условия ветвей сохранены.
     await page.reload();
     await expect(page.getByRole('heading', { name: 'Блоки по порядку' })).toBeVisible();
     const body = await savedBody(page, name);
     expect(body.nodes.map((node) => node.id)).toEqual(['start', 'lookup', 'condition_1', 'set_1']);
-    for (const node of body.nodes) {
-      expect(node.ui, `у блока ${node.id} нет ui`).toBeDefined();
-      expect(Number.isFinite(node.ui?.x)).toBe(true);
-      expect(Number.isFinite(node.ui?.y)).toBe(true);
-    }
+    expect(body.nodes.find((node) => node.id === 'lookup')?.ui).toBeUndefined();
     expect(body.edges).toContainEqual({
       from: 'condition_1',
       to: 'set_1',
@@ -316,9 +312,7 @@ test.describe('конструктор процесса (узкий экран)',
 });
 
 test.describe('конструктор процесса (широкий экран)', () => {
-  test('перетаскивание блока сохраняет ui со сдвигом на 80 px при zoom 1', async ({
-    page,
-  }, info: TestInfo) => {
+  test('перетаскивание блока не меняет схему', async ({ page }, info: TestInfo) => {
     test.skip(info.project.name !== 'desktop', 'указатель — путь широкого экрана'); // NOSONAR: каждый проект проверяет свой путь; пропуск намеренный
     const callback = await signInAtKeycloak(page, 'e2e-admin', ADMIN_PASSWORD);
     expect(callback.status()).toBe(303);
@@ -331,15 +325,8 @@ test.describe('конструктор процесса (широкий экра�
     const card = page.getByTestId('canvas-node-start');
     await expect(card).toBeVisible();
     await expect(page.getByTestId('canvas')).toHaveAttribute('data-fitted', 'true');
-    const zoom = await page
-      .getByTestId('canvas')
-      .locator('div[style*="scale"]')
-      .first()
-      .evaluate((element) => {
-        const match = /scale\(([\d.]+)\)/.exec((element as HTMLElement).style.transform);
-        return match ? Number.parseFloat(match[1]) : 1;
-      });
-    const before = await card.evaluate((element) => ({
+    const frame = card.locator('..');
+    const before = await frame.evaluate((element) => ({
       x: Number.parseFloat((element as HTMLElement).style.left),
       y: Number.parseFloat((element as HTMLElement).style.top),
     }));
@@ -349,16 +336,12 @@ test.describe('конструктор процесса (широкий экра�
     await page.mouse.down();
     await page.mouse.move(box.x + box.width / 2 + 80, box.y + box.height / 2, { steps: 10 });
     await page.mouse.up();
-    await expect(page.getByText('Есть несохранённые изменения')).toBeVisible();
-
-    const save = await saveWithShortcut(page, 'PUT', `/api/templates/${name}`);
-    expect(save.status()).toBe(200);
-    const body = await savedBody(page, name);
-    const startAfter = body.nodes.find((node) => node.id === 'start')?.ui;
-    if (!startAfter) throw new Error('сдвиг не сохранил ui');
-    // Экранные 80 px делятся на масштаб кадра и прилипают к сетке 8 px.
-    const expected = Math.round((before.x + 80 / zoom) / 8) * 8;
-    expect(startAfter.x).toBe(expected);
-    expect(startAfter.y).toBe(Math.round(before.y));
+    await expect(page.getByText('Есть несохранённые изменения')).toHaveCount(0);
+    expect(
+      await frame.evaluate((element) => ({
+        x: parseFloat(element.style.left),
+        y: parseFloat(element.style.top),
+      })),
+    ).toEqual(before);
   });
 });

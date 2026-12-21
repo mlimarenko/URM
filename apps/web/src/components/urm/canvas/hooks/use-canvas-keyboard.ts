@@ -1,6 +1,6 @@
 import { useCallback, useState, type Dispatch } from 'react';
 import type { EditorAction, EditorState } from '../model/editor-state';
-import { GRID, type Point } from '../model/types';
+import type { Point } from '../model/types';
 import { ZOOM_STEP, type CanvasViewportApi } from './use-canvas-viewport';
 
 export type ArrowDirection = 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown';
@@ -157,40 +157,11 @@ function isArrowKey(key: string): key is ArrowDirection {
   return key === 'ArrowLeft' || key === 'ArrowRight' || key === 'ArrowUp' || key === 'ArrowDown';
 }
 
-function nudgeDelta(key: ArrowDirection): { dx: number; dy: number } {
-  if (key === 'ArrowLeft') return { dx: -GRID, dy: 0 };
-  if (key === 'ArrowRight') return { dx: GRID, dy: 0 };
-  if (key === 'ArrowUp') return { dx: 0, dy: -GRID };
-  return { dx: 0, dy: GRID };
-}
-
-/** Ctrl+arrows nudge the selection, falling back to the focused node. */
-function nudgeIds(nodeIds: readonly string[], focusedId: string | null): string[] {
-  if (nodeIds.length > 0) return [...nodeIds];
-  if (focusedId !== null) return [focusedId];
-  return [];
-}
-
-function nudgeSelection(context: KeyContext, key: ArrowDirection): void {
-  if (context.readOnly) return;
-  const ids = nudgeIds(
-    context.state.selection.nodeIds,
-    context.focusedId ?? context.state.doc.body.start,
-  );
-  if (ids.length === 0) return;
-  const { dx, dy } = nudgeDelta(key);
-  context.dispatch({ type: 'moveNodes', ids, dx, dy, phase: 'begin' });
-  context.dispatch({ type: 'moveNodes', ids, dx: 0, dy: 0, phase: 'end' });
-}
-
 function handleArrows(context: KeyContext): boolean {
   const key = context.event.key;
   if (!isArrowKey(key)) return false;
+  if (context.mod) return false;
   context.event.preventDefault();
-  if (context.mod) {
-    nudgeSelection(context, key);
-    return true;
-  }
   const current = context.focusedId ?? context.state.doc.body.start;
   const next = findNodeInDirection(context.positions, current, key);
   if (next) {
@@ -211,8 +182,8 @@ const KEY_HANDLERS: readonly KeyHandler[] = [
 ];
 
 /**
- * Canvas keyboard contract: arrows rove focus by geometry, Ctrl+arrows nudge
- * the selection by one grid step, Ctrl+Z/Ctrl+Shift+Z undo/redo, Ctrl+A select
+ * Canvas keyboard contract: arrows rove focus by geometry, Ctrl+Z/Ctrl+Shift+Z
+ * undo/redo, Ctrl+A select
  * all, Delete removes, Escape cancels, +/- zoom and 0 fits. Mutations are
  * skipped in read-only mode; navigation still works.
  */
@@ -228,8 +199,7 @@ export function useCanvasKeyboard({
   onNavigateNode,
 }: CanvasKeyboardOptions): CanvasKeyboardApi {
   const [storedFocusedId, setStoredFocusedId] = useState<string | null>(null);
-  const focusedId =
-    storedFocusedId !== null && state.doc.positions[storedFocusedId] ? storedFocusedId : null;
+  const focusedId = storedFocusedId !== null && positions[storedFocusedId] ? storedFocusedId : null;
 
   const onKeyDown = useCallback(
     (event: KeyboardEvent) => {

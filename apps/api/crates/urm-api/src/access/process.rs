@@ -16,7 +16,7 @@ use crate::{
 use super::notices::GrantNoticePolicy;
 use crate::resource_operations::access_policy::{
     ManagedAccessRequest, ProviderReceipt, ScopedReferenceRole, ScopedResourceReference,
-    authorize_managed_access, validate_provider_receipt,
+    authorize_managed_access, managed_access_authority, validate_provider_receipt,
 };
 
 type Transaction<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
@@ -30,13 +30,24 @@ pub(crate) async fn preflight_membership(
     selection: MembershipSelection,
     original: Option<&Value>,
 ) -> Result<ProviderReceipt, InternalError> {
-    let receipt =
-        authorize_membership(tx, auth, proof.actor_id, &proof.action, selection, original).await?;
-    let actor =
-        require_request_authority(tx, auth.authorization_context(), proof.request_id).await?;
+    let principal_actor = auth::principal::resolve_principal_authorization(
+        &mut **tx,
+        auth.authorization_context(),
+        proof.actor_id,
+    )
+    .await?
+    .ok_or(InternalError::AccessAdmissionRefused)?;
+    let request_authority =
+        require_request_authority(tx, auth.authorization_context(), proof.request_id).await;
+    let acting = match &request_authority {
+        Ok(actor) if actor.principal_id == proof.actor_id => actor,
+        _ => &principal_actor,
+    };
+    let receipt = authorize_membership_for(tx, acting, &proof.action, selection, original).await?;
+    let actor = request_authority?;
     if actor.principal_id != proof.actor_id
-        || !actor.holds("sources.manage")
-        || !actor.holds(&receipt.admission.permission)
+        || managed_access_authority(&actor, &proof.action, &receipt.admission.permission, true)
+            .is_none()
     {
         return Err(denied("managed access requires current execution authority"));
     }
@@ -57,6 +68,23 @@ pub(crate) async fn authorize_membership(
     selection: MembershipSelection,
     original: Option<&Value>,
 ) -> Result<ProviderReceipt, InternalError> {
+    let actor = auth::principal::resolve_principal_authorization(
+        &mut **tx,
+        auth.authorization_context(),
+        principal,
+    )
+    .await?
+    .ok_or(InternalError::AccessAdmissionRefused)?;
+    authorize_membership_for(tx, &actor, action, selection, original).await
+}
+
+async fn authorize_membership_for(
+    tx: &mut Transaction<'_>,
+    actor: &PrincipalAuthorization,
+    action: &str,
+    selection: MembershipSelection,
+    original: Option<&Value>,
+) -> Result<ProviderReceipt, InternalError> {
     let provisional = crate::directory_identity::membership_targets(tx, selection)
         .await?
         .ok_or_else(|| conflict("access target identity unavailable"))?;
@@ -66,8 +94,7 @@ pub(crate) async fn authorize_membership(
     }];
     let receipt = authorize_managed_access(
         tx,
-        auth,
-        principal,
+        actor,
         &ManagedAccessRequest {
             action,
             target: &provisional.group_ref,
@@ -143,12 +170,23 @@ pub(crate) fn contains_access_actions(body: &Value) -> bool {
     })
 }
 
+/// Direct Keycloak actions are outside the registry's object-scoped grants.
+pub(crate) fn contains_direct_keycloak_actions(body: &Value) -> bool {
+    body.get("nodes").and_then(Value::as_array).into_iter().flatten().any(|node| {
+        node.get("action").and_then(Value::as_str).is_some_and(|name| name.starts_with("keycloak."))
+    })
+}
+
 /// A late confirmation must not retain privileges the initiator has lost.
 /// Keycloak's service account can change authentication factors and roles;
-/// `runs.start` alone is not authority to use that account.
+/// `runs.start` alone is not authority to use that account. Direct
+/// `keycloak.*` actions additionally require `sources.manage`, while exact
+/// delegated `access.grant` remains sufficient for managed grants.
 pub(crate) fn actor_can_continue(actor: &PrincipalAuthorization, body: &Value) -> bool {
     actor.holds("runs.start")
-        && (!contains_access_actions(body) || actor.holds("access.manage"))
+        && (!contains_access_actions(body)
+            || (actor.holds("access.manage")
+                && (!contains_direct_keycloak_actions(body) || actor.holds("sources.manage"))))
         && resolve_nodes_are_permitted(actor, body)
 }
 
@@ -496,10 +534,54 @@ mod tests {
         for action in ["keycloak.find_user", "keycloak.reset_otp", "keycloak.grant_realm_role"] {
             let body = json!({"nodes":[{"type":"action","action":action}]});
             assert!(contains_access_actions(&body));
+            assert!(contains_direct_keycloak_actions(&body));
             assert!(!is_access_action(action));
             assert!(!requires_notice_policy(action));
         }
         assert!(!contains_access_actions(&json!({"nodes":[{"action":"fixture.read"}]})));
+        assert!(!contains_direct_keycloak_actions(&json!({"nodes":[{"action":"access.grant"}]})));
+    }
+
+    #[test]
+    fn direct_keycloak_actions_require_sources_manage_in_addition_to_access_manage() {
+        fn authorization(permissions: &[&str]) -> PrincipalAuthorization {
+            PrincipalAuthorization {
+                principal_id: Uuid::nil(),
+                role: None,
+                permissions: permissions.iter().map(|name| (*name).to_owned()).collect(),
+                evidence_revision: 1,
+                subject: String::new(),
+                display_name: String::new(),
+                execution_authority: crate::auth::principal::ExecutionAuthority::Principal,
+            }
+        }
+        let keycloak = json!({"nodes":[{"type":"action","action":"keycloak.reset_otp"}]});
+        assert!(actor_can_continue(
+            &authorization(&["runs.start", "access.manage", "sources.manage"]),
+            &keycloak
+        ));
+        assert!(!actor_can_continue(&authorization(&["runs.start", "access.manage"]), &keycloak));
+        assert!(!actor_can_continue(&authorization(&["runs.start", "sources.manage"]), &keycloak));
+        let nested = json!({"subflows":{"child":{
+            "body":{"nodes":[{"type":"action","action":"keycloak.reset_otp"}]},
+            "execution_manifest":{"subflows":{}}
+        }}});
+        let parent = json!({"nodes":[{"type":"subflow","id":"child"}]});
+        assert!(!actor_can_start_pinned_tree(
+            &authorization(&["runs.start", "access.manage"]),
+            &parent,
+            &nested
+        ));
+        assert!(actor_can_start_pinned_tree(
+            &authorization(&["runs.start", "access.manage", "sources.manage"]),
+            &parent,
+            &nested
+        ));
+        let delegated = json!({"nodes":[{"type":"action","action":"access.grant"}]});
+        assert!(actor_can_continue(
+            &authorization(&["runs.start", "access.manage", "access.read", "people.read"]),
+            &delegated
+        ));
     }
 
     #[test]

@@ -12,12 +12,19 @@ import { DnValue, Mono, Panel, Pill } from '@/components/urm/primitives';
 import { ErrorState, NoPermission, SkeletonRows } from '@/components/urm/states';
 import { ConfirmDangerous } from '@/components/urm/confirm-dangerous';
 import { AccessInventory } from '@/components/urm/access-inventory';
+import { PersonGrantDialog } from '@/components/urm/person-grant-dialog';
+import { PersonHistory } from '@/components/urm/person-history';
 import { ProcessLaunchPicker } from '@/components/urm/process-launch-picker';
 import type { LaunchContext } from '@/components/urm/process-launch-dialog';
 import { useSession } from '@/hooks/use-session';
 import { documentLanguage, translate, useText } from '@/i18n/messages';
 import { formatDate, formatDateTime } from '@/lib/format';
-import { accessSearch, type AccessSearch, type AccessView } from '@/lib/access-inventory';
+import {
+  accessSearch,
+  managementReasonLabel,
+  type AccessSearch,
+  type AccessView,
+} from '@/lib/access-inventory';
 
 type PersonAccessSearch = Omit<AccessSearch, 'view'> & { access?: AccessView | undefined };
 
@@ -46,6 +53,7 @@ export const Route = createFileRoute('/people/$id')({
 });
 
 function PersonActions({
+  onGrant,
   retired,
   retryable,
   canStartProcess,
@@ -53,6 +61,7 @@ function PersonActions({
   onRetire,
   onStartProcess,
 }: Readonly<{
+  onGrant?: (() => void) | undefined;
   retired: boolean;
   retryable: boolean;
   canStartProcess: boolean;
@@ -63,9 +72,14 @@ function PersonActions({
   const t = useText();
   return (
     <div className="flex flex-wrap items-center gap-2">
+      {onGrant ? (
+        <Button onClick={onGrant}>
+          <KeyRound aria-hidden="true" /> {t('grantAccess')}
+        </Button>
+      ) : null}
       {canStartProcess ? (
-        <Button variant="default" onClick={onStartProcess}>
-          <KeyRound className="size-3.5" aria-hidden="true" /> {t('accessLaunchProcess')}
+        <Button variant={onGrant ? 'outline' : 'default'} onClick={onStartProcess}>
+          {t('accessLaunchProcess')}
         </Button>
       ) : null}
       {canManage && (!retired || retryable) ? (
@@ -223,12 +237,12 @@ function AccountsPanel({
                       <Pill tone="danger">{t('accountDisabledBadge')}</Pill>
                     ) : null}
                   </div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs text-muted-foreground">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <span className="max-w-prose text-xs text-muted-foreground">
                       {t(
                         account.management_available
                           ? 'accessWriteAvailable'
-                          : 'accessWriteUnavailable',
+                          : managementReasonLabel(account.management_unavailable_reason),
                       )}
                     </span>
                     {canStartProcess ? (
@@ -435,6 +449,7 @@ function PersonCard({ id }: Readonly<{ id: string }>) {
   const { can } = useSession();
   const queryClient = useQueryClient();
   const [retireOpen, setRetireOpen] = useState(false);
+  const [grantFor, setGrantFor] = useState<string | null>(null);
   const [launchContext, setLaunchContext] = useState<LaunchContext | null>(null);
   const [reason, setReason] = useState('');
 
@@ -490,6 +505,8 @@ function PersonCard({ id }: Readonly<{ id: string }>) {
 
   const data = person.data;
   const retired = Boolean(data.retirement);
+  const canGrant =
+    !retired && !data.disabled && can('runs.start') && can('access.manage') && can('access.read');
   const subtitle = personSubtitle(data, t);
 
   return (
@@ -499,6 +516,13 @@ function PersonCard({ id }: Readonly<{ id: string }>) {
       subtitle={subtitle}
       actions={
         <PersonActions
+          onGrant={
+            canGrant
+              ? () => {
+                  setGrantFor(data.id);
+                }
+              : undefined
+          }
           retired={retired}
           retryable={data.retirement?.offboarding?.state === 'failed'}
           canStartProcess={can('runs.start')}
@@ -519,6 +543,7 @@ function PersonCard({ id }: Readonly<{ id: string }>) {
       <AccessInventory
         personId={id}
         search={{
+          filters: search.filters,
           q: search.q,
           page: search.page,
           pageSize: search.pageSize,
@@ -529,6 +554,18 @@ function PersonCard({ id }: Readonly<{ id: string }>) {
           void navigate({ search: { ...filters, access: view } });
         }}
       />
+
+      {canGrant && grantFor === data.id ? (
+        <PersonGrantDialog
+          key={data.id}
+          person={data}
+          onClose={() => {
+            setGrantFor(null);
+          }}
+        />
+      ) : null}
+
+      {can('access.read') && <PersonHistory personId={data.id} personName={data.display_name} />}
 
       <AccountsPanel
         accounts={data.accounts}

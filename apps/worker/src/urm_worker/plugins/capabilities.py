@@ -7,7 +7,7 @@ AD и OpenLDAP используют один Provider с диалектом в �
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import ClassVar, Literal, Self
+from typing import Any, ClassVar, Literal, Self
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -109,6 +109,12 @@ class MembershipWriteOutcome(BaseModel):
 
 class DirectoryProvider(Provider):
     """Капабилити «каталог» (LDAP/AD и совместимые источники)."""
+
+    async def membership_snapshot(
+        self, _ctx: ActionContext, _config: BaseModel
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[tuple[str, str]]]:
+        """Return users, groups and direct membership pairs by immutable IDs."""
+        raise ResourceError("unsupported")
 
     async def membership_write(
         self, _ctx: ActionContext, _config: BaseModel, _request: MembershipWriteRequest

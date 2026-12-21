@@ -93,11 +93,13 @@ for (const variant of variants) {
         .locator('body')
         .evaluate((body) => getComputedStyle(body).backgroundColor);
       // The control names the action it performs, so its name flips with the theme.
-      await page.getByRole('button', { name: variant.toLight }).last().click();
+      await page.locator('header [aria-haspopup=menu]').click();
+      await page.getByRole('menuitem', { name: variant.toLight }).last().click();
       await expect
         .poll(() => page.locator('body').evaluate((body) => getComputedStyle(body).backgroundColor))
         .not.toBe(darkBackground);
-      await page.getByRole('button', { name: variant.toDark }).last().click();
+      await page.locator('header [aria-haspopup=menu]').click();
+      await page.getByRole('menuitem', { name: variant.toDark }).last().click();
       await expect
         .poll(() => page.locator('body').evaluate((body) => getComputedStyle(body).backgroundColor))
         .toBe(darkBackground);

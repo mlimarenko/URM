@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import type { ProcessNode, Violation } from '@/api';
 import { I18nProvider } from '@/i18n/I18nProvider';
 import { CanvasNode } from './canvas-node';
@@ -91,5 +91,75 @@ describe('CanvasNode', () => {
     expect(label).toContain('Старт');
     expect(label).toContain('выбран');
     expect(label).toContain('выполняется');
+  });
+
+  it('uses click activation only for keyboard, read-only inspection, or an armed target', () => {
+    const onActivate = vi.fn();
+    renderNode({ id: 'a', type: 'action' }, { onActivate });
+    const card = screen.getByTestId('canvas-node-a');
+    expect(card.className).not.toContain('cursor-grab');
+    fireEvent.click(card, { detail: 1 });
+    expect(onActivate).not.toHaveBeenCalled();
+    fireEvent.click(card, { detail: 0 });
+    expect(onActivate).toHaveBeenCalledWith('a');
+  });
+
+  it('lets a pointer click pick the target card while a connection is armed', () => {
+    const onActivate = vi.fn();
+    renderNode({ id: 'a', type: 'action' }, { connect: 'valid', onActivate });
+    fireEvent.click(screen.getByTestId('canvas-node-a'), { detail: 1 });
+    expect(onActivate).toHaveBeenCalledWith('a');
+  });
+
+  it('keeps read-only pointer inspection on the card', () => {
+    const onActivate = vi.fn();
+    renderNode({ id: 'a', type: 'action' }, { readOnly: true, onActivate });
+    fireEvent.click(screen.getByTestId('canvas-node-a'), { detail: 1 });
+    expect(onActivate).toHaveBeenCalledWith('a');
+  });
+
+  it('renders ports as separate labelled controls that do not select or drag the card', () => {
+    const onPointerDown = vi.fn();
+    const onStartConnect = vi.fn();
+    const onClickOutPort = vi.fn();
+    const onDropConnect = vi.fn();
+    const onClickInPort = vi.fn();
+    const { container } = renderNode(
+      { id: 'a', type: 'action' },
+      { onPointerDown, onStartConnect, onClickOutPort, onDropConnect, onClickInPort },
+    );
+    const portButton = (kind: 'in' | 'out'): HTMLButtonElement => {
+      const element = container.querySelector<HTMLButtonElement>(`[data-port="${kind}"]`);
+      if (!element) throw new Error(`missing ${kind} port`);
+      return element;
+    };
+    const input = portButton('in');
+    const output = portButton('out');
+    expect(input.tagName).toBe('BUTTON');
+    expect(output.tagName).toBe('BUTTON');
+    expect(input).toHaveAccessibleName(expect.stringContaining('Действие'));
+    expect(output).toHaveAccessibleName(expect.stringContaining('Действие'));
+
+    fireEvent.pointerDown(output, { button: 0, pointerId: 1 });
+    expect(onStartConnect).toHaveBeenCalledWith(expect.anything(), 'a');
+    expect(onPointerDown).not.toHaveBeenCalled();
+    fireEvent.click(output, { detail: 1 });
+    expect(onClickOutPort).toHaveBeenCalledWith('a', 1);
+
+    fireEvent.pointerUp(input, { pointerId: 1 });
+    expect(onDropConnect).toHaveBeenCalledWith(expect.anything(), 'a');
+    fireEvent.click(input, { detail: 1 });
+    expect(onClickInPort).toHaveBeenCalledWith('a');
+    expect(onPointerDown).not.toHaveBeenCalled();
+  });
+
+  it('keeps read-only ports out of keyboard and pointer authoring', () => {
+    const { container } = renderNode({ id: 'a', type: 'action' }, { readOnly: true });
+    const input = container.querySelector('[data-port="in"]');
+    const output = container.querySelector('[data-port="out"]');
+    expect(input?.tagName).toBe('SPAN');
+    expect(output?.tagName).toBe('SPAN');
+    expect(input).toHaveAttribute('aria-hidden', 'true');
+    expect(output).toHaveAttribute('aria-hidden', 'true');
   });
 });

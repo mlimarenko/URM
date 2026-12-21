@@ -7,7 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { SchemaForm } from './schema-form';
 import { humanizeFieldTitle } from '@/lib/field-titles';
 import type { JsonObject } from './schema-model';
-import { api } from '@/api';
+import { api, type Account, type PersonDetail, type Source } from '@/api';
 import {
   AccountPickerField,
   GrantPickerField,
@@ -108,6 +108,92 @@ function mockDirectorySource() {
 }
 
 describe('process source bindings', () => {
+  it('scopes managed groups to the chosen realm and clears both on source change', async () => {
+    const user = userEvent.setup();
+    const source = (name: string, writable = true): Source => ({
+      id: name,
+      name,
+      kind: 'idp.keycloak',
+      config: { allow_writes: writable, sync_memberships: true, managed_group_ids: ['one', 'two'] },
+      can_create_person: false,
+      requires_person_approval: false,
+      sync_requested_at: null,
+      created_at: '',
+      updated_at: '',
+    });
+    vi.mocked(api.listSources).mockResolvedValueOnce([
+      source('first'),
+      source('second'),
+      source('readonly', false),
+    ]);
+    vi.mocked(api.listGroupSources).mockResolvedValueOnce([
+      { id: 'first', name: 'first' },
+      { id: 'second', name: 'second' },
+    ]);
+    vi.mocked(api.listSourceGroups).mockResolvedValueOnce({
+      items: ['one', 'unmanaged', 'foreign'].map((name) => ({
+        id: name,
+        source_id: name === 'foreign' ? 'second' : 'first',
+        source_name: 'first',
+        external_id: name,
+        locator_dn: null,
+        display_name: name,
+        members_count: 0,
+        management_available: name !== 'unmanaged',
+        management_unavailable_reason: null,
+      })),
+      total: 3,
+      limit: 100,
+      offset: 0,
+    });
+    const group = {
+      type: 'string',
+      format: 'urm-group-id',
+      'x-urm-managed-group-source': 'source',
+    };
+    const schema = {
+      type: 'object',
+      required: ['source', 'group_id'],
+      properties: {
+        source: { type: 'string', title: 'Источник', 'x-urm-source-kind': 'idp.keycloak' },
+        group_id: { ...group, title: 'Группа' },
+        second_group_id: { ...group, title: 'Вторая группа' },
+      },
+    };
+    function Harness() {
+      const [value, setValue] = useState<JsonObject>({ source: 'first', second_group_id: 'two' });
+      return (
+        <>
+          <SchemaForm
+            schema={schema}
+            value={value}
+            onChange={setValue}
+            secretNames={[]}
+            attempted={false}
+          />
+          <output data-testid="selection">{JSON.stringify(value)}</output>
+        </>
+      );
+    }
+    renderWithClient(<Harness />);
+    await user.click(await screen.findByRole('button', { name: /Выберите группу доступа/ }));
+    const picker = await screen.findByRole('dialog');
+    expect(within(picker).queryByRole('combobox')).toBeNull();
+    const first = await within(picker).findByRole('button', { name: /one/ });
+    expect(within(picker).queryByText(/unmanaged|foreign/)).toBeNull();
+    expect(api.listSourceGroups).toHaveBeenCalledWith(
+      'first',
+      expect.objectContaining({ managed_only: true }),
+    );
+    await user.click(first);
+    await user.keyboard('{Escape}');
+    expect(screen.getByTestId('selection')).toHaveTextContent('"group_id":"one"');
+    await user.click(screen.getByRole('combobox'));
+    expect(screen.queryByRole('option', { name: /readonly/ })).toBeNull();
+    await user.click(await screen.findByRole('option', { name: /second/ }));
+    expect(screen.getByTestId('selection')).toHaveTextContent('{"source":"second"}');
+  });
+
   const sourceSchema = (kind: string) => ({
     type: 'object',
     required: ['source'],
@@ -269,8 +355,9 @@ describe('Entity pickers in SchemaForm', () => {
     expect(screen.getByText(/Группа доступа/)).toBeInTheDocument();
     expect(screen.getByText(/Срок доступа/)).toBeInTheDocument();
 
-    // Person picker button is displayed
-    expect(screen.getAllByRole('button', { name: /Выберите сотрудник.*/i })).toHaveLength(2);
+    // Person picker button is displayed once; the account picker reuses person_id
+    expect(screen.getAllByRole('button', { name: /Выберите сотрудник.*/i })).toHaveLength(1);
+    expect(screen.queryByText('Сотрудник для поиска учётной записи')).toBeNull();
 
     // Account picker explains that person needs to be chosen first
     expect(screen.getByText('Сначала выберите сотрудника выше')).toBeInTheDocument();
@@ -278,13 +365,7 @@ describe('Entity pickers in SchemaForm', () => {
     // Group picker button is displayed
     expect(screen.getByRole('button', { name: /Выберите групп.* доступа/i })).toBeInTheDocument();
 
-    // Expiration date presets are displayed, including Бессрочно
-    const permanentPreset = screen.getByRole('button', { name: 'Бессрочно' });
-    expect(permanentPreset).toBeInTheDocument();
-    expect(
-      screen.getByText('Бессрочно (доступ выдаётся без ограничения по времени)'),
-    ).toBeInTheDocument();
-
+    expect(screen.queryByRole('button', { name: 'Бессрочно' })).toBeNull();
     const preset30Days = screen.getByRole('button', { name: '+30 дней' });
     expect(preset30Days).toBeInTheDocument();
 
@@ -293,11 +374,281 @@ describe('Entity pickers in SchemaForm', () => {
     const lastCall = change.mock.lastCall?.[0] as Record<string, unknown> | undefined;
     expect(typeof lastCall?.expires_at).toBe('string');
     expect(lastCall?.expires_at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+  });
+});
 
-    // Clicking Бессрочно clears expires_at
-    await userEvent.click(permanentPreset);
-    const afterPermanent = change.mock.lastCall?.[0] as Record<string, unknown> | undefined;
-    expect(afterPermanent?.expires_at).toBeUndefined();
+describe('readonly confirmation labels', () => {
+  const personId = '11111111-1111-4111-8111-111111111111';
+  const accountId = '22222222-2222-4222-8222-222222222222';
+  const sourceId = '33333333-3333-4333-8333-333333333333';
+  const otherAccountId = '44444444-4444-4444-8444-444444444444';
+  const confirmSchema = {
+    type: 'object',
+    properties: {
+      person_id: {
+        type: 'string',
+        format: 'urm-person-id',
+        title: 'Сотрудник',
+        readOnly: true,
+      },
+      account_id: {
+        type: 'string',
+        format: 'urm-account-id',
+        title: 'Учётная запись',
+        readOnly: true,
+      },
+      source: {
+        type: 'string',
+        title: 'Источник Active Directory',
+        'x-urm-source-kind': 'directory.ldap',
+        readOnly: true,
+      },
+      confirm: { type: 'boolean', title: 'Подтверждаю увольнение' },
+    },
+  };
+  const source: Source = {
+    id: sourceId,
+    name: 'corp-directory',
+    kind: 'directory.ldap',
+    config: {},
+    can_create_person: false,
+    requires_person_approval: false,
+    sync_requested_at: null,
+    created_at: '',
+    updated_at: '',
+  };
+  function account(id: string, login: string): Account {
+    return {
+      id,
+      source_id: sourceId,
+      source_name: 'corp-directory',
+      external_id: `CN=${login}`,
+      locator_dn: null,
+      attributes: { login },
+      capabilities: null,
+      management_available: false,
+      management_unavailable_reason: null,
+      groups: [],
+      absent_since: null,
+    };
+  }
+  function person(name: string, accounts: Account[]): PersonDetail {
+    return {
+      id: personId,
+      display_name: name,
+      primary_source_id: sourceId,
+      primary_source_name: 'corp-directory',
+      created_at: '',
+      accounts,
+      retirement: null,
+    };
+  }
+  function renderConfirm(
+    onChange: (value: JsonObject) => void,
+    can: SessionValue['can'] = () => true,
+  ) {
+    return renderWithClient(
+      <SessionContext.Provider value={{ me: null, query: {} as SessionValue['query'], can }}>
+        <SchemaForm
+          schema={confirmSchema}
+          value={{ person_id: personId, account_id: accountId, source: sourceId, confirm: false }}
+          secretNames={[]}
+          attempted={false}
+          onChange={onChange}
+        />
+      </SessionContext.Provider>,
+    );
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockDirectorySource();
+    vi.mocked(api.getPerson).mockResolvedValue(
+      person('Иван Петров', [account(accountId, 'i.petrov')]),
+    );
+    vi.mocked(api.listSources).mockResolvedValue([source]);
+  });
+
+  it('shows person name, account login and source name while keeping readonly raw IDs', async () => {
+    const change = vi.fn();
+    renderConfirm(change);
+    const personInput = screen.getByRole('textbox', { name: 'Сотрудник' });
+    const accountInput = screen.getByRole('textbox', { name: 'Учётная запись' });
+    const sourceInput = screen.getByRole('textbox', { name: 'Источник Active Directory' });
+    await waitFor(() => {
+      expect(personInput).toHaveValue('Иван Петров');
+      expect(accountInput).toHaveValue('i.petrov');
+      expect(sourceInput).toHaveValue('corp-directory');
+    });
+    expect(personInput).toHaveAttribute('readonly');
+    expect(accountInput).toHaveAttribute('readonly');
+    expect(sourceInput).toHaveAttribute('readonly');
+    expect(api.getPerson).toHaveBeenCalledTimes(1);
+    expect(api.getPerson).toHaveBeenCalledWith(personId);
+    await userEvent.type(personInput, 'other');
+    expect(change).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Подтверждаю увольнение' }));
+    expect(change).toHaveBeenCalledWith(
+      expect.objectContaining({
+        person_id: personId,
+        account_id: accountId,
+        source: sourceId,
+        confirm: true,
+      }),
+    );
+  });
+
+  it('falls back to raw IDs when the account is not on the selected person or source is missing', async () => {
+    vi.mocked(api.getPerson).mockResolvedValue(
+      person('Иван Петров', [account(otherAccountId, 'other.login')]),
+    );
+    vi.mocked(api.listSources).mockResolvedValue([]);
+    renderConfirm(vi.fn());
+    const personInput = screen.getByRole('textbox', { name: 'Сотрудник' });
+    const accountInput = screen.getByRole('textbox', { name: 'Учётная запись' });
+    const sourceInput = screen.getByRole('textbox', { name: 'Источник Active Directory' });
+    await waitFor(() => {
+      expect(personInput).toHaveValue('Иван Петров');
+    });
+    expect(accountInput).toHaveValue(accountId);
+    expect(accountInput).not.toHaveValue('other.login');
+    expect(sourceInput).toHaveValue(sourceId);
+  });
+
+  it('does not query person labels without people.read and keeps raw IDs', async () => {
+    renderConfirm(vi.fn(), (permission) => permission !== 'people.read');
+    await waitFor(() => {
+      expect(api.listSources).toHaveBeenCalled();
+    });
+    expect(api.getPerson).not.toHaveBeenCalled();
+    expect(screen.getByRole('textbox', { name: 'Сотрудник' })).toHaveValue(personId);
+    expect(screen.getByRole('textbox', { name: 'Учётная запись' })).toHaveValue(accountId);
+  });
+});
+
+describe('linked account picker', () => {
+  const aliceId = '11111111-1111-4111-8111-111111111111';
+  const bobId = '22222222-2222-4222-8222-222222222222';
+  const aliceAccountId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const bobAccountId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const sourceId = '33333333-3333-4333-8333-333333333333';
+
+  function makeAccount(id: string, login: string): Account {
+    return {
+      id,
+      source_id: sourceId,
+      source_name: 'corp-directory',
+      external_id: `CN=${login}`,
+      locator_dn: null,
+      attributes: { login },
+      capabilities: null,
+      management_available: false,
+      management_unavailable_reason: null,
+      groups: [],
+      absent_since: null,
+    };
+  }
+  function makePerson(id: string, name: string, accounts: Account[]): PersonDetail {
+    return {
+      id,
+      display_name: name,
+      primary_source_id: sourceId,
+      primary_source_name: 'corp-directory',
+      created_at: '',
+      accounts,
+      retirement: null,
+    };
+  }
+
+  it('reuses typed single person_id without duplicate selection and clears a stale account on change', async () => {
+    const aliceAccount = makeAccount(aliceAccountId, 'alice1');
+    const bobAccount = makeAccount(bobAccountId, 'bob1');
+    vi.mocked(api.listPeople).mockResolvedValue({
+      items: [
+        {
+          id: aliceId,
+          display_name: 'Alice',
+          login: 'alice',
+          primary_source_id: sourceId,
+          primary_source_name: 'corp-directory',
+          email: null,
+          created_at: '',
+          retired_at: null,
+        },
+        {
+          id: bobId,
+          display_name: 'Bob',
+          login: 'bob',
+          primary_source_id: sourceId,
+          primary_source_name: 'corp-directory',
+          email: null,
+          created_at: '',
+          retired_at: null,
+        },
+      ],
+      total: 2,
+      offset: 0,
+      limit: 100,
+    });
+    vi.mocked(api.getPerson).mockImplementation((id) =>
+      Promise.resolve(
+        id === aliceId
+          ? makePerson(aliceId, 'Alice', [aliceAccount])
+          : makePerson(bobId, 'Bob', [bobAccount]),
+      ),
+    );
+    function Harness() {
+      const [value, setValue] = useState<JsonObject>({});
+      return (
+        <>
+          <SchemaForm
+            schema={{
+              type: 'object',
+              properties: {
+                person_id: { type: 'string', format: 'urm-person-id', title: 'Сотрудник' },
+                account_id: {
+                  type: 'string',
+                  format: 'urm-account-id',
+                  title: 'Учётная запись',
+                },
+              },
+            }}
+            value={value}
+            secretNames={[]}
+            attempted={false}
+            onChange={setValue}
+          />
+          <output data-testid="answers">{JSON.stringify(value)}</output>
+        </>
+      );
+    }
+    const answers = () => JSON.parse(screen.getByTestId('answers').textContent) as JsonObject;
+    renderWithClient(<Harness />);
+    expect(screen.getAllByRole('button', { name: /Выберите сотрудников/ })).toHaveLength(1);
+    expect(screen.queryByText('Сотрудник для поиска учётной записи')).toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: /Выберите сотрудников/ }));
+    const personDialog = within(await screen.findByRole('dialog'));
+    await userEvent.click(await personDialog.findByRole('button', { name: /Alice/ }));
+    await userEvent.click(personDialog.getByRole('button', { name: 'Готово' }));
+    const accountSelect = await screen.findByRole('combobox');
+    expect(screen.queryByText('Сотрудник для поиска учётной записи')).toBeNull();
+    await userEvent.click(accountSelect);
+    await userEvent.click(await screen.findByRole('option', { name: /alice1/ }));
+    await waitFor(() => {
+      expect(answers()).toEqual({ person_id: aliceId, account_id: aliceAccountId });
+    });
+
+    await userEvent.click(screen.getByRole('button', { name: /Изменить сотрудника/ }));
+    const changeDialog = within(await screen.findByRole('dialog'));
+    await userEvent.click(await changeDialog.findByRole('button', { name: /Bob/ }));
+    await userEvent.click(changeDialog.getByRole('button', { name: 'Готово' }));
+    await waitFor(() => {
+      expect(answers()).toEqual({ person_id: bobId });
+    });
+    await screen.findByRole('combobox');
+    await userEvent.click(screen.getByRole('combobox'));
+    expect(await screen.findByRole('option', { name: /bob1/ })).toBeInTheDocument();
   });
 });
 
@@ -830,6 +1181,7 @@ describe('server-backed entity search', () => {
             attributes: {},
             capabilities: null,
             management_available: false,
+            management_unavailable_reason: null,
             groups: [],
             absent_since: null,
           },
@@ -842,6 +1194,7 @@ describe('server-backed entity search', () => {
             attributes: {},
             capabilities: null,
             management_available: false,
+            management_unavailable_reason: null,
             groups: [],
             absent_since: null,
           },
@@ -1260,7 +1613,7 @@ describe('grant picker recovery', () => {
     renderWithClient(<Grant onChange={change} />);
     expect(screen.getByRole('status')).toHaveTextContent(loading);
     expect(screen.queryByText(empty)).not.toBeInTheDocument();
-    await act(async () => {
+    act(() => {
       initial.reject(new Error('internal diagnostic'));
     });
     expect(await screen.findByRole('alert')).toHaveTextContent(
@@ -1277,7 +1630,7 @@ describe('grant picker recovery', () => {
     expect(screen.getByRole('status')).toHaveTextContent(loading);
     expect(screen.queryByText(empty)).not.toBeInTheDocument();
     expect(api.listGrants).toHaveBeenCalledTimes(2);
-    await act(async () => {
+    act(() => {
       retry.resolve([]);
     });
     expect(await screen.findByText(empty)).toBeInTheDocument();
@@ -1335,7 +1688,7 @@ describe('grant picker recovery', () => {
       renderWithClient(<People />);
       await user.click(screen.getByRole('button', { name: 'Другой сотрудник' }));
       expect(await screen.findByRole('combobox')).toHaveTextContent('Team One');
-      await act(async () => {
+      act(() => {
         if (outcome === 'success') old.resolve([]);
         else old.reject(new Error('old diagnostic'));
       });
@@ -1378,7 +1731,7 @@ describe('grant picker recovery', () => {
     expect(screen.queryByRole('button', { name: 'Повторить' })).not.toBeInTheDocument();
     expect(screen.queryByText(empty)).not.toBeInTheDocument();
 
-    await act(async () => {
+    act(() => {
       retry.resolve([grant]);
     });
     expect(await screen.findByRole('combobox')).toHaveTextContent('Team One');
@@ -1410,7 +1763,7 @@ describe('grant picker recovery', () => {
       expect(screen.getByRole('status')).toHaveTextContent('Обновление назначений доступа…');
     });
     expect(trigger).toHaveTextContent('Team One');
-    await act(async () => {
+    act(() => {
       refresh.reject(new Error('background diagnostic'));
     });
     await screen.findByRole('alert');

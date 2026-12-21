@@ -12,6 +12,8 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  Moon,
+  Sun,
   PlayCircle,
   ScrollText,
   Search,
@@ -38,7 +40,7 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
 } from '@/components/ui/dropdown-menu';
-import { ThemeToggle } from './theme-toggle';
+import { useTheme } from '@/theme/context';
 import { Brand } from './branding';
 import {
   Sheet,
@@ -104,40 +106,10 @@ function NavLinks({ onNavigate }: Readonly<{ onNavigate?: () => void }>) {
   );
 }
 
-function LanguageMenu() {
-  const { language, setLanguage } = useLanguage();
-  const t = useText();
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          variant="ghost"
-          size="sm"
-          className="h-8 gap-1.5 px-2 text-xs"
-          aria-label={`${t('chooseLanguage')}: ${language.toUpperCase()}`}
-        >
-          <Languages className="size-4" aria-hidden="true" />
-          <span className="uppercase">{language}</span>
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        <DropdownMenuRadioGroup
-          value={language}
-          onValueChange={(value) => {
-            if (value === 'ru' || value === 'en') setLanguage(value);
-          }}
-        >
-          <DropdownMenuRadioItem value="ru">Русский</DropdownMenuRadioItem>
-          <DropdownMenuRadioItem value="en">English</DropdownMenuRadioItem>
-        </DropdownMenuRadioGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
 function UserMenu() {
   const { me } = useSession();
-  const { language } = useLanguage();
+  const { language, setLanguage } = useLanguage();
+  const { theme, toggle } = useTheme();
   const t = useText();
   const client = useQueryClient();
   const logout = useMutation({
@@ -150,20 +122,52 @@ function UserMenu() {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="sm" className="h-8 min-w-0 shrink gap-1.5 px-2 text-xs">
+        <Button
+          variant="ghost"
+          size="sm"
+          className="h-11 min-w-0 shrink gap-1.5 px-2 text-xs sm:h-8"
+        >
           <span className="max-w-28 truncate">{me?.display_name ?? '…'}</span>
           <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-48">
+      <DropdownMenuContent
+        align="end"
+        className="w-60 max-w-[calc(100vw-1rem)] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto"
+      >
         <DropdownMenuLabel className="font-normal">
-          <span className="block text-sm font-medium">{me?.display_name ?? '…'}</span>
+          <span className="block text-sm font-medium wrap-anywhere">{me?.display_name ?? '…'}</span>
           <span className="block text-xs text-muted-foreground">
             {me ? roleLabel(me.role, language) : ''}
           </span>
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
+        <DropdownMenuLabel className="flex items-center gap-2 text-xs text-muted-foreground">
+          <Languages aria-hidden="true" className="size-4" />
+          {t('chooseLanguage')}
+        </DropdownMenuLabel>
+        <DropdownMenuRadioGroup
+          aria-label={t('chooseLanguage')}
+          value={language}
+          onValueChange={(value) => {
+            if (value === 'ru' || value === 'en') setLanguage(value);
+          }}
+        >
+          <DropdownMenuRadioItem className="min-h-11 sm:min-h-8" value="ru">
+            Русский
+          </DropdownMenuRadioItem>
+          <DropdownMenuRadioItem className="min-h-11 sm:min-h-8" value="en">
+            English
+          </DropdownMenuRadioItem>
+        </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem className="min-h-11 sm:min-h-8" onSelect={toggle}>
+          {theme === 'dark' ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}
+          {t(theme === 'dark' ? 'switchToLightTheme' : 'switchToDarkTheme')}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
         <DropdownMenuItem
+          className="min-h-11 sm:min-h-8"
           disabled={logout.isPending}
           onSelect={(event) => {
             event.preventDefault();
@@ -297,8 +301,6 @@ export function AppShell({
             </DialogTrigger>
 
             <div className="ml-auto flex min-w-0 max-w-full items-center justify-end gap-1">
-              <ThemeToggle />
-              <LanguageMenu />
               <UserMenu />
             </div>
           </header>

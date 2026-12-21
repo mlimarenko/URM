@@ -13,7 +13,7 @@ import {
 } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useBlocker } from '@tanstack/react-router';
-import { AlertTriangle, Plus, Save, X } from 'lucide-react';
+import { AlertTriangle, ChevronRight, Plus, Save, X } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   api,
@@ -39,6 +39,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { useText } from '@/i18n/messages';
+import { useLanguage } from '@/i18n/context';
 import { Canvas } from './canvas';
 import { CanvasHistoryControls, CanvasViewModeToggle } from './canvas-toolbar';
 import type { RunStepStatus } from './canvas-node';
@@ -58,16 +59,24 @@ import {
 import { BlockPalette, type PaletteBlock } from './palette';
 import { NodeList } from './node-list';
 import { NarrowInspectorSheet } from './narrow-inspector-sheet';
-import { bodyToDoc, docToBody, type PlaceBlock } from './model/body-layout';
-import { indexViolations, validateGraphBody } from './model/diagnostics';
+import { ProcessStartGuide } from './start-guide';
+import { bodyToDoc, docToBody } from './model/body-layout';
+import {
+  graphViolationLabel,
+  indexViolations,
+  parseViolationPath,
+  validateGraphBody,
+} from './model/diagnostics';
 import {
   canRedo,
   canUndo,
   editorReducer,
   initialEditorState,
+  isStarterDraft,
   type EditorAction,
   type EditorState,
 } from './model/editor-state';
+import { nodeDisplayLabel } from './model/node-label';
 import { emptySelection } from './model/types';
 
 /**
@@ -164,12 +173,13 @@ export interface ProcessWorkspaceProps {
   onSave?: ((body: ProcessBody) => void) | undefined;
   saving?: boolean | undefined;
   onDirtyChange?: ((dirty: boolean) => void) | undefined;
+  /** First revision of a new process: show the creation guide until configured. */
+  newDraft?: boolean | undefined;
 }
 
 /** Keep the same canvas and camera when side panels become sheets. */
 function GraphWorkspace(
   props: Readonly<{
-    placementRef: RefObject<PlaceBlock | null>;
     narrow: boolean;
     readOnly: boolean;
     viewMode: 'diagram' | 'list';
@@ -185,6 +195,7 @@ function GraphWorkspace(
     hasSelection: boolean;
     inspector: ReactNode;
     onSave?: (() => void) | undefined;
+    saveDisabled: boolean;
     palettePane: ReactNode;
     onOpenPalette: () => void;
     onCloseInspector: () => void;
@@ -218,9 +229,9 @@ function GraphWorkspace(
             {t('canvasOpenPalette')}
           </Button>
           {props.onSave ? (
-            <Button type="button" size="sm" onClick={props.onSave}>
+            <Button type="button" size="sm" disabled={props.saveDisabled} onClick={props.onSave}>
               <Save className="size-3.5" aria-hidden="true" />
-              {`${t('canvasSave')} · ${t('processDraft')}`}
+              {t('canvasSave')}
             </Button>
           ) : null}
         </div>
@@ -240,9 +251,14 @@ function GraphWorkspace(
             <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
               <CanvasViewModeToggle viewMode={viewMode} onChange={props.onChangeViewMode} />
               {!readOnly && props.onSave ? (
-                <Button type="button" size="sm" onClick={props.onSave}>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={props.saveDisabled}
+                  onClick={props.onSave}
+                >
                   <Save className="size-4" aria-hidden="true" />
-                  {`${t('canvasSave')} · ${t('processDraft')}`}
+                  {t('canvasSave')}
                 </Button>
               ) : null}
             </div>
@@ -259,7 +275,6 @@ function GraphWorkspace(
           </div>
         ) : (
           <Canvas
-            placementRef={props.placementRef}
             editingLocked={props.renamePending}
             catalog={props.catalog}
             state={props.state}
@@ -272,6 +287,7 @@ function GraphWorkspace(
             onValidate={props.onValidate}
             onSelectNode={props.onSelectNode}
             onSave={props.onSave}
+            saveDisabled={props.saveDisabled}
             onOpenPalette={props.onOpenPalette}
           />
         )}
@@ -557,14 +573,15 @@ export function ProcessWorkspace({
   onSave,
   saving = false,
   onDirtyChange,
+  newDraft = false,
 }: Readonly<ProcessWorkspaceProps>) {
   const t = useText();
+  const { language } = useLanguage();
   // The save response can replace the document. Fence every write through the
   // existing read-only owner until it settles, retaining dirty/navigation state.
   const readOnly = viewOnly || saving;
   const { can } = useSession();
   const workspace = useRef<HTMLDivElement>(null);
-  const placementRef = useRef<PlaceBlock>(null);
   const { narrow: measuredNarrow, paletteDialog } = useNarrowLayout(workspace);
   const [state, dispatch] = useReducer(editorReducer, body, initialEditorState);
   // The rename owner tracks writes synchronously, so awaited save guards
@@ -683,7 +700,11 @@ export function ProcessWorkspace({
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [viewMode, setViewMode] = useState<'diagram' | 'list'>('diagram');
-  const [localViolations, setLocalViolations] = useState<Violation[]>([]);
+  const [validationRequested, setValidationRequested] = useState(false);
+  const localViolations = useMemo(
+    () => (validationRequested ? validateGraphBody(current) : []),
+    [current, validationRequested],
+  );
 
   const activeViolations = useMemo(() => {
     const server = violations ?? [];
@@ -696,22 +717,39 @@ export function ProcessWorkspace({
     () => indexViolations(activeViolations, state.doc.body),
     [activeViolations, state.doc.body],
   );
+  const diagnosticCount =
+    diagnosticSummary.graph.length +
+    [...diagnosticSummary.byEdgeIndex.values()].reduce((total, items) => total + items.length, 0) +
+    [...diagnosticSummary.byNode.values()].reduce((total, items) => total + items.length, 0);
 
   const handleValidate = useCallback(() => {
-    const found = validateGraphBody(docToBody(state.doc));
-    setLocalViolations(found);
+    const found = validateGraphBody(current);
+    setValidationRequested(true);
     if (found.length === 0 && (violations ?? []).length === 0) {
       toast.success(t('canvasValidOk'));
       return;
     }
     const first = found[0] ?? violations?.[0];
-    if (first?.node_id) {
+    if (!first) return;
+    const target = parseViolationPath(first.path);
+    const node = target.kind === 'node' ? state.doc.body.nodes[target.index] : undefined;
+    if (node) {
+      trackedDispatch({
+        type: 'setSelection',
+        selection: { nodeIds: [node.id], edgeIndexes: [] },
+      });
+    } else if (target.kind === 'edge' && state.doc.body.edges[target.index]) {
+      trackedDispatch({
+        type: 'setSelection',
+        selection: { nodeIds: [], edgeIndexes: [target.index] },
+      });
+    } else if (first.node_id) {
       trackedDispatch({
         type: 'setSelection',
         selection: { nodeIds: [first.node_id], edgeIndexes: [] },
       });
     }
-  }, [state.doc, t, trackedDispatch, violations]);
+  }, [current, state.doc.body, t, trackedDispatch, violations]);
 
   const saveInFlight = useRef<Promise<void> | null>(null);
   const saveEnvironment = useRef<SaveEnvironment>({ body, readOnly, onSave });
@@ -750,15 +788,11 @@ export function ProcessWorkspace({
   const { selectedId, hasSelection } = workspaceSelection(state.selection);
 
   const addBlock = (block: PaletteBlock) => {
-    const place = placementRef.current;
-    const anchor = block.after ?? selectedId ?? state.doc.body.nodes.at(-1)?.id;
-    if (!place) return;
     trackedDispatch({
       type: 'addNode',
       kind: block.kind,
       ...(block.action === undefined ? {} : { action: block.action }),
       after: block.after,
-      ...(state.doc.layout === 'auto' ? {} : { at: place(anchor) }),
     });
   };
 
@@ -812,38 +846,49 @@ export function ProcessWorkspace({
   );
 
   const processControls = (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="flex min-w-0 flex-wrap items-start gap-2">
       {formControl}
-      <SaveGuardContext.Provider value={registerSaveGuard}>
-        <ProcessExports
-          schema={state.doc.body.outputs_schema}
-          outputs={state.doc.body.outputs}
-          readOnly={readOnly}
-          references={(destination) =>
-            buildReferences({
-              nodes: state.doc.body.nodes,
-              edges: state.doc.body.edges,
-              start: state.doc.body.start,
-              context: { phase: 'GRAPH_OUTPUT' },
-              catalog: catalog.options,
-              formFields,
-              lateFormSchemas,
-              childOutputSchemas: childCatalog.outputSchemas,
-              destination,
-            })
-          }
-          onChange={(schema, outputs) => {
-            trackedDispatch({ type: 'setExports', schema, outputs });
-          }}
-        />
-      </SaveGuardContext.Provider>
-      <ProcessNotifications
-        value={state.doc.body.notifications}
-        readOnly={readOnly}
-        onChange={(rules) => {
-          trackedDispatch({ type: 'setNotifications', rules });
-        }}
-      />
+      <details className="group/advanced min-w-0">
+        <summary className="inline-flex h-9 cursor-pointer list-none items-center gap-1 rounded-md border border-border px-3 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+          <ChevronRight
+            className="size-3.5 shrink-0 text-muted-foreground motion-safe:transition-transform group-open/advanced:rotate-90"
+            aria-hidden="true"
+          />
+          {t('sourceAdvanced')}
+        </summary>
+        <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2">
+          <SaveGuardContext.Provider value={registerSaveGuard}>
+            <ProcessExports
+              schema={state.doc.body.outputs_schema}
+              outputs={state.doc.body.outputs}
+              readOnly={readOnly}
+              references={(destination) =>
+                buildReferences({
+                  nodes: state.doc.body.nodes,
+                  edges: state.doc.body.edges,
+                  start: state.doc.body.start,
+                  context: { phase: 'GRAPH_OUTPUT' },
+                  catalog: catalog.options,
+                  formFields,
+                  lateFormSchemas,
+                  childOutputSchemas: childCatalog.outputSchemas,
+                  destination,
+                })
+              }
+              onChange={(schema, outputs) => {
+                trackedDispatch({ type: 'setExports', schema, outputs });
+              }}
+            />
+          </SaveGuardContext.Provider>
+          <ProcessNotifications
+            value={state.doc.body.notifications}
+            readOnly={readOnly}
+            onChange={(rules) => {
+              trackedDispatch({ type: 'setNotifications', rules });
+            }}
+          />
+        </div>
+      </details>
     </div>
   );
   const palettePane =
@@ -878,6 +923,8 @@ export function ProcessWorkspace({
           void performSave();
         }
       : undefined;
+  const saveDisabled = !dirty;
+  const showStartGuide = newDraft && !readOnly && !dirty && isStarterDraft(state.doc.body);
 
   return (
     <div
@@ -889,6 +936,13 @@ export function ProcessWorkspace({
       <fieldset disabled={renameState.pending} className="m-0 min-w-0 border-0 p-0">
         {processControls}
       </fieldset>
+      {showStartGuide ? (
+        <ProcessStartGuide
+          onOpenPalette={() => {
+            setPaletteOpen(true);
+          }}
+        />
+      ) : null}
       {readOnly ? (
         <output className="text-xs text-muted-foreground">
           {t(saving ? 'saving' : 'workspacePublishedHint')}
@@ -897,47 +951,65 @@ export function ProcessWorkspace({
         <output className="text-xs font-medium text-warn">{t('workspaceUnsaved')}</output>
       ) : null}
 
-      {diagnosticSummary.graph.length > 0 || diagnosticSummary.byEdgeIndex.size > 0 ? (
+      {diagnosticCount > 0 ? (
         <div
           role="region"
-          aria-label={t('canvasDiagnosticsCount', {
-            count: diagnosticSummary.graph.length + diagnosticSummary.byEdgeIndex.size,
-          })}
+          aria-label={t('canvasDiagnosticsCount', { count: diagnosticCount })}
           className="flex flex-wrap items-center gap-2 rounded-md border border-danger/30 bg-danger/5 px-3 py-2 text-xs text-danger"
         >
           <span className="inline-flex items-center gap-1 font-semibold">
             <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
-            {t('canvasDiagnosticsCount', {
-              count: diagnosticSummary.graph.length + diagnosticSummary.byEdgeIndex.size,
-            })}
+            {t('canvasDiagnosticsCount', { count: diagnosticCount })}
           </span>
           {diagnosticSummary.graph.map((item, idx) => (
-            <span key={`g-${String(idx)}`} className="rounded bg-card px-2 py-0.5 text-foreground">
-              {t('canvasGraphDiagnostic')}: {item.message}
+            <span
+              key={`g-${String(idx)}`}
+              className="max-w-full rounded bg-card px-2 py-0.5 text-foreground [overflow-wrap:anywhere]"
+            >
+              {t('canvasGraphDiagnostic')}: {graphViolationLabel(item.code, language)}
             </span>
           ))}
-          {[...diagnosticSummary.byEdgeIndex.entries()].map(([edgeIndex, items]) =>
-            items.map((item, idx) => (
+          {[...diagnosticSummary.byNode.entries()].map(([nodeId, items]) => {
+            const node = state.doc.body.nodes.find((entry) => entry.id === nodeId);
+            const label = node
+              ? nodeDisplayLabel(node, language, catalog.options)
+              : t('inspectorNodeTitle', { id: nodeId });
+            return (
               <button
-                key={`e-${String(edgeIndex)}-${String(idx)}`}
+                key={`n-${nodeId}`}
                 type="button"
-                className="rounded border border-danger/30 bg-card px-2 py-0.5 text-start text-foreground hover:border-primary focus-visible:outline-2 focus-visible:outline-ring"
+                className="max-w-full rounded border border-danger/30 bg-card px-2 py-0.5 text-start text-foreground [overflow-wrap:anywhere] hover:border-primary focus-visible:outline-2 focus-visible:outline-ring"
                 onClick={() => {
                   trackedDispatch({
                     type: 'setSelection',
-                    selection: { nodeIds: [], edgeIndexes: [edgeIndex] },
+                    selection: { nodeIds: [nodeId], edgeIndexes: [] },
                   });
                 }}
               >
-                {t('canvasEdgeDiagnostic', { row: edgeIndex + 1 })}: {item.message}
+                {label}: {items.map((item) => graphViolationLabel(item.code, language)).join('; ')}
               </button>
-            )),
-          )}
+            );
+          })}
+          {[...diagnosticSummary.byEdgeIndex.entries()].map(([edgeIndex, items]) => (
+            <button
+              key={`e-${String(edgeIndex)}`}
+              type="button"
+              className="max-w-full rounded border border-danger/30 bg-card px-2 py-0.5 text-start text-foreground [overflow-wrap:anywhere] hover:border-primary focus-visible:outline-2 focus-visible:outline-ring"
+              onClick={() => {
+                trackedDispatch({
+                  type: 'setSelection',
+                  selection: { nodeIds: [], edgeIndexes: [edgeIndex] },
+                });
+              }}
+            >
+              {t('canvasEdgeDiagnostic', { row: edgeIndex + 1 })}:{' '}
+              {items.map((item) => graphViolationLabel(item.code, language)).join('; ')}
+            </button>
+          ))}
         </div>
       ) : null}
 
       <GraphWorkspace
-        placementRef={placementRef}
         narrow={narrow}
         readOnly={readOnly}
         viewMode={viewMode}
@@ -953,6 +1025,7 @@ export function ProcessWorkspace({
         hasSelection={hasSelection}
         inspector={inspector}
         onSave={toolbarSave}
+        saveDisabled={saveDisabled}
         palettePane={palettePane}
         onOpenPalette={() => {
           setPaletteOpen((current) => !current);

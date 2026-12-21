@@ -4,7 +4,7 @@ import { api, type RunStatus, type RunSummary } from '@/api';
 import { AppShell } from '@/components/urm/app-shell';
 import { DataTable, type DataColumn } from '@/components/urm/data-table';
 import { FilterSelect, ListTabs } from '@/components/urm/list-controls';
-import { Mono, Panel, PanelHeader, Pill, type Tone } from '@/components/urm/primitives';
+import { Mono, Panel, Pill, type Tone } from '@/components/urm/primitives';
 import { EmptyState, NoPermission, QueryBoundary } from '@/components/urm/states';
 import { useSession } from '@/hooks/use-session';
 import { useSectionTitle } from '@/navigation';
@@ -165,34 +165,29 @@ function RunsPage() {
   return (
     <AppShell title={title}>
       <Panel>
-        <PanelHeader
-          actions={
-            <FilterSelect
-              label={t('runsAllTypes')}
-              value={search.type ?? 'all'}
-              onChange={(value) =>
-                navigate({
-                  search: { ...search, type: value === 'all' ? undefined : value, page: undefined },
-                })
-              }
-              options={[
-                { value: 'all', label: t('runsAllTypes') },
-                ...workflowTypeOptions(language),
-              ]}
-            />
-          }
-        />
-
-        <ListTabs
-          value={search.status ?? ''}
-          items={RUN_COLUMN_STATUSES.map((status) => ({
-            value: status,
-            label: status ? runStatusLabel(status, language) : t('runsAll'),
-          }))}
-          onChange={(status) =>
-            navigate({ search: { ...search, status: status || undefined, page: undefined } })
-          }
-        />
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <ListTabs
+            value={search.status ?? ''}
+            className="mb-0 pb-0"
+            items={RUN_COLUMN_STATUSES.map((status) => ({
+              value: status,
+              label: status ? runStatusLabel(status, language) : t('runsAll'),
+            }))}
+            onChange={(status) =>
+              navigate({ search: { ...search, status: status || undefined, page: undefined } })
+            }
+          />
+          <FilterSelect
+            label={t('runsAllTypes')}
+            value={search.type ?? 'all'}
+            onChange={(value) =>
+              navigate({
+                search: { ...search, type: value === 'all' ? undefined : value, page: undefined },
+              })
+            }
+            options={[{ value: 'all', label: t('runsAllTypes') }, ...workflowTypeOptions(language)]}
+          />
+        </div>
 
         <QueryBoundary query={runs} rows={8}>
           {(collection) => {

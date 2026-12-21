@@ -6,6 +6,25 @@
 of AD users, groups and organizational units uses Windows ADWS, not LDAP Add.
 Membership is owned by the access lifecycle, not ADWS.
 
+## Windows AD offboarding
+
+Open `ad-offboarding` in Processes or start it from the person or account
+card. Select the person, account and source. URM verifies that they belong
+together before you confirm. After confirmation it plans the account disable;
+if validation or planning fails, no grants are revoked.
+
+After successful planning, URM revokes **all managed grants for this person
+across all sources** but disables only the selected AD account.
+It does not archive the person, change mailboxes or remove unmanaged memberships.
+If a step fails, check grant history and account state. Earlier changes are not
+automatically reversed.
+
+The source requires `allow_writes` and `allow_observed_writes`. The operator needs
+`runs.start`, `people.read`, `people.manage`, `access.manage` and `sources.manage`.
+Also authorize revocation of each grant and `disable_observed` on the selected
+account with the `enabled` attribute. External writers can still change the
+account between the version check and the write.
+
 ## ADWS setup
 
 Configure the LDAP source with `adws_host`, the canonical DNS name of the domain

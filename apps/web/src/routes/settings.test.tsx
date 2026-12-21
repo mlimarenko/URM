@@ -89,7 +89,7 @@ vi.mock('@/api', (importOriginal) =>
 );
 
 import { api } from '@/api';
-import { applyConsentIdentity, resetConsentStore } from '@/telemetry/consent';
+import { resetConsentStore } from '@/telemetry/consent';
 
 const roles: RoleDefinition[] = [
   {
@@ -114,13 +114,12 @@ beforeEach(() => {
     'fetch',
     vi.fn(
       () =>
-        new Response(JSON.stringify({ consent: 'denied' }), {
+        new Response(JSON.stringify({ enabled: false }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         }),
     ),
   );
-  applyConsentIdentity({ kind: 'account', subject: 'test-admin' });
   localStorage.setItem('urm.language', 'ru');
   vi.mocked(api.getGroupRoleMappings).mockResolvedValue([
     { group_name: 'urm-admin', role: 'urm-admin' },
@@ -154,25 +153,23 @@ async function addGroupRow(name: string) {
 }
 
 describe('settings group mappings', () => {
-  it('offers only the personal telemetry tab without settings.manage', async () => {
+  it('denies access without settings.manage', async () => {
     sessionGrants.set({ manage: false });
     renderRoutePage(RouteModule);
 
-    expect(screen.getByRole('tab', { name: 'Личные' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.queryByRole('tab', { name: 'Доступ' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: 'Личные' })).toBeNull();
     expect(api.getGroupRoleMappings).not.toHaveBeenCalled();
-    expect(
-      await screen.findByRole('checkbox', { name: 'Отправлять телеметрию' }),
-    ).not.toBeChecked();
+    expect(await screen.findByText('Доступ запрещён')).toBeInTheDocument();
   });
 
   it('moves between tabs with arrow keys and one Tab stop', async () => {
     renderRoutePage(RouteModule);
     const access = screen.getByRole('tab', { name: 'Доступ' });
-    const personal = screen.getByRole('tab', { name: 'Личные' });
+    const appearance = screen.getByRole('tab', { name: 'Оформление' });
     access.focus();
     expect(access).toHaveAttribute('tabindex', '0');
-    expect(personal).toHaveAttribute('tabindex', '-1');
+    expect(appearance).toHaveAttribute('tabindex', '-1');
 
     await userEvent.keyboard('{ArrowRight}');
     const tokens = screen.getByRole('tab', { name: 'API-токены' });
@@ -211,7 +208,7 @@ describe('settings group mappings', () => {
       await waitFor(() => {
         expect(panel.marker()).toBeNull();
       });
-      expect(screen.getByRole('tab', { name: 'Личные' })).toHaveAttribute('aria-selected', 'true');
+      expect(screen.getByText('Доступ запрещён')).toBeInTheDocument();
       expect(screen.queryByRole('tab', { name: panel.tab })).toBeNull();
       view.unmount();
       sessionGrants.set({ manage: true });

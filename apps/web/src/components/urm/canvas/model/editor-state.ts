@@ -1,13 +1,10 @@
 import type { LaunchForm, ProcessBody, ProcessNode, ProcessNotificationRule } from '@/api';
 import { formDraftFromSchema, formSchemaFromDraft } from '@/components/forms/form-editor-model';
-import { layoutBody } from './auto-layout';
 import { bodyToDoc } from './body-layout';
 import { deleteSelection } from './selection';
 import {
-  GRID,
   emptySelection,
   type CanvasDoc,
-  type Point,
   type ProcessEdge,
   type ProcessNodeType,
   type ReorderDirection,
@@ -33,18 +30,8 @@ export interface EditorState {
 export type EditorAction =
   | { type: 'reset'; body: ProcessBody }
   | {
-      type: 'moveNodes';
-      ids: string[];
-      dx: number;
-      dy: number;
-      phase: 'begin' | 'update' | 'end';
-      origin?: Record<string, Point>;
-    }
-  | {
       type: 'addNode';
       kind: ProcessNodeType;
-      at?: Point;
-      origin?: Record<string, Point>;
       /** Action name for an `action` block filled in by the palette. */
       action?: string;
       /** Insert right after this node in `nodes` order; `null`/absent appends. */
@@ -77,7 +64,6 @@ export type EditorAction =
   | { type: 'setEdgeWhen'; index: number; when: string | undefined; coalesceKey?: string }
   | { type: 'setSelection'; selection: Selection }
   | { type: 'deleteSelection' }
-  | { type: 'autoLayout' }
   | { type: 'undo' }
   | { type: 'redo' };
 
@@ -104,14 +90,6 @@ export function connectRefusal(
   return duplicate ? 'duplicate' : null;
 }
 
-export function snapToGrid(value: number): number {
-  return Math.round(value / GRID) * GRID;
-}
-
-function snapPoint(point: Point): Point {
-  return { x: snapToGrid(point.x), y: snapToGrid(point.y) };
-}
-
 export function canUndo(state: EditorState): boolean {
   return state.past.length > 0;
 }
@@ -122,6 +100,13 @@ export function canRedo(state: EditorState): boolean {
 
 export function createStarterNode(name: string, note: string): ProcessNode {
   return { id: 'start', name, type: 'set', values: { note } };
+}
+
+/** The untouched one-block draft created for a new process. */
+export function isStarterDraft(body: ProcessBody): boolean {
+  if (body.nodes.length !== 1 || body.edges.length !== 0) return false;
+  const [node] = body.nodes;
+  return node?.id === 'start' && node.id === body.start && node.type === 'set';
 }
 
 /** First unused `<kind>_<n>` id. */
@@ -156,31 +141,13 @@ function pruneSelection(selection: Selection, doc: CanvasDoc): Selection {
  */
 function applyDoc(state: EditorState, doc: CanvasDoc, key: string | null): EditorState {
   const coalesced = key !== null && state.coalesceKey === key;
-  const previous = state.doc.body;
-  const structureChanged =
-    previous.start !== doc.body.start ||
-    previous.edges !== doc.body.edges ||
-    previous.nodes !== doc.body.nodes;
   return {
-    doc:
-      doc.layout === 'auto' && structureChanged ? { ...doc, positions: layoutBody(doc.body) } : doc,
+    doc,
     selection: pruneSelection(state.selection, doc),
     past: coalesced ? state.past : pushPast(state.past, state),
     future: coalesced ? state.future : [],
     coalesceKey: key,
   };
-}
-
-function pickPositions(
-  positions: Readonly<Record<string, Point>>,
-  nodes: readonly ProcessNode[],
-): Record<string, Point> {
-  const result: Record<string, Point> = {};
-  for (const node of nodes) {
-    const point = positions[node.id];
-    if (point) result[node.id] = point;
-  }
-  return result;
 }
 
 function moveNode(
@@ -199,18 +166,6 @@ function moveNode(
 
 type EditorActionType = EditorAction['type'];
 type ActionOf<K extends EditorActionType> = Extract<EditorAction, { type: K }>;
-
-function reduceMoveNodes(state: EditorState, action: ActionOf<'moveNodes'>): EditorState {
-  const positions = { ...(action.origin ?? state.doc.positions) };
-  for (const id of action.ids) {
-    const point = positions[id];
-    if (!point) continue;
-    positions[id] = snapPoint({ x: point.x + action.dx, y: point.y + action.dy });
-  }
-  const doc: CanvasDoc = { body: state.doc.body, positions, layout: 'manual' };
-  if (action.phase === 'end') return { ...state, doc, coalesceKey: null };
-  return applyDoc(state, doc, 'move');
-}
 
 function reduceAddNode(state: EditorState, action: ActionOf<'addNode'>): EditorState {
   const id = nextNodeId(state.doc.body.nodes, action.kind);
@@ -257,18 +212,7 @@ function reduceAddNode(state: EditorState, action: ActionOf<'addNode'>): EditorS
     ];
   }
 
-  const positions = { ...(action.origin ?? state.doc.positions) };
-  if (action.at) positions[id] = snapPoint(action.at);
-  const projectPins = state.doc.layout === 'projected' && !action.origin;
-  const next = applyDoc(
-    state,
-    {
-      body: { ...state.doc.body, nodes, edges },
-      positions,
-      layout: projectPins ? 'projected' : action.at ? 'manual' : 'auto',
-    },
-    null,
-  );
+  const next = applyDoc(state, { ...state.doc, body: { ...state.doc.body, nodes, edges } }, null);
   return { ...next, selection: { nodeIds: [id], edgeIndexes: [] } };
 }
 
@@ -277,11 +221,7 @@ function reduceRenameNode(state: EditorState, action: ActionOf<'applyRenamedBody
   if (id === nextId) return state;
   if (!state.doc.body.nodes.some((node) => node.id === id)) return state;
   if (state.doc.body.nodes.some((node) => node.id === nextId)) return state;
-  const positions: Record<string, Point> = {};
-  for (const [key, point] of Object.entries(state.doc.positions)) {
-    positions[key === id ? nextId : key] = point;
-  }
-  const next = applyDoc(state, { ...state.doc, body: action.body, positions }, null);
+  const next = applyDoc(state, { ...state.doc, body: action.body }, null);
   return {
     ...next,
     selection: {
@@ -448,17 +388,8 @@ function reduceSetSelection(state: EditorState, action: ActionOf<'setSelection'>
 function reduceDeleteSelection(state: EditorState): EditorState {
   const body = deleteSelection(state.doc.body, state.selection);
   if (body === state.doc.body) return state;
-  const positions = pickPositions(state.doc.positions, body.nodes);
-  const next = applyDoc(state, { ...state.doc, body, positions }, null);
+  const next = applyDoc(state, { ...state.doc, body }, null);
   return { ...next, selection: emptySelection() };
-}
-
-function reduceAutoLayout(state: EditorState): EditorState {
-  return applyDoc(
-    state,
-    { body: state.doc.body, positions: layoutBody(state.doc.body), layout: 'auto' },
-    null,
-  );
 }
 
 function reduceUndo(state: EditorState): EditorState {
@@ -498,7 +429,6 @@ type EditorHandlerMap = {
 
 const EDITOR_HANDLERS: EditorHandlerMap = {
   reset: (_state, action) => initialEditorState(action.body),
-  moveNodes: reduceMoveNodes,
   addNode: reduceAddNode,
   applyRenamedBody: reduceRenameNode,
   setStart: reduceSetStart,
@@ -514,7 +444,6 @@ const EDITOR_HANDLERS: EditorHandlerMap = {
   setEdgeWhen: reduceSetEdgeWhen,
   setSelection: reduceSetSelection,
   deleteSelection: reduceDeleteSelection,
-  autoLayout: reduceAutoLayout,
   undo: reduceUndo,
   redo: reduceRedo,
 };

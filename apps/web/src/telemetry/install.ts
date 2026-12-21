@@ -1,16 +1,10 @@
 /**
- * Wires the browser telemetry modules to consent and router state. Installed
- * once from `main.tsx`, before React renders, so the first route and the first
- * error are observable. Idempotent.
+ * Wires the browser telemetry modules to operator config and router state.
+ * Installed once from `main.tsx`, before React renders. Idempotent.
  */
 import type { AnyRouter } from '@tanstack/react-router';
 import { installClient, resetClient, setCurrentRoute, track } from './client';
-import {
-  installConsentStorageSync,
-  readConsent,
-  resetConsentStore,
-  subscribeConsent,
-} from './consent';
+import { loadTelemetryConfig, readConsent, resetConsentStore, subscribeConsent } from './consent';
 import { startErrors } from './errors';
 import { routeFromMatches } from './taxonomy';
 import { startVitals } from './vitals';
@@ -18,7 +12,6 @@ import { startVitals } from './vitals';
 let installed = false;
 let stops: (() => void)[] = [];
 let unsubscribeConsent: (() => void) | undefined;
-let unsubscribeStorage: (() => void) | undefined;
 let unsubscribeRouter: (() => void) | undefined;
 let lastNavigation: string | undefined;
 
@@ -52,7 +45,7 @@ export function installTelemetry(router: AnyRouter): void {
   unsubscribeRouter = router.subscribe('onResolved', () => {
     emitNavigation(router);
   });
-  const applyConsent = (): void => {
+  const apply = (): void => {
     if (readConsent() === 'granted') {
       startModules(router);
     } else {
@@ -60,19 +53,17 @@ export function installTelemetry(router: AnyRouter): void {
       lastNavigation = undefined;
     }
   };
-  unsubscribeConsent = subscribeConsent(applyConsent);
-  unsubscribeStorage = installConsentStorageSync();
-  applyConsent();
+  unsubscribeConsent = subscribeConsent(apply);
+  apply();
+  void loadTelemetryConfig();
 }
 
 /** Test-only teardown; production installs once for the tab's lifetime. */
 export function resetTelemetry(): void {
   stopModules();
   unsubscribeConsent?.();
-  unsubscribeStorage?.();
   unsubscribeRouter?.();
   unsubscribeConsent = undefined;
-  unsubscribeStorage = undefined;
   unsubscribeRouter = undefined;
   installed = false;
   lastNavigation = undefined;

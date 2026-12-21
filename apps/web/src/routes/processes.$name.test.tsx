@@ -52,6 +52,7 @@ function WorkspaceFixture({
   onSave,
   onDirtyChange,
   parentPublished,
+  newDraft,
   executionManifest,
 }: {
   body: ProcessBody;
@@ -59,6 +60,7 @@ function WorkspaceFixture({
   onSave?: (body: ProcessBody) => void;
   onDirtyChange?: (dirty: boolean) => void;
   parentPublished?: boolean;
+  newDraft?: boolean;
   executionManifest?: unknown;
 }) {
   const [text, setText] = useState('');
@@ -69,6 +71,7 @@ function WorkspaceFixture({
       data-readonly={String(Boolean(readOnly))}
       data-body={JSON.stringify(body)}
       data-parent-published={String(Boolean(parentPublished))}
+      data-new-draft={String(Boolean(newDraft))}
       data-manifest={JSON.stringify(executionManifest)}
     >
       <input
@@ -269,10 +272,25 @@ it('publishes only the saved current revision', async () => {
 it('requires a save before publication and hides launch after edits', async () => {
   renderRoutePage(RouteModule);
   await userEvent.type(await screen.findByRole('textbox', { name: 'Правка' }), 'edit');
-  expect(screen.getByRole('button', { name: 'Опубликовать' })).toBeDisabled();
+  const publish = screen.getByRole('button', { name: 'Опубликовать' });
+  expect(publish).toBeDisabled();
+  expect(publish).toHaveAttribute('title', 'Есть несохранённые изменения');
   expect(screen.queryByRole('button', { name: 'Запустить' })).not.toBeInTheDocument();
   expect(publishTemplate).not.toHaveBeenCalled();
 });
+
+it.each([
+  { revision: 1, published: false, newDraft: 'true' },
+  { revision: 1, published: true, newDraft: 'false' },
+  { revision: 2, published: false, newDraft: 'false' },
+])(
+  'passes newDraft=$newDraft for revision $revision',
+  async ({ revision, published, newDraft }) => {
+    getTemplate.mockResolvedValue({ ...current(), revision, published });
+    renderRoutePage(RouteModule);
+    expect(await screen.findByTestId('workspace')).toHaveAttribute('data-new-draft', newDraft);
+  },
+);
 
 it('preserves edits and the original token after a stale save and background refresh', async () => {
   updateTemplate.mockRejectedValue(new ApiError(409, 'Conflict'));

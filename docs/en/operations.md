@@ -162,18 +162,11 @@ requests per minute per TCP peer with a burst of 40. The batch carries no
 cookies, headers, DOM content, field values and secret values are not read or
 stored.
 
-Consent has two owners and they are not mixed:
-
-- a signed-in user's account preference through
-  `GET`/`PUT /api/me/preferences/telemetry-consent`;
-- before sign-in, only the browser, under the `urm.telemetry.consent` key.
-
-No module sends data unless the state is allowed; `unknown`, a load failure or a
-read/save failure counts as unknown. The server preference wins at sign-in. If
-the server has no choice and the browser does, the browser value is written to
-the account once. A server refusal is never overwritten by a local permission.
-Enabling takes effect only after a successful save; revocation is immediate and
-clears the queued events. The personal toggle needs no `settings.manage`.
+Browser telemetry is enabled by default via `URM_TELEMETRY_ENABLED` (`true`).
+The frontend reads `GET /api/telemetry/config` (`{"enabled": true|false}`) and
+starts collection automatically when enabled. Set `URM_TELEMETRY_ENABLED=false`
+on the API service to disable both config reporting and `POST /api/telemetry/rum`
+ingestion (returns `404`).
 
 Build output uses hidden source maps. The API image copies `*.map` files to
 `/app/sourcemaps`, outside the served static directory, so they are not public.

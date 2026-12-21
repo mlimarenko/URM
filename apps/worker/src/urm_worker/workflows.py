@@ -73,7 +73,6 @@ from urm_worker.run_template import RunTemplate
 from urm_worker.sync_contract import (
     ACTIVITY_TIMEOUT,
     APPLY_SYNC_REQUESTS_ACTIVITY,
-    DIRECTORY_LDAP,
     LOAD_SOURCE_ACTIVITY,
     MAIL_STALWART,
     PUSH_MAILBOXES_ACTIVITY,
@@ -326,7 +325,7 @@ class SyncSource:
                         ),
                         lambda record: f"mailboxes={record.mailboxes}",
                     )
-                elif source.kind == DIRECTORY_LDAP:
+                elif source.sync_enabled:
                     batch = await _execute_step(
                         steps,
                         False,

@@ -126,7 +126,7 @@ describe('unified access inventory', () => {
           name: kind === 'account' ? 'Процесс для учётной записи' : 'Процесс для группы',
         }),
       );
-      await userEvent.click(await screen.findByRole('button', { name: 'published' }));
+      await userEvent.click(await screen.findByRole('button', { name: 'Published published' }));
       expect(choices).toHaveBeenCalledWith({ published_only: true });
       expect(launch).toHaveBeenLastCalledWith({
         kind,
@@ -378,7 +378,7 @@ describe('unified access inventory', () => {
     await userEvent.type(screen.getByRole('textbox', { name: 'Найти доступ…' }), 'LDAP');
     await userEvent.click(screen.getByRole('button', { name: 'Поиск' }));
     expect(onSearch).toHaveBeenCalledWith({ page: undefined, view: 'observed', q: 'LDAP' });
-    expect(screen.getByRole('navigation', { name: 'Страницы списка' })).toBeVisible();
+    expect(screen.queryByRole('navigation', { name: 'Страницы списка' })).not.toBeInTheDocument();
   });
   it('keeps a recorded assignment separate from source confirmation and exposes history', async () => {
     renderPeople(

@@ -1,6 +1,6 @@
 import { createMatchMedia, stubMatchMedia } from '@/test/match-media';
 import { renderWithProviders } from '@/test/render';
-import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { type Mock, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, type ProcessBody } from '@/api';
@@ -117,6 +117,10 @@ async function saveAndReadBody(onSave: Mock): Promise<ProcessBody> {
   return onSave.mock.calls[0]?.[0] as ProcessBody;
 }
 
+async function openAdvancedSettings(): Promise<void> {
+  await userEvent.click(screen.getByText('Дополнительные настройки', { selector: 'summary' }));
+}
+
 async function restoreCleanDraft(input: HTMLElement, original: string, onDirtyChange: Mock) {
   fireEvent.change(input, { target: { value: original } });
   await waitFor(() => {
@@ -125,6 +129,120 @@ async function restoreCleanDraft(input: HTMLElement, original: string, onDirtyCh
 }
 
 describe('ProcessWorkspace', () => {
+  it('guides a fresh draft from its starter block to the block palette', async () => {
+    stubMatchMedia(false);
+    const starter: ProcessBody = {
+      schema_version: 1,
+      launch_form: {
+        kind: 'inline',
+        schema: {
+          type: 'object',
+          title: 'Форма запуска',
+          properties: {},
+          required: [],
+          additionalProperties: false,
+        },
+      },
+      start: 'start',
+      nodes: [{ id: 'start', name: 'Начальные значения', type: 'set', values: { note: 'начало' } }],
+      edges: [],
+    };
+    const onSave = vi.fn();
+    const { container } = renderWorkspace({ body: starter, newDraft: true, onSave });
+
+    expect(screen.getByText(/Создаётся черновик с одним блоком/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Сохранить' })).toBeDisabled();
+    await userEvent.click(screen.getByRole('button', { name: 'Блоки процесса' }));
+    expect(screen.getByRole('heading', { name: 'Блоки процесса' })).toBeInTheDocument();
+    const condition = container.querySelector<HTMLElement>('[data-urm-block-kind="condition"]');
+    if (!condition) throw new Error('Missing condition palette block');
+    fireEvent.click(condition);
+
+    expect(screen.queryByText(/Создаётся черновик с одним блоком/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Сохранить' })).toBeEnabled();
+  });
+
+  it('does not show the creation guide outside a fresh draft', () => {
+    stubMatchMedia(false);
+    renderWorkspace({
+      body: {
+        schema_version: 1,
+        start: 'start',
+        nodes: [{ id: 'start', type: 'set', values: { note: 'start' } }],
+        edges: [],
+      },
+      newDraft: false,
+    });
+    expect(screen.queryByText(/Создаётся черновик с одним блоком/)).not.toBeInTheDocument();
+  });
+
+  it('shows local validation on the block and in the summary after Validate', async () => {
+    stubMatchMedia(false);
+    renderWorkspace({
+      body: {
+        schema_version: 1,
+        start: 'a',
+        nodes: [{ id: 'a', type: 'action' }],
+        edges: [],
+      },
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Проверить' }));
+    const region = await screen.findByRole('region', { name: 'Диагностика (1)' });
+    expect(region).toHaveTextContent('Действие недоступно. Выберите действие из каталога.');
+    expect(screen.getByRole('textbox', { name: 'Идентификатор' })).toHaveValue('a');
+  });
+
+  it('shows clickable localized node, edge and graph diagnostics without raw messages', async () => {
+    stubMatchMedia(false);
+    renderWorkspace({
+      body: {
+        ...body,
+        edges: [{ from: 'a', to: 'done' }],
+      },
+      violations: [
+        {
+          node_id: 'a',
+          code: 'required_input',
+          path: '/nodes/0/inputs/login',
+          message: 'raw backend node secret',
+        },
+        {
+          node_id: null,
+          code: 'expression_syntax',
+          path: '/edges/0/when',
+          message: 'raw backend edge secret',
+        },
+        {
+          node_id: null,
+          code: 'unknown_top_level_key',
+          path: '/secret',
+          message: 'raw backend graph secret',
+        },
+      ],
+    });
+    const region = await screen.findByRole('region', { name: 'Диагностика (3)' });
+    expect(region).not.toHaveTextContent('raw backend');
+    expect(region).toHaveTextContent('Заполните обязательный параметр.');
+    expect(region).toHaveTextContent('Проверьте выражение: оно пустое или содержит ошибку.');
+    expect(region).toHaveTextContent('Неизвестный параметр.');
+    await userEvent.click(
+      within(region).getByRole('button', { name: /Заполните обязательный параметр/ }),
+    );
+    expect(await screen.findByRole('textbox', { name: 'Идентификатор' })).toHaveValue('a');
+  });
+
+  it('keeps process exports and notifications folded under additional settings', async () => {
+    stubMatchMedia(false);
+    renderWorkspace({ body, onSave: vi.fn() });
+    const summary = screen.getByText('Дополнительные настройки', { selector: 'summary' });
+    const details = summary.closest('details');
+    expect(details).not.toHaveAttribute('open');
+    await openAdvancedSettings();
+    expect(details).toHaveAttribute('open');
+    expect(screen.getByRole('button', { name: 'Выходы процесса' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Уведомления: 0' })).toBeInTheDocument();
+  });
+
   it('adds a subflow from the palette and opens its child inspector', async () => {
     stubMatchMedia(false);
     const { container } = renderWorkspace({ body, onSave: vi.fn() });
@@ -138,6 +256,7 @@ describe('ProcessWorkspace', () => {
   it('does not treat a pending export draft as a numeric selection lock', async () => {
     stubMatchMedia(false);
     renderWorkspace({ body, onSave: vi.fn() });
+    await openAdvancedSettings();
     await userEvent.click(screen.getByRole('button', { name: 'Выходы процесса' }));
     fireEvent.change(screen.getByRole('textbox', { name: 'Название' }), {
       target: { value: 'Draft' },
@@ -202,6 +321,7 @@ describe('ProcessWorkspace', () => {
       outputs: { count: 1 },
     };
     renderWorkspace({ body: withExports, onSave });
+    await openAdvancedSettings();
     await userEvent.click(screen.getByRole('button', { name: 'Выходы процесса' }));
     fireEvent.change(screen.getByRole('textbox', { name: 'Название' }), { target: { value: '' } });
     fireEvent.keyDown(window, { key: 's', ctrlKey: true });
@@ -307,7 +427,7 @@ describe('ProcessWorkspace', () => {
     const identifier = screen.getByRole('textbox', { name: 'Идентификатор' });
     fireEvent.change(identifier, { target: { value: 'renamed' } });
     fireEvent.keyDown(identifier, { key: 'Enter' });
-    await userEvent.click(screen.getByRole('button', { name: 'Сохранить · черновик' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
     fireEvent.keyDown(window, { key: 's', ctrlKey: true });
     fireEvent.blur(identifier);
     await waitFor(() => {
@@ -909,7 +1029,7 @@ describe('ProcessWorkspace', () => {
     expect(screen.queryByRole('heading', { name: 'Блоки процесса' })).not.toBeInTheDocument();
     expect(screen.queryByText('Выберите блок или связь на холсте.')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Добавить блок' })).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Сохранить · черновик' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Сохранить' })).toBeVisible();
     await userEvent.click(screen.getByTestId('canvas-node-a'));
     expect(await screen.findByRole('textbox', { name: 'Название' })).toBeVisible();
     await userEvent.click(screen.getByRole('button', { name: 'Закрыть свойства' }));
@@ -950,7 +1070,7 @@ describe('ProcessWorkspace', () => {
 
     const saved = await saveAndReadBody(onSave);
     expect(saved.nodes.some((node) => node.type === 'wait')).toBe(true);
-    expect(saved.nodes.every((node) => node.ui !== undefined)).toBe(true);
+    expect(saved.nodes.find((node) => node.type === 'wait')?.ui).toBeUndefined();
   });
 
   it('commits a typed block identifier before Ctrl+S saves', async () => {
@@ -1018,7 +1138,7 @@ describe('ProcessWorkspace', () => {
     expect(screen.queryByRole('button', { name: 'Каталог блоков' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Добавить блок' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Отменить' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Сохранить · черновик' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Сохранить' })).not.toBeInTheDocument();
     expect(screen.getByText(/Опубликованная версия/)).toBeInTheDocument();
 
     // Осмотр: выбираем блок — настройки видны, поля отключены.
@@ -1044,7 +1164,7 @@ describe('ProcessWorkspace', () => {
     const onSave = vi.fn();
     renderWorkspace({ body, readOnly, onSave });
     screen.getByTestId('canvas-node-a').focus();
-    await userEvent.keyboard('{ArrowRight}');
+    await userEvent.keyboard('{ArrowDown}');
     expect(screen.getByTestId('canvas-node-done')).toHaveFocus();
     await userEvent.keyboard(key);
     const identifier = await screen.findByRole('textbox', { name: 'Идентификатор' });
@@ -1145,7 +1265,7 @@ describe('ProcessWorkspace', () => {
     stubMatchMedia(narrow);
     renderWorkspace({ body, onSave: vi.fn() });
     screen.getByTestId('canvas-node-a').focus();
-    await userEvent.keyboard('{ArrowRight}{Enter}');
+    await userEvent.keyboard('{ArrowDown}{Enter}');
     const identifier = await screen.findByRole('textbox', { name: 'Идентификатор' });
     await userEvent.click(identifier);
     await userEvent.type(identifier, '_renamed');

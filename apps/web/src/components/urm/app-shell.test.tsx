@@ -92,6 +92,30 @@ function renderShell(ui: React.ReactElement) {
 }
 
 describe('AppShell', () => {
+  it('keeps language and theme in the account menu and persists both choices', async () => {
+    localStorage.setItem('urm.language', 'ru');
+    localStorage.setItem('urm.theme', 'light');
+    const user = userEvent.setup();
+    renderShell(
+      <AppShell title="Test">
+        <div>Body</div>
+      </AppShell>,
+    );
+    const account = screen.getByRole('button', { name: 'Alice Smith' });
+    expect(screen.queryByRole('button', { name: /тему|язык/ })).toBeNull();
+    await user.click(account);
+    expect(screen.getByRole('menuitemradio', { name: 'Русский' })).toBeChecked();
+    await user.click(screen.getByRole('menuitemradio', { name: 'English' }));
+    await user.click(account);
+    await user.click(screen.getByRole('menuitem', { name: 'Switch to dark theme' }));
+    expect(localStorage.getItem('urm.theme')).toBe('dark');
+    expect(localStorage.getItem('urm.language')).toBe('en');
+    await user.click(account);
+    await user.click(screen.getByRole('menuitemradio', { name: 'Русский' }));
+    await user.click(account);
+    await user.click(screen.getByRole('menuitem', { name: 'Включить светлую тему' }));
+  });
+
   it('includes the visible destination in the back link accessible name', () => {
     localStorage.setItem('urm.language', 'ru');
     renderShell(
@@ -167,7 +191,7 @@ describe('AppShell', () => {
     expect(screen.getByRole('menuitem', { name: 'Выйти' })).toBeEnabled();
   });
 
-  it('hides sections whose permissions are denied but keeps personal settings', async () => {
+  it('hides sections whose permissions are denied', async () => {
     session.can.mockImplementation(
       (permission) => permission !== 'secrets.manage' && permission !== 'settings.manage',
     );
@@ -178,8 +202,7 @@ describe('AppShell', () => {
     );
     const checkLinks = () => {
       expect(screen.queryByRole('link', { name: 'Секреты' })).not.toBeInTheDocument();
-      // Personal settings need no administrative permission.
-      expect(screen.getByRole('link', { name: 'Настройки' })).toBeVisible();
+      expect(screen.queryByRole('link', { name: 'Настройки' })).not.toBeInTheDocument();
       expect(screen.getByRole('link', { name: 'Обзор' })).toBeVisible();
     };
     checkLinks();
@@ -253,12 +276,10 @@ describe('AppShell', () => {
       </AppShell>,
     );
     expect(screen.getByText('Автоматизация')).toBeVisible();
-    // Personal settings keep the administration group non-empty.
-    expect(screen.getByText('Администрирование')).toBeVisible();
-    expect(screen.getByRole('link', { name: 'Настройки' })).toBeVisible();
-    for (const label of ['Работа', 'Контроль']) {
+    for (const label of ['Работа', 'Контроль', 'Администрирование']) {
       expect(screen.queryByText(label)).not.toBeInTheDocument();
     }
+    expect(screen.queryByRole('link', { name: 'Настройки' })).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Запуски' })).toBeVisible();
     expect(screen.getByRole('link', { name: 'Обзор' })).toBeVisible();
   });

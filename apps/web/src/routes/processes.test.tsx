@@ -66,6 +66,19 @@ const system = {
 const own = { ...system, name: 'my-process', display_title: 'Мой процесс', is_system: false };
 
 describe('process list actions', () => {
+  it('lets a launcher open a published form without exposing the editor or drafts', async () => {
+    can.mockImplementation((permission) => permission === 'runs.start');
+    listTemplates.mockResolvedValue([system, { ...own, published: false }]);
+    renderRoutePage(RouteModule);
+    await userEvent.click(await screen.findByRole('button', { name: system.display_title }));
+    expect(listTemplates).toHaveBeenCalledWith({ published_only: true });
+    expect(screen.getByRole('dialog', { name: `launch ${system.name} run` })).toBeVisible();
+    expect(screen.queryByText(own.display_title)).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: /Копировать|Новый процесс|Редактировать/ }),
+    ).toBeNull();
+    expect(getTemplate).not.toHaveBeenCalled();
+  });
   it('opens the current published process without writing a draft', async () => {
     listTemplates.mockResolvedValue([own]);
     getTemplate.mockResolvedValue({ name: own.name, revision: 5, published: true, body: {} });
@@ -103,22 +116,28 @@ describe('process list actions', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  it('puts own processes above the system catalog with titles and separate edit/copy controls', async () => {
+  it('lists all processes in one table with editable processes first and separate edit/copy controls', async () => {
     listTemplates.mockResolvedValue([system, own]);
     const { container } = renderRoutePage(RouteModule);
-    const ownSection = await screen.findByRole('region', { name: 'Свои процессы' });
-    const systemSection = screen.getByRole('region', { name: 'Системные процессы' });
+    const ownLink = await screen.findByRole('link', { name: 'Мой процесс' });
+    const systemLink = screen.getByRole('link', { name: 'Системный пример' });
     expect(
-      ownSection.compareDocumentPosition(systemSection) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ownLink.compareDocumentPosition(systemLink) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    expect(within(ownSection).getByRole('link', { name: 'Мой процесс' })).toBeInTheDocument();
-    expect(within(ownSection).getByRole('button', { name: 'Редактировать' })).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Свои процессы' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Системные процессы' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Библиотека шаблонов' })).not.toBeInTheDocument();
+
+    const rows = screen.getAllByRole('row');
+    const ownRow = rows.find((row) => within(row).queryByRole('link', { name: 'Мой процесс' }))!;
+    const systemRow = rows.find((row) =>
+      within(row).queryByRole('link', { name: 'Системный пример' }),
+    )!;
+    expect(within(ownRow).getByRole('button', { name: 'Редактировать' })).toBeInTheDocument();
+    expect(within(ownRow).queryByRole('button', { name: 'Копировать' })).not.toBeInTheDocument();
+    expect(within(systemRow).getByRole('button', { name: 'Копировать' })).toBeInTheDocument();
     expect(
-      within(ownSection).queryByRole('button', { name: 'Копировать' }),
-    ).not.toBeInTheDocument();
-    expect(within(systemSection).getByRole('button', { name: 'Копировать' })).toBeInTheDocument();
-    expect(
-      within(systemSection).queryByRole('link', { name: 'Редактировать' }),
+      within(systemRow).queryByRole('link', { name: 'Редактировать' }),
     ).not.toBeInTheDocument();
     expect(container.querySelector('a button, button a')).toBeNull();
     expect(getTemplate).not.toHaveBeenCalled();
@@ -157,7 +176,7 @@ describe('process list actions', () => {
     expect(createTemplate).toHaveBeenCalledExactlyOnceWith({ name: 'my-copy', body });
   });
 
-  it('filters the library by the category column facet', async () => {
+  it('filters the unified list by the category column facet', async () => {
     const lifecycleProcess = {
       ...system,
       name: 'onboarding-test',
@@ -174,8 +193,8 @@ describe('process list actions', () => {
     renderRoutePage(RouteModule);
     await screen.findByRole('link', { name: 'Приём в компанию' });
 
-    const libraryTable = screen.getByRole('group', { name: 'Системные процессы' });
-    await userEvent.click(within(libraryTable).getByRole('button', { name: 'Фильтр: Категория' }));
+    const table = screen.getByRole('group', { name: 'Процессы' });
+    await userEvent.click(within(table).getByRole('button', { name: 'Фильтр: Категория' }));
     await userEvent.click(screen.getByRole('checkbox', { name: 'Доступы и права' }));
     await userEvent.click(screen.getByRole('button', { name: 'Применить' }));
 
@@ -183,7 +202,7 @@ describe('process list actions', () => {
     expect(screen.queryByRole('link', { name: 'Приём в компанию' })).not.toBeInTheDocument();
   });
 
-  it('filters both collections by the global search and switches to template library', async () => {
+  it('filters the unified list by the global search', async () => {
     const lifecycleProcess = {
       ...system,
       name: 'onboarding-test',
@@ -203,16 +222,11 @@ describe('process list actions', () => {
     expect(await screen.findByRole('link', { name: 'Приём в компанию' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Выдача прав' })).toBeInTheDocument();
 
-    // The search spans both collections and matches the slug as well as the title.
+    // The search matches the slug as well as the title.
     await userEvent.type(screen.getByPlaceholderText('Поиск по названию или коду…'), 'grant-test');
 
     expect(screen.getByRole('link', { name: 'Выдача прав' })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Приём в компанию' })).not.toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole('button', { name: 'Библиотека шаблонов' }));
-
-    expect(await screen.findByRole('heading', { name: 'Библиотека шаблонов' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Выдача прав' })).toBeInTheDocument();
   });
 
   it('does not offer launch without runs.start or run a draft', async () => {

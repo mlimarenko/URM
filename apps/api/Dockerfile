@@ -3,7 +3,7 @@
 # Build context is the repo root: docker build -f apps/api/Dockerfile .
 # (the SPA build stage needs apps/web, which is outside apps/api).
 
-FROM node:26.5.0-trixie-slim AS web-builder
+FROM node:26.15.1-trixie-slim AS web-builder
 WORKDIR /web
 COPY apps/web/package.json apps/web/package-lock.json ./
 RUN npm ci

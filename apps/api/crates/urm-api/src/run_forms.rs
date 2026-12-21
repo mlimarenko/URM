@@ -1033,6 +1033,9 @@ async fn accept_submission(
     .await
     .map_err(|error| match error {
         crate::people::RegistryInputError::Forbidden => FormError::Forbidden,
+        crate::people::RegistryInputError::ManagedGroupUnavailable { field, detail } => {
+            FormError::Internal(InternalError::InvalidInput(format!("field '{field}' {detail}")))
+        }
         other => FormError::Internal(other.into()),
     })?;
     seal_values(&mut tx, &state.keyring, &schema, &mut values, row.get("template_run_request_id"))

@@ -936,3 +936,660 @@ async fn export_is_reproducible_and_loses_no_events() {
         }
     }
 }
+
+async fn cookie_with_permissions(
+    router: &axum::Router,
+    pool: &PgPool,
+    permissions: &[&str],
+) -> String {
+    let role = format!("audit-person-role-{}", common::unique_suffix());
+    sqlx::query("insert into role(name) values($1)")
+        .bind(&role)
+        .execute(pool)
+        .await
+        .expect("inserting a role succeeds");
+    for permission in permissions {
+        sqlx::query(
+            "insert into role_permission(role_id,permission_id) \
+             select r.id,p.id from role r cross join permission p \
+             where r.name=$1 and p.name=$2",
+        )
+        .bind(&role)
+        .bind(permission)
+        .execute(pool)
+        .await
+        .expect("granting a permission succeeds");
+    }
+    common::authenticated_cookie(router, pool, &role).await
+}
+
+async fn insert_person_fixture(
+    pool: &PgPool,
+    label: &str,
+) -> (sqlx::types::Uuid, sqlx::types::Uuid) {
+    let source = common::insert_source_with_config(
+        pool,
+        &format!("audit-person-source-{}", common::unique_suffix()),
+        json!({}),
+    )
+    .await;
+    let person: sqlx::types::Uuid = sqlx::query_scalar(
+        "insert into person(primary_source_id,display_name) values($1,$2) returning id",
+    )
+    .bind(source)
+    .bind(format!("{label}-{}", common::unique_suffix()))
+    .fetch_one(pool)
+    .await
+    .expect("inserting a person succeeds");
+    (source, person)
+}
+
+async fn insert_grant_fixture(
+    pool: &PgPool,
+    source: sqlx::types::Uuid,
+    person: sqlx::types::Uuid,
+) -> sqlx::types::Uuid {
+    let suffix = common::unique_suffix();
+    let account: sqlx::types::Uuid = sqlx::query_scalar(
+        "insert into account(source_id,external_id,person_id) values($1,$2,$3) returning id",
+    )
+    .bind(source)
+    .bind(format!("account-{suffix}"))
+    .bind(person)
+    .fetch_one(pool)
+    .await
+    .expect("inserting an account succeeds");
+    let group: sqlx::types::Uuid = sqlx::query_scalar(
+        "insert into directory_group(source_id,external_id) values($1,$2) returning id",
+    )
+    .bind(source)
+    .bind(format!("group-{suffix}"))
+    .fetch_one(pool)
+    .await
+    .expect("inserting a group succeeds");
+    sqlx::query_scalar(
+        "insert into access_grant(person_id,account_id,group_id,provider_receipt) \
+         values($1,$2,$3,'{}'::jsonb) returning id",
+    )
+    .bind(person)
+    .bind(account)
+    .bind(group)
+    .fetch_one(pool)
+    .await
+    .expect("inserting a grant succeeds")
+}
+
+async fn insert_run_fixture(
+    pool: &PgPool,
+    actor: sqlx::types::Uuid,
+) -> (sqlx::types::Uuid, sqlx::types::Uuid) {
+    let suffix = common::unique_suffix();
+    let template: sqlx::types::Uuid =
+        sqlx::query_scalar("insert into template(name,body) values($1,'{}'::jsonb) returning id")
+            .bind(format!("audit-run-template-{suffix}"))
+            .fetch_one(pool)
+            .await
+            .expect("inserting a template succeeds");
+    let manifest = common::empty_execution_manifest();
+    let request: sqlx::types::Uuid = sqlx::query_scalar(
+        "insert into template_run_request(template_id,template_name,template_revision, \
+             requested_by_principal_id,body,execution_manifest,status,temporal_run_id) \
+         values($1,$2,1,$3,'{}'::jsonb,$4,'succeeded',$5) returning id",
+    )
+    .bind(template)
+    .bind(format!("audit-run-template-{suffix}"))
+    .bind(actor)
+    .bind(&manifest)
+    .bind(format!("audit-run-{suffix}"))
+    .fetch_one(pool)
+    .await
+    .expect("inserting a run request succeeds");
+    let run: sqlx::types::Uuid = sqlx::query_scalar(
+        "insert into run(temporal_workflow_id,temporal_run_id,workflow_type,status,started_at,finished_at, \
+             template_run_request_id,template_name,template_revision) \
+         values($1,$2,'urm.run-template','succeeded',now(),now(),$3,$4,1) returning id",
+    )
+    .bind(format!("audit-workflow-{request}"))
+    .bind(format!("audit-run-{suffix}"))
+    .bind(request)
+    .bind(format!("audit-run-template-{suffix}"))
+    .fetch_one(pool)
+    .await
+    .expect("inserting a run succeeds");
+    (run, request)
+}
+
+async fn insert_process_command(
+    pool: &PgPool,
+    actor: sqlx::types::Uuid,
+    request: sqlx::types::Uuid,
+    run: sqlx::types::Uuid,
+    action: &str,
+    grant_ids: &[sqlx::types::Uuid],
+) {
+    let marker = common::unique_suffix();
+    let step: sqlx::types::Uuid = sqlx::query_scalar(
+        "insert into run_step(run_id,name,node_id,phase) values($1,'access',$2,'execution') returning id",
+    )
+    .bind(run)
+    .bind(format!("access-{marker}"))
+    .fetch_one(pool)
+    .await
+    .expect("inserting a step succeeds");
+    sqlx::query(
+        "insert into run_step_attempt(step_id,attempt,max_attempts,status,started_at,open_fingerprint) values($1,1,1,'succeeded',now(),sha256(convert_to('attempt','UTF8')))",
+    )
+    .bind(step)
+    .execute(pool)
+    .await
+    .expect("inserting a step attempt succeeds");
+    let grant_ids = grant_ids.to_vec();
+    sqlx::query(
+        "insert into access_process_command(request_id,run_id,step_id,actor_id,action, \
+             initiating_attempt,authorized_attempt,input_fingerprint,grant_ids,mutation_result) \
+         values($1,$2,$3,$4,$5,1,1,sha256(convert_to($6,'UTF8')),$7,'{}'::jsonb)",
+    )
+    .bind(request)
+    .bind(run)
+    .bind(step)
+    .bind(actor)
+    .bind(action)
+    .bind(&marker)
+    .bind(grant_ids)
+    .execute(pool)
+    .await
+    .expect("inserting a process command succeeds");
+}
+
+async fn insert_full_event(
+    pool: &PgPool,
+    actor: Option<sqlx::types::Uuid>,
+    action: &str,
+    target: &str,
+    run_id: Option<sqlx::types::Uuid>,
+) -> sqlx::types::Uuid {
+    sqlx::query_scalar(
+        "insert into audit_event(actor_principal_id,action,target,run_id) \
+         values($1,$2,$3,$4) returning id",
+    )
+    .bind(actor)
+    .bind(action)
+    .bind(target)
+    .bind(run_id)
+    .fetch_one(pool)
+    .await
+    .expect("inserting an audit event succeeds")
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn insert_full_event_at(
+    pool: &PgPool,
+    actor: Option<sqlx::types::Uuid>,
+    action: &str,
+    target: &str,
+    run_id: Option<sqlx::types::Uuid>,
+    occurred_at: time::OffsetDateTime,
+) -> sqlx::types::Uuid {
+    sqlx::query_scalar(
+        "insert into audit_event(actor_principal_id,action,target,run_id,occurred_at) \
+         values($1,$2,$3,$4,$5) returning id",
+    )
+    .bind(actor)
+    .bind(action)
+    .bind(target)
+    .bind(run_id)
+    .bind(occurred_at)
+    .fetch_one(pool)
+    .await
+    .expect("inserting an audit event succeeds")
+}
+
+async fn get_audit(
+    router: &axum::Router,
+    cookie: &str,
+    query: &str,
+) -> (StatusCode, serde_json::Value) {
+    common::request(router, "GET", &format!("{EVENTS_PATH}?{query}"), Some(cookie), None).await
+}
+
+#[tokio::test]
+async fn person_filter_returns_exact_person_and_grant_events_with_actor() {
+    let (router, pool) = common::router_and_pool().await;
+    let (cookie, actor) =
+        common::authenticated_cookie_and_principal(&router, &pool, "urm-readonly").await;
+    let (source, person) = insert_person_fixture(&pool, "person-exact").await;
+    let (_, other_person) = insert_person_fixture(&pool, "person-other").await;
+    let mine = insert_grant_fixture(&pool, source, person).await;
+    let other = insert_grant_fixture(&pool, source, other_person).await;
+
+    let retire =
+        insert_full_event(&pool, Some(actor), "person.retire", &person.to_string(), None).await;
+    let retry = insert_full_event(
+        &pool,
+        Some(actor),
+        "person.offboarding.retry",
+        &person.to_string(),
+        None,
+    )
+    .await;
+    let grant_create =
+        insert_full_event(&pool, Some(actor), "access.grant.create", &mine.to_string(), None).await;
+    let grant_renew =
+        insert_full_event(&pool, None, "access.grant.renew", &mine.to_string(), None).await;
+
+    let prefix =
+        insert_full_event(&pool, Some(actor), "person.retire", &format!("{person}-copy"), None)
+            .await;
+    let wrong_action =
+        insert_full_event(&pool, Some(actor), "secret.create", &person.to_string(), None).await;
+    let other_grant =
+        insert_full_event(&pool, Some(actor), "access.grant.create", &other.to_string(), None)
+            .await;
+    let slash_target = insert_full_event(
+        &pool,
+        Some(actor),
+        "access.grant.cancellation_closed",
+        &format!("{}/{}", sqlx::types::Uuid::new_v4(), mine),
+        None,
+    )
+    .await;
+
+    let (status, body) = get_audit(&router, &cookie, &format!("person_id={person}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 4, "{body}");
+    let items = body["items"].as_array().expect("items is an array");
+    let ids: Vec<&str> = items.iter().map(|item| item["id"].as_str().unwrap()).collect();
+    for expected in [retire, retry, grant_create, grant_renew] {
+        assert!(ids.contains(&expected.to_string().as_str()), "missing {expected}: {body}");
+    }
+    for excluded in [prefix, wrong_action, other_grant, slash_target] {
+        assert!(!ids.contains(&excluded.to_string().as_str()), "unexpected {excluded}: {body}");
+    }
+
+    let grant_item = items.iter().find(|item| item["id"] == grant_create.to_string()).unwrap();
+    assert_eq!(grant_item["grant_id"], mine.to_string(), "{grant_item}");
+    assert_eq!(
+        grant_item["actor"]["subject"],
+        items.iter().find(|item| item["id"] == retire.to_string()).unwrap()["actor"]["subject"],
+        "actor must come from the principal join: {body}"
+    );
+    assert!(grant_item.get("run_id").is_none(), "no proven run link exists: {grant_item}");
+    let renew_item = items.iter().find(|item| item["id"] == grant_renew.to_string()).unwrap();
+    assert_eq!(renew_item["grant_id"], mine.to_string(), "{renew_item}");
+    assert!(renew_item["actor"].is_null(), "{renew_item}");
+    let retire_item = items.iter().find(|item| item["id"] == retire.to_string()).unwrap();
+    assert!(retire_item.get("grant_id").is_none(), "{retire_item}");
+    assert!(retire_item.get("run_id").is_none(), "{retire_item}");
+
+    let marker = format!("test.audit.unfiltered.{}", common::unique_suffix());
+    let marker_event = insert_event(&pool, &marker, "keep").await;
+    let (status, unfiltered) = get_audit(&router, &cookie, &format!("action={marker}")).await;
+    assert_eq!(status, StatusCode::OK, "{unfiltered}");
+    let item = unfiltered["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == marker_event.to_string())
+        .unwrap();
+    assert!(
+        item.get("grant_id").is_none(),
+        "unfiltered shape must not gain grant_id: {unfiltered}"
+    );
+    assert!(item.get("run_id").is_none(), "unfiltered shape must not gain run_id: {unfiltered}");
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn person_filter_links_grant_create_and_revoke_runs_when_unambiguous() {
+    let (router, pool) = common::router_and_pool().await;
+    let (cookie, actor) =
+        common::authenticated_cookie_and_principal(&router, &pool, "urm-readonly").await;
+    let (source, person) = insert_person_fixture(&pool, "person-grant-links").await;
+    let created_grant = insert_grant_fixture(&pool, source, person).await;
+
+    let (create_run, create_request) = insert_run_fixture(&pool, actor).await;
+    insert_process_command(
+        &pool,
+        actor,
+        create_request,
+        create_run,
+        "access.grant",
+        &[created_grant],
+    )
+    .await;
+    let create_event = insert_full_event(
+        &pool,
+        Some(actor),
+        "access.grant.create",
+        &created_grant.to_string(),
+        None,
+    )
+    .await;
+    let applied_event =
+        insert_full_event(&pool, None, "access.grant.applied", &created_grant.to_string(), None)
+            .await;
+
+    let (revoke_run, revoke_request) = insert_run_fixture(&pool, actor).await;
+    insert_process_command(
+        &pool,
+        actor,
+        revoke_request,
+        revoke_run,
+        "access.revoke",
+        &[created_grant],
+    )
+    .await;
+    let revoke_event = insert_full_event(
+        &pool,
+        Some(actor),
+        "access.grant.revoke",
+        &created_grant.to_string(),
+        None,
+    )
+    .await;
+
+    let ambiguous_grant = insert_grant_fixture(&pool, source, person).await;
+    for _ in 0..2 {
+        let (run, request) = insert_run_fixture(&pool, actor).await;
+        insert_process_command(&pool, actor, request, run, "access.grant", &[ambiguous_grant])
+            .await;
+    }
+    let ambiguous_event = insert_full_event(
+        &pool,
+        Some(actor),
+        "access.grant.create",
+        &ambiguous_grant.to_string(),
+        None,
+    )
+    .await;
+
+    let mismatched_grant = insert_grant_fixture(&pool, source, person).await;
+    let (mismatch_run, mismatch_request) = insert_run_fixture(&pool, actor).await;
+    insert_process_command(
+        &pool,
+        actor,
+        mismatch_request,
+        mismatch_run,
+        "access.revoke",
+        &[mismatched_grant],
+    )
+    .await;
+    let mismatched_event = insert_full_event(
+        &pool,
+        Some(actor),
+        "access.grant.create",
+        &mismatched_grant.to_string(),
+        None,
+    )
+    .await;
+
+    let adopted_grant = insert_grant_fixture(&pool, source, person).await;
+    let (adopt_run, adopt_request) = insert_run_fixture(&pool, actor).await;
+    insert_process_command(
+        &pool,
+        actor,
+        adopt_request,
+        adopt_run,
+        "access.adopt",
+        &[adopted_grant],
+    )
+    .await;
+    let adopted_event = insert_full_event(
+        &pool,
+        Some(actor),
+        "access.grant.adopt",
+        &adopted_grant.to_string(),
+        None,
+    )
+    .await;
+
+    let (status, body) = get_audit(&router, &cookie, &format!("person_id={person}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let items = body["items"].as_array().unwrap();
+    let find = |id: sqlx::types::Uuid| {
+        items
+            .iter()
+            .find(|item| item["id"] == id.to_string())
+            .unwrap_or_else(|| panic!("missing {id}: {body}"))
+    };
+
+    let create_item = find(create_event);
+    assert_eq!(create_item["grant_id"], created_grant.to_string(), "{create_item}");
+    assert_eq!(create_item["run_id"], create_run.to_string(), "{create_item}");
+    let revoke_item = find(revoke_event);
+    assert_eq!(revoke_item["grant_id"], created_grant.to_string(), "{revoke_item}");
+    assert_eq!(revoke_item["run_id"], revoke_run.to_string(), "{revoke_item}");
+    let applied_item = find(applied_event);
+    assert_eq!(applied_item["grant_id"], created_grant.to_string(), "{applied_item}");
+    assert!(applied_item.get("run_id").is_none(), "{applied_item}");
+
+    let ambiguous_item = find(ambiguous_event);
+    assert_eq!(ambiguous_item["grant_id"], ambiguous_grant.to_string(), "{ambiguous_item}");
+    assert!(
+        ambiguous_item.get("run_id").is_none(),
+        "two runs must stay unlinked: {ambiguous_item}"
+    );
+    let mismatched_item = find(mismatched_event);
+    assert!(
+        mismatched_item.get("run_id").is_none(),
+        "mismatched action must stay unlinked: {mismatched_item}"
+    );
+    let adopted_item = find(adopted_event);
+    assert!(adopted_item.get("run_id").is_none(), "only create/revoke link runs: {adopted_item}");
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn person_filter_excludes_shared_runs_and_temporal_target_guesses() {
+    let (router, pool) = common::router_and_pool().await;
+    let (cookie, actor) =
+        common::authenticated_cookie_and_principal(&router, &pool, "urm-readonly").await;
+    let (source, person) = insert_person_fixture(&pool, "person-shared").await;
+    let (_, other_person) = insert_person_fixture(&pool, "person-shared-other").await;
+    let mine = insert_grant_fixture(&pool, source, person).await;
+    let theirs = insert_grant_fixture(&pool, source, other_person).await;
+
+    let (dedicated_run, dedicated_request) = insert_run_fixture(&pool, actor).await;
+    insert_process_command(&pool, actor, dedicated_request, dedicated_run, "access.grant", &[mine])
+        .await;
+    let dedicated_event =
+        insert_full_event(&pool, Some(actor), "run.decision", "run decision", Some(dedicated_run))
+            .await;
+    let dedicated_download = insert_full_event(
+        &pool,
+        Some(actor),
+        "run.tools.download",
+        "run download",
+        Some(dedicated_run),
+    )
+    .await;
+    let non_run_run_id = insert_full_event(
+        &pool,
+        Some(actor),
+        "secret.create",
+        "secret-with-run-id",
+        Some(dedicated_run),
+    )
+    .await;
+
+    let (two_step_run, two_step_request) = insert_run_fixture(&pool, actor).await;
+    insert_process_command(&pool, actor, two_step_request, two_step_run, "access.grant", &[mine])
+        .await;
+    insert_process_command(
+        &pool,
+        actor,
+        two_step_request,
+        two_step_run,
+        "access.revoke",
+        &[theirs],
+    )
+    .await;
+    let two_step_event = insert_full_event(
+        &pool,
+        Some(actor),
+        "run.decision",
+        "shared commands",
+        Some(two_step_run),
+    )
+    .await;
+
+    let (multi_grant_run, multi_grant_request) = insert_run_fixture(&pool, actor).await;
+    insert_process_command(
+        &pool,
+        actor,
+        multi_grant_request,
+        multi_grant_run,
+        "access.grant",
+        &[mine, theirs],
+    )
+    .await;
+    let multi_grant_event = insert_full_event(
+        &pool,
+        Some(actor),
+        "run.decision",
+        "shared command",
+        Some(multi_grant_run),
+    )
+    .await;
+
+    let temporal_guess = insert_full_event(
+        &pool,
+        Some(actor),
+        "run.cancel_requested",
+        &format!("temporal-{person}"),
+        None,
+    )
+    .await;
+    let person_event =
+        insert_full_event(&pool, Some(actor), "person.retire", &person.to_string(), None).await;
+
+    let (status, body) = get_audit(&router, &cookie, &format!("person_id={person}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let items = body["items"].as_array().unwrap();
+    let ids: Vec<&str> = items.iter().map(|item| item["id"].as_str().unwrap()).collect();
+    for expected in [dedicated_event, dedicated_download, person_event] {
+        assert!(ids.contains(&expected.to_string().as_str()), "missing {expected}: {body}");
+    }
+    for excluded in [non_run_run_id, two_step_event, multi_grant_event, temporal_guess] {
+        assert!(!ids.contains(&excluded.to_string().as_str()), "unexpected {excluded}: {body}");
+    }
+    let dedicated_item =
+        items.iter().find(|item| item["id"] == dedicated_event.to_string()).unwrap();
+    assert_eq!(dedicated_item["run_id"], dedicated_run.to_string(), "{dedicated_item}");
+
+    let (status, other_body) =
+        get_audit(&router, &cookie, &format!("person_id={other_person}")).await;
+    assert_eq!(status, StatusCode::OK, "{other_body}");
+    assert_eq!(
+        other_body["total"], 0,
+        "shared runs must not expose the other person: {other_body}"
+    );
+}
+
+#[tokio::test]
+async fn person_filter_requires_permissions_and_gates_run_data() {
+    let (router, pool) = common::router_and_pool().await;
+    let (admin_cookie, actor) =
+        common::authenticated_cookie_and_principal(&router, &pool, "urm-readonly").await;
+    let (source, person) = insert_person_fixture(&pool, "person-permissions").await;
+    let grant = insert_grant_fixture(&pool, source, person).await;
+    let (run, request) = insert_run_fixture(&pool, actor).await;
+    insert_process_command(&pool, actor, request, run, "access.grant", &[grant]).await;
+    let person_event =
+        insert_full_event(&pool, Some(actor), "person.retire", &person.to_string(), None).await;
+    let grant_event =
+        insert_full_event(&pool, Some(actor), "access.grant.create", &grant.to_string(), None)
+            .await;
+    let run_event =
+        insert_full_event(&pool, Some(actor), "run.decision", "run decision", Some(run)).await;
+
+    let audit_only = cookie_with_permissions(&router, &pool, &["audit.read"]).await;
+    let (status, body) = get_audit(&router, &audit_only, "limit=1").await;
+    assert_eq!(status, StatusCode::OK, "unfiltered listing stays audit.read-only: {body}");
+    let (status, _) = get_audit(&router, &audit_only, &format!("person_id={person}")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "person filter needs people.read and access.read");
+
+    let audit_people =
+        cookie_with_permissions(&router, &pool, &["audit.read", "people.read"]).await;
+    let (status, _) = get_audit(&router, &audit_people, &format!("person_id={person}")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "person filter needs access.read");
+
+    let audit_access =
+        cookie_with_permissions(&router, &pool, &["audit.read", "access.read"]).await;
+    let (status, _) = get_audit(&router, &audit_access, &format!("person_id={person}")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "person filter needs people.read");
+
+    let without_runs =
+        cookie_with_permissions(&router, &pool, &["audit.read", "people.read", "access.read"])
+            .await;
+    let (status, body) = get_audit(&router, &without_runs, &format!("person_id={person}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let items = body["items"].as_array().unwrap();
+    let ids: Vec<&str> = items.iter().map(|item| item["id"].as_str().unwrap()).collect();
+    assert!(ids.contains(&person_event.to_string().as_str()), "{body}");
+    assert!(ids.contains(&grant_event.to_string().as_str()), "{body}");
+    assert!(!ids.contains(&run_event.to_string().as_str()), "run event requires runs.read: {body}");
+    let grant_item = items.iter().find(|item| item["id"] == grant_event.to_string()).unwrap();
+    assert_eq!(grant_item["grant_id"], grant.to_string(), "{grant_item}");
+    assert!(grant_item.get("run_id").is_none(), "run link requires runs.read: {grant_item}");
+
+    let (status, body) = get_audit(&router, &admin_cookie, &format!("person_id={person}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let items = body["items"].as_array().unwrap();
+    let run_item = items.iter().find(|item| item["id"] == run_event.to_string()).unwrap();
+    assert_eq!(run_item["run_id"], run.to_string(), "{run_item}");
+    let grant_item = items.iter().find(|item| item["id"] == grant_event.to_string()).unwrap();
+    assert_eq!(grant_item["run_id"], run.to_string(), "{grant_item}");
+
+    let (status, invalid) = get_audit(&router, &admin_cookie, "person_id=not-a-uuid").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid}");
+}
+
+#[tokio::test]
+async fn person_filter_paginates_the_exact_same_set_as_total() {
+    let (router, pool) = common::router_and_pool().await;
+    let (cookie, actor) =
+        common::authenticated_cookie_and_principal(&router, &pool, "urm-readonly").await;
+    let (source, person) = insert_person_fixture(&pool, "person-pages").await;
+    let grant = insert_grant_fixture(&pool, source, person).await;
+    let base = datetime!(2026-03-01 00:00:00 UTC);
+    let mut expected: Vec<(String, time::OffsetDateTime)> = Vec::new();
+    for index in 0..5 {
+        let (action, target) = if index % 2 == 0 {
+            ("person.retire".to_owned(), person.to_string())
+        } else {
+            ("access.grant.create".to_owned(), grant.to_string())
+        };
+        let occurred_at = base + Duration::from_secs(index);
+        let id = insert_full_event_at(&pool, Some(actor), &action, &target, None, occurred_at)
+            .await
+            .to_string();
+        expected.push((id, occurred_at));
+    }
+    for index in 0..3 {
+        insert_full_event_at(
+            &pool,
+            Some(actor),
+            "person.retire",
+            &format!("{person}-decoy-{index}"),
+            None,
+            base + Duration::from_secs(10 + index),
+        )
+        .await;
+    }
+    expected.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+    let expected_ids: Vec<String> = expected.into_iter().map(|(id, _)| id).collect();
+
+    let mut seen = Vec::new();
+    for (offset, expected_len) in [(0, 2), (2, 2), (4, 1)] {
+        let (status, body) =
+            get_audit(&router, &cookie, &format!("person_id={person}&limit=2&offset={offset}"))
+                .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["total"], 5, "total counts the filtered set, not the whole trail: {body}");
+        let items = body["items"].as_array().unwrap();
+        assert_eq!(items.len(), expected_len, "{body}");
+        seen.extend(items.iter().map(|item| item["id"].as_str().unwrap().to_owned()));
+    }
+    assert_eq!(seen, expected_ids);
+}

@@ -42,6 +42,8 @@ vi.mock('@/api', (importOriginal) =>
   createApiMock(importOriginal, {
     reportDeadAccounts: vi.fn().mockResolvedValue({ items: [], total: 0 }),
     reportAccessGrants: vi.fn(),
+    listGrants: vi.fn().mockResolvedValue([]),
+    listAuditEvents: vi.fn().mockResolvedValue({ items: [], total: 0 }),
     listRuns: vi.fn().mockResolvedValue({ items: [], total: 0, limit: 40, offset: 0 }),
     getPerson: vi.fn().mockResolvedValue({
       id: 'person',
@@ -58,6 +60,8 @@ vi.mock('@/api', (importOriginal) =>
 describe('overview grant risk card', () => {
   beforeEach(async () => {
     const { api } = await import('@/api');
+    vi.mocked(api.listGrants).mockResolvedValue([]);
+    vi.mocked(api.listAuditEvents).mockResolvedValue({ items: [], total: 0 });
     vi.mocked(api.reportAccessGrants).mockImplementation((query) =>
       Promise.resolve(
         query.state === 'approaching' ? { items: [grant], total: 1 } : { items: [], total: 0 },
@@ -73,6 +77,55 @@ describe('overview grant risk card', () => {
       '/people/$id',
     );
     expect(screen.queryByText('Принять меры')).not.toBeInTheDocument();
+  });
+
+  it('shows the at-risk person history from canonical grants and person events', async () => {
+    const { api } = await import('@/api');
+    vi.mocked(api.listGrants).mockResolvedValue([
+      {
+        id: 'grant-1',
+        person_id: grant.person_id,
+        account_id: grant.account_id,
+        account_locator_dn: grant.account_locator_dn,
+        group_id: grant.group_id,
+        group_external_id: grant.group_external_id,
+        group_locator_dn: grant.group_locator_dn,
+        source_id: grant.source_id,
+        source_name: grant.source_name,
+        source_allows_writes: true,
+        ownership: 'urm',
+        write_in_flight: false,
+        granted_at: '2026-09-20T12:00:00Z',
+        granted_by: { id: 'principal', subject: 'admin', display_name: 'Анна Админ' },
+        expires_at: '2026-10-01T12:00:00Z',
+        notice_policy: NOTICE_POLICY,
+        state: 'active',
+        apply_state: 'applied',
+        applied_at: '2026-09-20T12:05:00Z',
+        apply_error: null,
+        revoked_at: null,
+        revoke_reason: null,
+        membership_removed_at: null,
+        remove_error: null,
+      },
+    ]);
+    vi.mocked(api.listAuditEvents).mockResolvedValue({
+      items: [
+        {
+          id: 'event-person',
+          action: 'person.retire',
+          target: grant.person_id,
+          occurred_at: '2026-10-04T12:00:00Z',
+          actor: null,
+        },
+      ],
+      total: 1,
+    });
+    renderRoutePage(RouteModule);
+    const history = await screen.findByRole('region', { name: 'История' });
+    expect(await within(history).findByText('Анна Админ')).toBeVisible();
+    expect(await within(history).findByText('Увольнение')).toBeVisible();
+    expect(api.listAuditEvents).toHaveBeenCalledTimes(1);
   });
 
   it('renders a risk without exposing directory locators', async () => {

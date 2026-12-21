@@ -51,7 +51,37 @@ Access actions observe the target relationship; no automatic undo is promised
 for a grant that might have existed already. External permissions and source
 write settings still apply.
 
+For AD groups, use [Grant access on a person](access.md). This requires a
+synced account and a writable group. OpenLDAP membership writes using
+reusable DNs are not safe and are refused. Do not substitute direct LDAP writes.
+
 ## Keycloak
+
+### Granting access from a person’s card
+
+Enable `sync_memberships` on the source. The service account needs full visibility of users, groups and direct memberships in the realm. To grant access, enable `allow_writes` and list the UUIDs of dedicated groups in `managed_group_ids`. Sync the source and verify the existing user in People.
+
+A manual sync request does not start an import while sync is disabled. Service accounts and usernames starting with `service-account-` are excluded from People.
+
+Only list groups whose memberships are managed exclusively by the URM registry. Keycloak returns the same response for a new membership and an existing one. If other writers can change the same groups, leave them off the list. Revoke active managed grants before removing a group from the list.
+
+Delegate specific groups and accounts to the operator as described in [Grant access](access.md). The operator selects groups by name, sets a shared expiry and confirms once. Direct Keycloak administration requires separate permissions. Do not use direct join or leave operations for dedicated groups.
+
+### Onboarding and offboarding
+
+- **Onboarding** (`keycloak-onboarding`). Choose a synced Keycloak source and enter a new username, email, first name and last name. Select one or two managed groups by name from the same source; changing the source clears the selection. Set a shared expiry. URM creates a disabled account, resolves it in the registry by the ID returned by Keycloak and grants access through `access.grant`. Only after the grants succeed does URM enable the account. The process does not set a password.
+- **Offboarding** (`keycloak-offboarding`). Sync the source with `sync_memberships` enabled, open the person's card and choose **Start a process**. Select or confirm the person, account and Keycloak source. Check the person, login and source before confirming. No group IDs are needed.
+
+URM disables the selected account, ends its sessions and uses `access.revoke` to revoke **all managed grants for this person across all sources**, including onboarding grants. Roles and direct memberships outside the registry remain intact, including direct memberships from earlier onboarding revisions. Use `keycloak-group-membership` and `keycloak-realm-role` separately for unmanaged groups and roles.
+
+Both processes require `allow_writes`, `sync_memberships`, `runs.start`, `access.manage` and `sources.manage`. For onboarding, authorize user creation, the chosen group grants and `user/access.grant` on this source's user collection: the new user ID is not known in advance. Offboarding requires `people.read` and revocation permissions for each group and referenced account. In History (`people.read`, `access.read`; `audit.read` for Events), check for confirmed membership removal, not just the revocation request time.
+
+If a step fails, earlier changes remain in place. Check Runs and the account in Keycloak before continuing. Do not repeat onboarding for an account that already exists.
+
+In Processes, search for `keycloak-group-membership` or `keycloak-realm-role`.
+Choose the source, username and group ID or role name. Check the resolved user
+ID and requested action before confirming. This changes direct Keycloak
+membership, not a time-bound AD group assignment.
 
 Create a confidential client in the target realm with service accounts enabled,
 give it only the required administrative permissions, store its client secret

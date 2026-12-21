@@ -58,9 +58,10 @@ describe('approved product navigation', () => {
     expect(canOpenSection(reports, () => false)).toBe(false);
   });
 
-  it('opens settings for every authenticated principal', () => {
+  it('gates settings behind settings.manage', () => {
     const settings = navigation.find((item) => item.to === '/settings');
     if (!settings) throw new Error('Settings section missing');
-    expect(canOpenSection(settings, () => false)).toBe(true);
+    expect(canOpenSection(settings, () => false)).toBe(false);
+    expect(canOpenSection(settings, (permission) => permission === 'settings.manage')).toBe(true);
   });
 });

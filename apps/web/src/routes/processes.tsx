@@ -4,12 +4,12 @@ import { createFileRoute, Link, Outlet, useNavigate, useRouterState } from '@tan
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { toast } from 'sonner';
-import { Copy, Eye, EyeOff, Plus, Search, X } from 'lucide-react';
+import { Copy, Eye, EyeOff, Pencil, Play, Plus, Search, X } from 'lucide-react';
 import { api, type ApiError, ApiValidationError, type TemplateListItem } from '@/api';
 import { AppShell } from '@/components/urm/app-shell';
 import { createStarterNode } from '@/components/urm/canvas/model/editor-state';
-import { ListTabs } from '@/components/urm/list-controls';
 import { DataTable, type DataColumn } from '@/components/urm/data-table';
+import { RowActionBar, type RowInlineAction } from '@/components/urm/row-actions';
 import { Panel, Pill, FormActions } from '@/components/urm/primitives';
 import { EmptyState, NoPermission, QueryBoundary } from '@/components/urm/states';
 import { CatalogTabs } from '@/components/forms/catalog-tabs';
@@ -106,7 +106,6 @@ function ProcessesRoute() {
 
 function buildTemplateColumns({
   t,
-  section,
   hiddenNames,
   canStartRun,
   canPublish,
@@ -118,7 +117,6 @@ function buildTemplateColumns({
   onEdit,
 }: Readonly<{
   t: ReturnType<typeof useText>;
-  section: string;
   hiddenNames: ReadonlySet<string>;
   canStartRun: boolean;
   canPublish: boolean;
@@ -136,15 +134,27 @@ function buildTemplateColumns({
       required: true,
       getFilterValue: (template) => template.display_title,
       filter: { kind: 'text' },
-      cell: (template) => (
-        <Link
-          to="/processes/$name"
-          params={{ name: template.name }}
-          className="font-medium hover:underline"
-        >
-          {template.display_title}
-        </Link>
-      ),
+      cell: (template) =>
+        canPublish ? (
+          <Link
+            to="/processes/$name"
+            params={{ name: template.name }}
+            className="font-medium hover:underline"
+          >
+            {template.display_title}
+          </Link>
+        ) : (
+          <Button
+            type="button"
+            variant="link"
+            className="h-auto whitespace-normal p-0 text-left"
+            onClick={() => {
+              onRun(template.name);
+            }}
+          >
+            {template.display_title}
+          </Button>
+        ),
     },
     {
       id: 'slug',
@@ -188,34 +198,15 @@ function buildTemplateColumns({
     {
       id: 'updated',
       header: t('attrChangedAt'),
-      defaultHidden: section === 'library',
       getFilterValue: (template) => template.updated_at,
       filter: { kind: 'date' },
       cell: (template) => formatDateTime(template.updated_at),
     },
-    ...(section === 'library'
-      ? [
-          {
-            id: 'visibility',
-            header: t('tableVisibility'),
-            getFilterValue: (template: TemplateListItem) =>
-              hiddenNames.has(template.name) ? 'hidden' : 'available',
-            filter: {
-              kind: 'select' as const,
-              options: [
-                { value: 'available', label: t('processAvailable') },
-                { value: 'hidden', label: t('processHidden') },
-              ],
-            },
-            cell: (template: TemplateListItem) =>
-              hiddenNames.has(template.name) ? t('processHidden') : t('processAvailable'),
-          },
-        ]
-      : []),
     {
       id: 'actions',
       header: t('tableActions'),
       required: true,
+      className: 'w-px whitespace-nowrap text-right',
       cell: (template) => (
         <TemplateRowActions
           template={template}
@@ -260,108 +251,71 @@ function TemplateRowActions({
   onEdit: (name: string) => void;
   t: ReturnType<typeof useText>;
 }>) {
-  return (
-    <div className="flex flex-wrap gap-2">
-      {canStartRun ? (
-        <Button
-          size="sm"
-          disabled={!template.published}
-          onClick={() => {
-            onRun(template.name);
-          }}
-        >
-          {t('processRun')}
-        </Button>
-      ) : null}
-      {templatePublishAction({
-        template,
-        hidden,
-        preparing,
-        editPending,
-        canPublish,
-        onCopy,
-        onToggleHidden,
-        onEdit,
-        t,
-      })}
-    </div>
-  );
-}
+  const inline: RowInlineAction[] = [];
 
-/** System templates are copied or hidden; own templates open the editor, queuing a draft first. */
-function templatePublishAction({
-  template,
-  hidden,
-  preparing,
-  editPending,
-  canPublish,
-  onCopy,
-  onToggleHidden,
-  onEdit,
-  t,
-}: Readonly<{
-  template: TemplateListItem;
-  hidden: boolean;
-  preparing: boolean;
-  editPending: boolean;
-  canPublish: boolean;
-  onCopy: (name: string) => void;
-  onToggleHidden: (name: string) => void;
-  onEdit: (name: string) => void;
-  t: ReturnType<typeof useText>;
-}>) {
-  if (!canPublish) return null;
-  if (template.is_system) {
-    return (
-      <>
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => {
+  if (canStartRun) {
+    inline.push({
+      id: 'run',
+      label: t('processRun'),
+      icon: <Play className="size-4" aria-hidden="true" />,
+      tone: 'primary',
+      disabled: !template.published,
+      onSelect: () => {
+        onRun(template.name);
+      },
+    });
+  }
+
+  if (canPublish) {
+    if (template.is_system) {
+      inline.push(
+        {
+          id: 'copy',
+          label: t('processesCopy'),
+          icon: <Copy className="size-4" aria-hidden="true" />,
+          onSelect: () => {
             onCopy(template.name);
-          }}
-        >
-          <Copy className="size-3" aria-hidden="true" />
-          {t('processesCopy')}
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => {
-            onToggleHidden(template.name);
-          }}
-        >
-          {hidden ? (
-            <Eye className="size-3" aria-hidden="true" />
+          },
+        },
+        {
+          id: 'visibility',
+          label: hidden ? t('processesRestoreAction') : t('processesHideAction'),
+          icon: hidden ? (
+            <Eye className="size-4" aria-hidden="true" />
           ) : (
-            <EyeOff className="size-3" aria-hidden="true" />
-          )}
-          {hidden ? t('processesRestoreAction') : t('processesHideAction')}
-        </Button>
-      </>
-    );
-  }
-  if (template.published) {
-    return (
-      <Button
-        size="sm"
-        variant="outline"
-        disabled={editPending}
-        aria-busy={preparing}
-        onClick={() => {
+            <EyeOff className="size-4" aria-hidden="true" />
+          ),
+          onSelect: () => {
+            onToggleHidden(template.name);
+          },
+        },
+      );
+    } else if (template.published) {
+      inline.push({
+        id: 'edit',
+        label: t(preparing ? 'processesPreparingDraft' : 'processesEdit'),
+        icon: <Pencil className="size-4" aria-hidden="true" />,
+        disabled: editPending,
+        busy: preparing,
+        onSelect: () => {
           onEdit(template.name);
-        }}
-      >
-        {t(preparing ? 'processesPreparingDraft' : 'processesEdit')}
-      </Button>
-    );
+        },
+      });
+    } else {
+      inline.push({
+        id: 'edit',
+        label: t('processesEdit'),
+        icon: <Pencil className="size-4" aria-hidden="true" />,
+        link: <Link to="/processes/$name" params={{ name: template.name }} />,
+      });
+    }
   }
+
   return (
-    <Button asChild size="sm" variant="outline">
-      <Link to="/processes/$name" params={{ name: template.name }}>
-        {t('processesEdit')}
-      </Link>
-    </Button>
+    <RowActionBar
+      menuLabel={t('entityActions', { name: template.display_title })}
+      inline={inline}
+    />
   );
 }
 
@@ -375,7 +329,6 @@ function ProcessesPage() {
   const [launchName, setLaunchName] = useState<string | null>(null);
   const [launchOpen, setLaunchOpen] = useState(false);
   const [name, setName] = useState('');
-  const [activeTab, setActiveTab] = useState<'active' | 'library'>('active');
   const [search, setSearch] = useState('');
   const [hiddenNames, setHiddenNames] = useState<Set<string>>(() => readHiddenTemplates());
   const [showHidden, setShowHidden] = useState(false);
@@ -418,10 +371,12 @@ function ProcessesPage() {
     edges: [],
   };
 
+  const canPublish = can('templates.publish');
+  const canStart = can('runs.start');
   const templates = useQuery({
-    queryKey: ['templates'],
-    queryFn: () => api.listTemplates(),
-    enabled: can('templates.publish'),
+    queryKey: canPublish ? ['templates'] : ['templates', { published_only: true }],
+    queryFn: () => (canPublish ? api.listTemplates() : api.listTemplates({ published_only: true })),
+    enabled: canPublish || canStart,
   });
 
   const navigate = useNavigate();
@@ -469,44 +424,10 @@ function ProcessesPage() {
     },
   });
 
-  const processTable = (items: TemplateListItem[], section: string, label: string) => (
-    <DataTable
-      key={section}
-      id={`processes.${section}`}
-      label={label}
-      data={items}
-      rowKey={(template) => template.name}
-      columns={buildTemplateColumns({
-        t,
-        section,
-        hiddenNames,
-        canStartRun: can('runs.start'),
-        canPublish: can('templates.publish'),
-        editPending: edit.isPending,
-        editVariables: edit.variables,
-        onRun: (name) => {
-          setLaunchName(name);
-          setLaunchOpen(true);
-        },
-        onCopy: (name) => {
-          setCopyFrom(name);
-          setName('');
-          setCreateOpen(true);
-        },
-        onToggleHidden: (name) => {
-          toggleHidden(name);
-        },
-        onEdit: (name) => {
-          edit.mutate(name);
-        },
-      })}
-    />
-  );
-
-  if (!can('templates.publish')) {
+  if (!canPublish && !canStart) {
     return (
       <AppShell title={title}>
-        <NoPermission permission="templates.publish" />
+        <NoPermission permission="runs.start" />
       </AppShell>
     );
   }
@@ -529,7 +450,7 @@ function ProcessesPage() {
         ) : null
       }
     >
-      <CatalogTabs />
+      {canPublish && <CatalogTabs />}
       {edit.isError ? (
         <p role="alert" className="text-sm text-danger mb-3">
           {t('processesEditFailed')}
@@ -537,122 +458,114 @@ function ProcessesPage() {
       ) : null}
 
       <QueryBoundary query={templates} rows={5}>
-        {(items) => {
+        {(catalog) => {
+          const items = canPublish
+            ? catalog
+            : catalog.filter((item) => item.published && !item.resource_context);
           if (items.length === 0) {
             return <EmptyState title={t('processesEmptyTitle')} hint={t('processesEmptyHint')} />;
           }
 
           const hiddenCount = items.filter(
-            (item) => item.is_system && hiddenNames.has(item.name),
+            (item) => canPublish && item.is_system && hiddenNames.has(item.name),
           ).length;
 
-          const matchesFilter = (item: TemplateListItem, tab: 'active' | 'library') => {
-            if (tab === 'library') {
-              if (!item.is_system) return false;
-            } else if (item.is_system && hiddenNames.has(item.name) && !showHidden) {
-              return false;
-            }
-
-            if (search.trim()) {
-              const q = search.trim().toLowerCase();
+          const query = search.trim().toLowerCase();
+          const filtered = items
+            .filter((item) => {
+              if (canPublish && item.is_system && hiddenNames.has(item.name) && !showHidden)
+                return false;
+              if (!query) return true;
               return (
-                item.name.toLowerCase().includes(q) || item.display_title.toLowerCase().includes(q)
+                item.name.toLowerCase().includes(query) ||
+                item.display_title.toLowerCase().includes(query)
               );
-            }
-
-            return true;
-          };
-
-          const ownFiltered = items.filter((t) => !t.is_system && matchesFilter(t, 'active'));
-          const systemFiltered = items.filter((t) => t.is_system && matchesFilter(t, 'active'));
-          const libraryFiltered = items.filter((t) => t.is_system && matchesFilter(t, 'library'));
+            })
+            .sort((left, right) => Number(left.is_system) - Number(right.is_system));
 
           return (
-            <div className="flex flex-col gap-5">
-              {/* Top View Selector & Show Hidden Toggle */}
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-2">
-                <ListTabs
-                  value={activeTab}
-                  onChange={setActiveTab}
-                  items={[
-                    { value: 'active', label: t('processesTabActive') },
-                    { value: 'library', label: t('processesTabLibrary') },
-                  ]}
-                  className="mb-0"
-                />
-
-                {activeTab === 'active' && hiddenCount > 0 ? (
-                  <Button
-                    type="button"
-                    variant={showHidden ? 'secondary' : 'ghost'}
-                    size="sm"
-                    className="h-8 gap-1.5 text-xs text-muted-foreground hover:text-foreground"
-                    onClick={() => {
-                      setShowHidden(!showHidden);
-                    }}
-                  >
-                    {showHidden ? <Eye className="size-3.5" /> : <EyeOff className="size-3.5" />}
-                    <span>{t('processesShowHidden', { count: hiddenCount })}</span>
-                  </Button>
-                ) : null}
-              </div>
-
-              {/* Global search spans both collections; column facets live in the table headers. */}
-              <div className="flex flex-wrap items-center justify-end gap-3">
-                <div className="relative min-w-0 flex-1 max-w-xs">
-                  <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-                  <Input
-                    value={search}
-                    onChange={(e) => {
-                      setSearch(e.target.value);
-                    }}
-                    placeholder={t('processesSearchPlaceholder')}
-                    className="h-8 pl-8 pr-7 text-xs"
-                  />
-                  {search ? (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="absolute right-0.5 top-1/2 size-6 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                      onClick={() => {
-                        setSearch('');
-                      }}
-                    >
-                      <X className="size-3" />
-                    </Button>
-                  ) : null}
-                </div>
-              </div>
-
-              {activeTab === 'library' ? (
-                <section aria-labelledby="system-library" className="space-y-3">
-                  <h2 id="system-library" className="text-sm font-semibold">
-                    {t('processesTabLibrary')}
-                  </h2>
-                  <Panel>
-                    {processTable(libraryFiltered, 'library', t('processesTabLibrary'))}
-                  </Panel>
-                </section>
-              ) : (
-                <div className="space-y-6">
-                  <section aria-labelledby="own-processes" className="space-y-3">
-                    <h2 id="own-processes" className="text-sm font-semibold">
-                      {t('processesOwnTitle')}
-                    </h2>
-                    <Panel>{processTable(ownFiltered, 'own', t('processesOwnTitle'))}</Panel>
-                  </section>
-                  <section aria-labelledby="system-processes" className="space-y-3">
-                    <h2 id="system-processes" className="text-sm font-semibold">
-                      {t('processesSystemTitle')}
-                    </h2>
-                    <Panel>
-                      {processTable(systemFiltered, 'system', t('processesSystemTitle'))}
-                    </Panel>
-                  </section>
-                </div>
-              )}
-            </div>
+            <Panel>
+              <DataTable
+                id="processes"
+                label={title}
+                data={filtered}
+                rowKey={(template) => template.name}
+                columns={buildTemplateColumns({
+                  t,
+                  hiddenNames,
+                  canStartRun: can('runs.start'),
+                  canPublish: can('templates.publish'),
+                  editPending: edit.isPending,
+                  editVariables: edit.variables,
+                  onRun: (templateName) => {
+                    setLaunchName(templateName);
+                    setLaunchOpen(true);
+                  },
+                  onCopy: (templateName) => {
+                    setCopyFrom(templateName);
+                    setName('');
+                    setCreateOpen(true);
+                  },
+                  onToggleHidden: (templateName) => {
+                    toggleHidden(templateName);
+                  },
+                  onEdit: (templateName) => {
+                    edit.mutate(templateName);
+                  },
+                })}
+                toolbar={
+                  <>
+                    <div className="relative w-full min-w-0 sm:w-72">
+                      <Search
+                        className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                      <Input
+                        value={search}
+                        onChange={(e) => {
+                          setSearch(e.target.value);
+                        }}
+                        placeholder={t('processesSearchPlaceholder')}
+                        aria-label={t('processesSearchPlaceholder')}
+                        className="h-9 pl-9 pr-8"
+                      />
+                      {search ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          aria-label={t('clearSearch')}
+                          className="absolute right-1 top-1/2 size-7 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                          onClick={() => {
+                            setSearch('');
+                          }}
+                        >
+                          <X className="size-3.5" aria-hidden="true" />
+                        </Button>
+                      ) : null}
+                    </div>
+                    {hiddenCount > 0 ? (
+                      <Button
+                        type="button"
+                        variant={showHidden ? 'secondary' : 'ghost'}
+                        size="sm"
+                        className="gap-1.5 text-xs text-muted-foreground hover:text-foreground"
+                        onClick={() => {
+                          setShowHidden(!showHidden);
+                        }}
+                      >
+                        {showHidden ? (
+                          <Eye className="size-3.5" aria-hidden="true" />
+                        ) : (
+                          <EyeOff className="size-3.5" aria-hidden="true" />
+                        )}
+                        <span>{t('processesShowHidden', { count: hiddenCount })}</span>
+                      </Button>
+                    ) : null}
+                  </>
+                }
+              />
+            </Panel>
           );
         }}
       </QueryBoundary>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ProcessBody, Violation } from '@/api';
-import { indexViolations, parseViolationPath } from './diagnostics';
+import { graphViolationLabel, indexViolations, parseViolationPath } from './diagnostics';
 
 const body: ProcessBody = {
   schema_version: 1,
@@ -19,6 +19,23 @@ const body: ProcessBody = {
 function violation(partial: Partial<Violation>): Violation {
   return { node_id: null, code: 'code', path: '/', message: 'message', ...partial };
 }
+
+describe('graphViolationLabel', () => {
+  it('localizes local validator and API codes without exposing raw messages', () => {
+    expect(graphViolationLabel('graph.unreachable', 'ru')).toBe(
+      'Блок не соединён со стартом. Добавьте входящую связь.',
+    );
+    expect(graphViolationLabel('graph.start_missing', 'en')).toBe(
+      'Choose an existing block as the start.',
+    );
+    expect(graphViolationLabel('node.missing_action', 'ru')).toBe(
+      'Действие недоступно. Выберите действие из каталога.',
+    );
+    expect(graphViolationLabel('expression_syntax', 'ru')).toBe(
+      'Проверьте выражение: оно пустое или содержит ошибку.',
+    );
+  });
+});
 
 describe('parseViolationPath', () => {
   it('maps a node field pointer to index and lossless relative pointer', () => {

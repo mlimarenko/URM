@@ -376,12 +376,36 @@ async def test_resolution_endpoint_accepts_receipt_that_matches_selector(kind: s
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["idp.keycloak", "mail.stalwart"])
+async def test_resolution_rejects_sources_without_directory_sync(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    source = SourceRecord(id=_SOURCE, name="unavailable", kind=kind)
+    monkeypatch.setattr(
+        AccessAccountResolutionEndpoint, "resolve", AsyncMock(return_value=_result())
+    )
+    monkeypatch.setattr(access_resolution, "list_sources", AsyncMock(return_value=[source]))
+    snapshot = AsyncMock()
+    monkeypatch.setattr(access_resolution, "read_directory_snapshot", snapshot)
+    command = access_resolution.ProcessAccountResolution(
+        _endpoint(), ActionContext(secret_resolver=AsyncMock())
+    )
+    with pytest.raises(ApplicationError) as refusal:
+        await command(_INPUTS)
+    assert refusal.value.type == "ResolutionSourceUnavailable"
+    snapshot.assert_not_called()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("present", [False, True])
+@pytest.mark.parametrize("kind", ["directory.ldap", "idp.keycloak"])
 async def test_preflight_precedes_source_read_and_rechecks_before_sole_ingest(
     monkeypatch: pytest.MonkeyPatch,
     present: bool,
+    kind: str,
 ) -> None:
     order: list[str] = []
+    config = {"sync_memberships": True} if kind == "idp.keycloak" else {"host": "pinned"}
     ctx = ActionContext(secret_resolver=AsyncMock())
     sequence = [_result(True)] if present else [_result(), _result(), _result(True)]
 
@@ -397,15 +421,14 @@ async def test_preflight_precedes_source_read_and_rechecks_before_sole_ingest(
         # Name reuse must never select a different UUID's configuration.
         return [
             SourceRecord(id=_ACCOUNT, name="directory", kind="directory.ldap", config={}),
-            SourceRecord(
-                id=_SOURCE, name="renamed", kind="directory.ldap", config={"host": "pinned"}
-            ),
+            SourceRecord(id=_SOURCE, name="renamed", kind=kind, config=config),
         ]
 
     async def snapshot(actual_ctx: ActionContext, source: SourceRecord) -> SyncBatch:
         assert actual_ctx is ctx
         assert source.id == _SOURCE
-        assert source.config == {"host": "pinned"}
+        assert source.kind == kind
+        assert source.config == config
         order.append("snapshot")
         return SyncBatch.model_validate(
             {

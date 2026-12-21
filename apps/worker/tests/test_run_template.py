@@ -104,6 +104,19 @@ _SAAS_TEMPLATES = frozenset(
 #: отсортированный набор имён действий, которые эти узлы называют.
 
 _CATALOG: dict[str, tuple[str, list[str], list[tuple[str, str | None]], list[str]]] = {
+    "ad-offboarding": (
+        "resolve",
+        ["resolve", "confirm", "plan_disable", "revoke_access", "execute_disable"],
+        [
+            ("resolve", "confirm"),
+            ("confirm", "plan_disable"),
+            ("confirm", None),
+            ("plan_disable", "revoke_access"),
+            ("revoke_access", "execute_disable"),
+            ("execute_disable", None),
+        ],
+        ["access.resolve_account", "access.revoke", "resource.execute", "resource.plan"],
+    ),
     "access-yandex-cloud": (
         "choose_operation",
         ["choose_operation", "grant_role", "revoke_role"],
@@ -291,6 +304,52 @@ _CATALOG.update(
             ["plan_create", "create_user"],
             [("plan_create", "create_user"), ("create_user", None)],
             ["resource.execute", "resource.plan"],
+        ),
+        "keycloak-onboarding": (
+            "plan_create",
+            [
+                "plan_create",
+                "create_user",
+                "resolve_account",
+                "grant_access",
+                "grant_second",
+                "enable_user",
+            ],
+            [
+                ("plan_create", "create_user"),
+                ("create_user", "resolve_account"),
+                ("resolve_account", "grant_access"),
+                ("grant_access", "grant_second"),
+                ("grant_access", "enable_user"),
+                ("grant_second", "enable_user"),
+                ("enable_user", None),
+            ],
+            [
+                "access.grant",
+                "access.grant",
+                "access.resolve_account",
+                "keycloak.set_user_enabled",
+                "resource.execute",
+                "resource.plan",
+            ],
+        ),
+        "keycloak-offboarding": (
+            "resolve",
+            ["resolve", "confirm", "disable_user", "logout_sessions", "revoke_access"],
+            [
+                ("resolve", "confirm"),
+                ("confirm", "disable_user"),
+                ("confirm", None),
+                ("disable_user", "logout_sessions"),
+                ("logout_sessions", "revoke_access"),
+                ("revoke_access", None),
+            ],
+            [
+                "access.resolve_account",
+                "access.revoke",
+                "keycloak.logout_sessions",
+                "keycloak.set_user_enabled",
+            ],
         ),
         "keycloak-user-update": (
             "find_user",
@@ -2008,6 +2067,81 @@ def test_catalog_actions_are_registered() -> None:
     )
 
 
+#: Полные наборы значений срочных форм запуска — без ``expires_at``.
+_STOCK_TIME_BOUND_VARIABLES: dict[str, dict[str, Any]] = {
+    "access-grant": {
+        "person_id": _CATALOG_FORM["person_id"],
+        "account_id": _CATALOG_FORM["account_id"],
+        "group_id": _CATALOG_FORM["group_id"],
+    },
+    "access-adopt": {
+        "person_id": _CATALOG_FORM["person_id"],
+        "account_id": _CATALOG_FORM["account_id"],
+        "group_id": _CATALOG_FORM["group_id"],
+        "accept_management": True,
+    },
+    "onboarding": {
+        "directory_source": catalog_source_id("corp-directory"),
+        "given_name": "Jane",
+        "surname": "Doe",
+        "login": "jdoe",
+        "mail_domain": "urm.qa",
+        "mail": "jdoe@example.test",
+        "create_mailbox": True,
+        "initial_password": "secret://test-onboarding-password",
+        "group_id": _CATALOG_FORM["group_id"],
+        "mail_source": catalog_source_id("corp-mail"),
+        "notify_source": catalog_source_id("corp-smtp"),
+    },
+    "keycloak-onboarding": {
+        "source": catalog_source_id("corp-keycloak"),
+        "username": _CATALOG_FORM["username"],
+        "email": _CATALOG_FORM["email"],
+        "first_name": _CATALOG_FORM["first_name"],
+        "last_name": _CATALOG_FORM["last_name"],
+        "group_id": _CATALOG_FORM["group_id"],
+    },
+}
+
+
+@pytest.mark.parametrize("name", sorted(_STOCK_TIME_BOUND_VARIABLES))
+def test_stock_grant_intake_rejects_omitted_expiry(name: str) -> None:
+    """Заявка без срока отвергается гейтом запуска, а не падает в узле.
+
+    Формы требуют ``expires_at``: без него ``validate_launch_variables``
+    завершает заявку отказом, и узлу не остаётся неопределённого поля.
+    Конечный срок тот же гейт пропускает без подстановок; фактическое действие
+    доказывает ``test_catalog_templates_execute_through_the_interpreter``.
+    """
+    graph = load_template(name)
+    manifest = manifest_from_registered(graph)
+    variables = _STOCK_TIME_BOUND_VARIABLES[name]
+    request = TemplateRunRequest(
+        id=f"run-{name}",
+        template_name=name,
+        template_revision=1,
+        body=json.loads((CATALOG_DIR / f"{name}.json").read_bytes()),
+        variables=variables,
+        install_vars={},
+        execution_manifest=manifest,
+    )
+
+    with pytest.raises(template_activities.SnapshotUnavailableError):
+        template_activities.validate_launch_variables(request, graph)
+
+    accepted = TemplateRunRequest(
+        id=f"run-{name}-finite",
+        template_name=name,
+        template_revision=1,
+        body=request.body,
+        variables={**variables, "expires_at": _CATALOG_FORM["expires_at"]},
+        install_vars={},
+        execution_manifest=manifest,
+    )
+    resolved = template_activities.validate_launch_variables(accepted, graph)
+    assert resolved["expires_at"] == _CATALOG_FORM["expires_at"]
+
+
 #: Узлы действий Keycloak при подтверждённой форме и ``operation=grant``,
 #: ``enabled=True``: ветки выбирает запуск, а не порядок массива узлов.
 _KEYCLOAK_DEFAULT_ORDER = {
@@ -2015,10 +2149,19 @@ _KEYCLOAK_DEFAULT_ORDER = {
     "keycloak-user-state": ["find_user", "set_enabled"],
     "keycloak-group-membership": ["find_user", "join_group"],
     "keycloak-realm-role": ["find_user", "grant_role"],
+    "keycloak-onboarding": [
+        "plan_create",
+        "create_user",
+        "resolve_account",
+        "grant_access",
+        "enable_user",
+    ],
+    "keycloak-offboarding": ["resolve", "disable_user", "logout_sessions", "revoke_access"],
 }
 
 
 _KEYCLOAK_SOURCE_UUID = catalog_source_id("corp-keycloak")
+_KEYCLOAK_EXTERNAL_UUID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 _RESOURCE_OPERATION_UUID = "11111111-1111-4111-8111-111111111111"
 _DIRECTORY_EXTERNAL_UUID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 _ONBOARDING_FORM = {**_CATALOG_FORM, "initial_password": "secret://test-onboarding-password"}
@@ -2364,6 +2507,248 @@ def test_directory_rename_catalog_binding() -> None:
         validate_resource_intent(provider.resources, mistyped_intent)
 
 
+def test_ad_offboarding_catalog_binding() -> None:  # noqa: PLR0915 - one template binding
+    """AD-увольнение сверяет account registry, затем планирует observed_write."""
+    graph = load_template("ad-offboarding")
+    template_activities.build_snapshot(
+        graph,
+        template_run_request_id="ad-offboarding-binding",
+        execution_manifest=manifest_from_registered(graph),
+    )
+    assert graph.start == "resolve"
+    assert graph.launch_form is not None
+    assert graph.launch_form.kind == "inline"
+    schema = LaunchFormSchema.model_validate(graph.launch_form.schema_)
+    assert schema.required == ["person_id", "account_id", "source"]
+    properties = graph.launch_form.schema_["properties"]
+    assert properties["person_id"]["format"] == "urm-person-id"
+    assert properties["account_id"]["format"] == "urm-account-id"
+    assert properties["source"]["x-urm-source-kind"] == "directory.ldap"
+
+    form_source = catalog_source_id("corp-directory")
+    resolved_person = "88888888-8888-4888-8888-888888888888"
+    resolved_account = "77777777-7777-4777-8777-777777777777"
+    resolved_source = "99999999-9999-4999-8999-999999999999"
+    resolved = {
+        "person_id": resolved_person,
+        "account_id": resolved_account,
+        "source_id": resolved_source,
+        "external_id": _DIRECTORY_EXTERNAL_UUID,
+    }
+    nodes = {node.id: node for node in graph.nodes if isinstance(node, ActionNode)}
+    engine = ExpressionEngine(salt="run")
+    context: dict[str, Any] = {
+        "form": {
+            "person_id": _CATALOG_FORM["person_id"],
+            "account_id": _CATALOG_FORM["account_id"],
+            "source": form_source,
+        },
+        "steps": {
+            "resolve": {"output": resolved},
+            "plan_disable": {"output": {"operation_id": _RESOURCE_OPERATION_UUID}},
+        },
+    }
+    selector = engine.render(nodes["resolve"].inputs, context)
+    assert selector == {
+        "selector": {
+            "kind": "registry",
+            "account_id": _CATALOG_FORM["account_id"],
+            "person_id": _CATALOG_FORM["person_id"],
+            "source_id": form_source,
+        }
+    }
+    find_action("access.resolve_account").inputs.model_validate(selector)
+    assert engine.render(nodes["revoke_access"].inputs, context) == {
+        "person_id": resolved_person,
+        "scope": "person",
+    }
+    find_action("access.revoke").inputs.model_validate(
+        engine.render(nodes["revoke_access"].inputs, context)
+    )
+    intent = ResourceOperationIntent.model_validate(
+        engine.render(nodes["plan_disable"].inputs, context)
+    )
+    provider = next(item for item in load_manifest().providers if item.kind == "directory.ldap")
+    assert provider.resources is not None
+    operation = validate_resource_intent(provider.resources, intent)
+    assert operation.name == "disable_observed"
+    assert operation.action == "directory.disable_user_managed"
+    assert operation.guarantee == "observed_write"
+    assert intent.target.kind == "object"
+    assert intent.target.ref.resource_type == "user"
+    assert str(intent.target.ref.source_id) == resolved_source
+    assert intent.target.ref.external_id == _DIRECTORY_EXTERNAL_UUID
+    assert intent.operation == "disable_observed"
+    assert intent.required_guarantee == "observed_write"
+    assert intent.version is not None
+    assert intent.version.kind == "observe"
+    assert set(intent.values) == {"enabled"}
+    assert intent.values["enabled"].kind == "boolean"
+    assert intent.values["enabled"].value is False
+    assert intent.secret_refs == {}
+    assert engine.render(nodes["execute_disable"].inputs, context) == {
+        "operation_id": _RESOURCE_OPERATION_UUID
+    }
+    confirm = next(
+        node for node in graph.nodes if isinstance(node, FormNode) and node.id == "confirm"
+    )
+    assert engine.render(confirm.prefill, context) == {
+        "person_id": resolved_person,
+        "account_id": resolved_account,
+        "source": resolved_source,
+    }
+    for confirmed, expected in ((True, "plan_disable"), (False, None)):
+        branch = {
+            **context,
+            "steps": {**context["steps"], "confirm": {"output": {"confirm": confirmed}}},
+        }
+        assert run_template._next_node_id(graph, "confirm", engine, branch) == expected
+    assert run_template._next_node_id(graph, "plan_disable", engine, context) == "revoke_access"
+    assert run_template._next_node_id(graph, "revoke_access", engine, context) == "execute_disable"
+    assert run_template._next_node_id(graph, "execute_disable", engine, context) is None
+    incompatible = intent.model_dump(mode="json")
+    incompatible["required_guarantee"] = "backend_atomic"
+    with pytest.raises(ResourceError):
+        validate_resource_intent(
+            provider.resources, ResourceOperationIntent.model_validate(incompatible)
+        )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_ad_offboarding_resolve_refusal_runs_no_mutation(
+    temporal_env: WorkflowEnvironment,
+) -> None:
+    """Отказ сверки учётной записи не доходит до подтверждения и эффектов."""
+    graph = load_template("ad-offboarding")
+    recorder = _Recorder()
+    actions: list[str] = []
+
+    async def execute(request: ExecuteActionInput) -> ExecuteActionResult:
+        actions.append(request.action)
+        assert request.action == "access.resolve_account"
+        assert request.inputs == {
+            "selector": {
+                "kind": "registry",
+                "account_id": _CATALOG_FORM["account_id"],
+                "person_id": _CATALOG_FORM["person_id"],
+                "source_id": catalog_source_id("corp-directory"),
+            }
+        }
+        raise ApplicationError("account does not belong to the selected person", non_retryable=True)
+
+    request = RunTemplateInput(
+        id="ad-offboarding-refusal",
+        template_name="ad-offboarding",
+        template_revision=1,
+        snapshot=template_activities.build_snapshot(
+            graph,
+            template_run_request_id="ad-offboarding-refusal",
+            execution_manifest=manifest_from_registered(graph),
+        ),
+        variables={
+            "person_id": _CATALOG_FORM["person_id"],
+            "account_id": _CATALOG_FORM["account_id"],
+            "source": catalog_source_id("corp-directory"),
+        },
+    )
+    result = await _run(temporal_env, request, recorder, execute)
+    assert result.status == "failed"
+    assert recorder.executed == ["resolve"]
+    assert actions == ["access.resolve_account"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_ad_offboarding_declined_confirmation_runs_resolve_only(
+    temporal_env: WorkflowEnvironment,
+) -> None:
+    """Подтверждение false завершает прогон после сверки без эффектов."""
+    graph = load_template("ad-offboarding")
+    recorder = _Recorder(form_answers={"confirm": False})
+    actions: list[str] = []
+
+    async def execute(request: ExecuteActionInput) -> ExecuteActionResult:
+        actions.append(request.action)
+        if request.action == "access.resolve_account":
+            return ExecuteActionResult(
+                detail="resolved",
+                outputs={
+                    "person_id": _CATALOG_FORM["person_id"],
+                    "account_id": _CATALOG_FORM["account_id"],
+                    "source_id": catalog_source_id("corp-directory"),
+                    "external_id": _DIRECTORY_EXTERNAL_UUID,
+                },
+            )
+        raise AssertionError(f"effect after declined confirmation: {request.action}")
+
+    request = RunTemplateInput(
+        id="ad-offboarding-declined",
+        template_name="ad-offboarding",
+        template_revision=1,
+        snapshot=template_activities.build_snapshot(
+            graph,
+            template_run_request_id="ad-offboarding-declined",
+            execution_manifest=manifest_from_registered(graph),
+        ),
+        variables={
+            "person_id": _CATALOG_FORM["person_id"],
+            "account_id": _CATALOG_FORM["account_id"],
+            "source": catalog_source_id("corp-directory"),
+        },
+    )
+    result = await _run(temporal_env, request, recorder, execute)
+    assert result.status == "succeeded"
+    assert recorder.executed == ["resolve"]
+    assert actions == ["access.resolve_account"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_ad_offboarding_planning_failure_stops_before_revoke(
+    temporal_env: WorkflowEnvironment,
+) -> None:
+    """Неудача resource.plan завершает прогон до access.revoke и resource.execute."""
+    graph = load_template("ad-offboarding")
+    recorder = _Recorder(form_answers={"confirm": True})
+    actions: list[str] = []
+
+    async def execute(request: ExecuteActionInput) -> ExecuteActionResult:
+        actions.append(request.action)
+        if request.action == "access.resolve_account":
+            return ExecuteActionResult(
+                detail="resolved",
+                outputs={
+                    "person_id": _CATALOG_FORM["person_id"],
+                    "account_id": _CATALOG_FORM["account_id"],
+                    "source_id": catalog_source_id("corp-directory"),
+                    "external_id": _DIRECTORY_EXTERNAL_UUID,
+                },
+            )
+        if request.action == "resource.plan":
+            raise ApplicationError(
+                "resource operation failed", type="ResourceOperationFailed", non_retryable=True
+            )
+        raise AssertionError(f"effect after failed planning: {request.action}")
+
+    request = RunTemplateInput(
+        id="ad-offboarding-plan-failure",
+        template_name="ad-offboarding",
+        template_revision=1,
+        snapshot=template_activities.build_snapshot(
+            graph,
+            template_run_request_id="ad-offboarding-plan-failure",
+            execution_manifest=manifest_from_registered(graph),
+        ),
+        variables={
+            "person_id": _CATALOG_FORM["person_id"],
+            "account_id": _CATALOG_FORM["account_id"],
+            "source": catalog_source_id("corp-directory"),
+        },
+    )
+    result = await _run(temporal_env, request, recorder, execute)
+    assert result.status == "failed"
+    assert recorder.executed == ["resolve", "plan_disable"]
+    assert actions == ["access.resolve_account", "resource.plan"]
+
+
 @pytest.mark.parametrize(
     "path",
     [CATALOG_DIR / "onboarding.json", *sorted(CATALOG_DIR.glob("clients/*/onboarding.json"))],
@@ -2559,7 +2944,17 @@ def _execute_resource_catalog(request: ExecuteActionInput) -> ExecuteActionResul
         )
     assert request.action == "resource.execute"
     assert request.inputs == {"operation_id": _RESOURCE_OPERATION_UUID}
-    return ExecuteActionResult(detail="applied", outputs={})
+    return ExecuteActionResult(
+        detail="applied",
+        outputs={
+            "status": "applied",
+            "ref": {
+                "source_id": _KEYCLOAK_SOURCE_UUID,
+                "resource_type": "user",
+                "external_id": "user-1",
+            },
+        },
+    )
 
 
 def _execute_keycloak_catalog(request: ExecuteActionInput, source: str) -> ExecuteActionResult:
@@ -2643,6 +3038,547 @@ async def test_keycloak_confirmed_branches_keep_the_resolved_target(
     assert all(limit == 1 for _, limit in recorder.activity_attempts)
 
 
+def test_keycloak_onboarding_catalog_binding() -> None:
+    """Приём сверяет созданную учётную запись и выдаёт доступы через access.grant."""
+    graph = load_template("keycloak-onboarding")
+    template_activities.build_snapshot(
+        graph,
+        template_run_request_id="keycloak-onboarding-binding",
+        execution_manifest=manifest_from_registered(graph),
+    )
+    assert graph.start == "plan_create"
+    assert graph.launch_form is not None
+    assert graph.launch_form.kind == "inline"
+    schema = LaunchFormSchema.model_validate(graph.launch_form.schema_)
+    assert schema.required == [
+        "source",
+        "username",
+        "email",
+        "first_name",
+        "last_name",
+        "group_id",
+        "expires_at",
+    ]
+    properties = graph.launch_form.schema_["properties"]
+    assert properties["source"]["x-urm-source-kind"] == "idp.keycloak"
+    assert properties["group_id"]["format"] == "urm-group-id"
+    assert properties["group_id"]["x-urm-single"] is True
+    assert properties["second_group_id"]["format"] == "urm-group-id"
+    assert properties["second_group_id"]["x-urm-single"] is True
+    assert "expires_at" in properties
+    nodes = {node.id: node for node in graph.nodes if isinstance(node, ActionNode)}
+    assert set(nodes) == {
+        "plan_create",
+        "create_user",
+        "resolve_account",
+        "grant_access",
+        "grant_second",
+        "enable_user",
+    }
+    assert "keycloak.join_group" not in {
+        node.action for node in graph.nodes if isinstance(node, ActionNode)
+    }
+
+    created_external = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    resolved_person = "88888888-8888-4888-8888-888888888888"
+    resolved_account = "77777777-7777-4777-8777-777777777777"
+    second_group_id = "55555555-5555-4555-8555-555555555555"
+    engine = ExpressionEngine(salt="run")
+    context: dict[str, Any] = {
+        "form": {
+            **_CATALOG_FORM,
+            "source": _KEYCLOAK_SOURCE_UUID,
+            "second_group_id": second_group_id,
+        },
+        "steps": {
+            "plan_create": {"output": {"operation_id": _RESOURCE_OPERATION_UUID}},
+            "create_user": {
+                "output": {
+                    "status": "applied",
+                    "ref": {
+                        "source_id": _KEYCLOAK_SOURCE_UUID,
+                        "resource_type": "user",
+                        "external_id": created_external,
+                    },
+                }
+            },
+            "resolve_account": {
+                "output": {
+                    "person_id": resolved_person,
+                    "account_id": resolved_account,
+                    "source_id": _KEYCLOAK_SOURCE_UUID,
+                    "external_id": created_external,
+                }
+            },
+        },
+    }
+    resolve_inputs = engine.render(nodes["resolve_account"].inputs, context)
+    assert resolve_inputs == {
+        "selector": {
+            "kind": "external",
+            "source_id": _KEYCLOAK_SOURCE_UUID,
+            "external_id": created_external,
+        }
+    }
+    find_action("access.resolve_account").inputs.model_validate(resolve_inputs)
+    grant_inputs = engine.render(nodes["grant_access"].inputs, context)
+    assert grant_inputs == {
+        "person_id": resolved_person,
+        "account_id": resolved_account,
+        "group_id": _CATALOG_FORM["group_id"],
+        "expires_at": _CATALOG_FORM["expires_at"],
+        "notice_policy": {"stages": []},
+    }
+    find_action("access.grant").inputs.model_validate(grant_inputs)
+    second_inputs = engine.render(nodes["grant_second"].inputs, context)
+    assert second_inputs == {
+        "person_id": resolved_person,
+        "account_id": resolved_account,
+        "group_id": second_group_id,
+        "expires_at": _CATALOG_FORM["expires_at"],
+        "notice_policy": {"stages": []},
+    }
+    find_action("access.grant").inputs.model_validate(second_inputs)
+    assert engine.render(nodes["enable_user"].inputs, context) == {
+        "source": _KEYCLOAK_SOURCE_UUID,
+        "user_id": created_external,
+        "enabled": True,
+    }
+    intent = ResourceOperationIntent.model_validate(
+        engine.render(nodes["plan_create"].inputs, context)
+    )
+    provider = next(item for item in load_manifest().providers if item.kind == "idp.keycloak")
+    assert provider.resources is not None
+    validate_resource_intent(provider.resources, intent)
+    assert intent.operation == "create"
+    assert intent.values["enabled"].value is False
+    for second_group, expected in [
+        (None, "enable_user"),
+        ("", "enable_user"),
+        (_CATALOG_FORM["group_id"], "enable_user"),
+        (second_group_id, "grant_second"),
+    ]:
+        branch_form = {**_CATALOG_FORM, "source": _KEYCLOAK_SOURCE_UUID}
+        if second_group is not None:
+            branch_form["second_group_id"] = second_group
+        branch = {**context, "form": branch_form}
+        assert run_template._next_node_id(graph, "grant_access", engine, branch) == expected
+    assert run_template._next_node_id(graph, "grant_second", engine, context) == "enable_user"
+    assert run_template._next_node_id(graph, "enable_user", engine, context) is None
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    ("second_group_id", "expected"),
+    [
+        (
+            None,
+            ["plan_create", "create_user", "resolve_account", "grant_access", "enable_user"],
+        ),
+        (
+            "",
+            ["plan_create", "create_user", "resolve_account", "grant_access", "enable_user"],
+        ),
+        (
+            "44444444-4444-4444-8444-444444444444",
+            ["plan_create", "create_user", "resolve_account", "grant_access", "enable_user"],
+        ),
+        (
+            "55555555-5555-4555-8555-555555555555",
+            [
+                "plan_create",
+                "create_user",
+                "resolve_account",
+                "grant_access",
+                "grant_second",
+                "enable_user",
+            ],
+        ),
+    ],
+)
+async def test_keycloak_onboarding_grants_registry_groups_then_enables(
+    temporal_env: WorkflowEnvironment,
+    second_group_id: str | None,
+    expected: list[str],
+) -> None:
+    graph = load_template("keycloak-onboarding")
+    recorder = _Recorder()
+    created_external = _KEYCLOAK_EXTERNAL_UUID
+    resolved_person = "88888888-8888-4888-8888-888888888888"
+    resolved_account = "77777777-7777-4777-8777-777777777777"
+    actions: list[str] = []
+    seen: dict[str, dict[str, Any]] = {}
+
+    async def execute(request: ExecuteActionInput) -> ExecuteActionResult:
+        assert request.node_id is not None
+        actions.append(request.action)
+        seen[request.node_id] = dict(request.inputs)
+        if request.action == "resource.plan":
+            intent = ResourceOperationIntent.model_validate(request.inputs)
+            assert str(intent.target.ref.source_id) == _KEYCLOAK_SOURCE_UUID
+            assert intent.target.kind == "collection"
+            assert intent.target.ref.resource_type == "user"
+            assert intent.operation == "create"
+            assert intent.required_guarantee == "create"
+            assert intent.version is None
+            assert set(intent.values) == {
+                "username",
+                "email",
+                "first_name",
+                "last_name",
+                "enabled",
+            }
+            assert intent.values["enabled"].value is False
+            for field in ("username", "email", "first_name", "last_name"):
+                assert intent.values[field].value == _CATALOG_FORM[field]
+            return ExecuteActionResult(
+                detail="planned", outputs={"operation_id": _RESOURCE_OPERATION_UUID}
+            )
+        if request.action == "resource.execute":
+            assert request.inputs == {"operation_id": _RESOURCE_OPERATION_UUID}
+            return ExecuteActionResult(
+                detail="applied",
+                outputs={
+                    "status": "applied",
+                    "ref": {
+                        "source_id": _KEYCLOAK_SOURCE_UUID,
+                        "resource_type": "user",
+                        "external_id": created_external,
+                    },
+                },
+            )
+        if request.action == "access.resolve_account":
+            assert request.node_id == "resolve_account"
+            assert request.inputs == {
+                "selector": {
+                    "kind": "external",
+                    "source_id": _KEYCLOAK_SOURCE_UUID,
+                    "external_id": created_external,
+                }
+            }
+            return ExecuteActionResult(
+                detail="resolved",
+                outputs={
+                    "person_id": resolved_person,
+                    "account_id": resolved_account,
+                    "source_id": _KEYCLOAK_SOURCE_UUID,
+                    "external_id": created_external,
+                },
+            )
+        if request.action == "access.grant":
+            group_id = (
+                _CATALOG_FORM["group_id"] if request.node_id == "grant_access" else second_group_id
+            )
+            assert request.inputs == {
+                "person_id": resolved_person,
+                "account_id": resolved_account,
+                "group_id": group_id,
+                "expires_at": _CATALOG_FORM["expires_at"],
+                "notice_policy": {"stages": []},
+            }
+            return ExecuteActionResult(detail="granted", outputs={})
+        assert request.action == "keycloak.set_user_enabled"
+        assert request.inputs == {
+            "source": _KEYCLOAK_SOURCE_UUID,
+            "user_id": created_external,
+            "enabled": True,
+        }
+        return ExecuteActionResult(
+            detail="enabled", outputs={"user_id": created_external, "enabled": True}
+        )
+
+    variables = {**_CATALOG_FORM, "source": _KEYCLOAK_SOURCE_UUID}
+    if second_group_id is not None:
+        variables["second_group_id"] = second_group_id
+    request = RunTemplateInput(
+        id=f"onboarding-{second_group_id}",
+        template_name="keycloak-onboarding",
+        template_revision=1,
+        snapshot=template_activities.build_snapshot(
+            graph,
+            template_run_request_id=f"onboarding-{second_group_id}",
+            execution_manifest=manifest_from_registered(graph),
+        ),
+        variables=variables,
+    )
+    result = await _run(temporal_env, request, recorder, execute)
+    assert result.status == "succeeded"
+    assert recorder.executed == expected
+    expected_actions = {
+        "plan_create": "resource.plan",
+        "create_user": "resource.execute",
+        "resolve_account": "access.resolve_account",
+        "grant_access": "access.grant",
+        "grant_second": "access.grant",
+        "enable_user": "keycloak.set_user_enabled",
+    }
+    assert actions == [expected_actions[node] for node in expected]
+    assert "keycloak.join_group" not in actions
+    assert seen["enable_user"]["enabled"] is True
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    ("failure_node", "second_group_id", "expected"),
+    [
+        ("plan_create", None, ["plan_create"]),
+        ("create_user", None, ["plan_create", "create_user"]),
+        (
+            "resolve_account",
+            None,
+            ["plan_create", "create_user", "resolve_account"],
+        ),
+        (
+            "grant_access",
+            None,
+            ["plan_create", "create_user", "resolve_account", "grant_access"],
+        ),
+        (
+            "grant_second",
+            "55555555-5555-4555-8555-555555555555",
+            ["plan_create", "create_user", "resolve_account", "grant_access", "grant_second"],
+        ),
+    ],
+)
+async def test_keycloak_onboarding_failure_before_enable_never_enables(
+    temporal_env: WorkflowEnvironment,
+    failure_node: str,
+    second_group_id: str | None,
+    expected: list[str],
+) -> None:
+    graph = load_template("keycloak-onboarding")
+    recorder = _Recorder()
+    created_external = _KEYCLOAK_EXTERNAL_UUID
+    executed: list[str] = []
+    actions: list[str] = []
+
+    async def execute(request: ExecuteActionInput) -> ExecuteActionResult:
+        node = request.node_id or ""
+        executed.append(node)
+        actions.append(request.action)
+        if node == failure_node:
+            raise ApplicationError("step failed", type="StepFailed", non_retryable=True)
+        if request.action == "resource.plan":
+            return ExecuteActionResult(
+                detail="planned", outputs={"operation_id": _RESOURCE_OPERATION_UUID}
+            )
+        if request.action == "resource.execute":
+            return ExecuteActionResult(
+                detail="applied",
+                outputs={
+                    "status": "applied",
+                    "ref": {
+                        "source_id": _KEYCLOAK_SOURCE_UUID,
+                        "resource_type": "user",
+                        "external_id": created_external,
+                    },
+                },
+            )
+        if request.action == "access.resolve_account":
+            return ExecuteActionResult(
+                detail="resolved",
+                outputs={
+                    "person_id": "88888888-8888-4888-8888-888888888888",
+                    "account_id": "77777777-7777-4777-8777-777777777777",
+                    "source_id": _KEYCLOAK_SOURCE_UUID,
+                    "external_id": created_external,
+                },
+            )
+        if request.action == "access.grant":
+            return ExecuteActionResult(detail="granted", outputs={})
+        raise AssertionError(f"unexpected action after failure: {request.action}")
+
+    variables = {**_CATALOG_FORM, "source": _KEYCLOAK_SOURCE_UUID}
+    if second_group_id is not None:
+        variables["second_group_id"] = second_group_id
+    request = RunTemplateInput(
+        id=f"onboarding-failure-{failure_node}",
+        template_name="keycloak-onboarding",
+        template_revision=1,
+        snapshot=template_activities.build_snapshot(
+            graph,
+            template_run_request_id=f"onboarding-failure-{failure_node}",
+            execution_manifest=manifest_from_registered(graph),
+        ),
+        variables=variables,
+    )
+    result = await _run(temporal_env, request, recorder, execute)
+    assert result.status == "failed"
+    assert recorder.executed == expected
+    assert executed == expected
+    assert "enable_user" not in executed
+    assert "keycloak.set_user_enabled" not in actions
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_keycloak_offboarding_disables_sessions_and_revokes_resolved_access(
+    temporal_env: WorkflowEnvironment,
+) -> None:
+    """Увольнение сверяет registry, отключает/завершает сессии и отзывает доступы."""
+    graph = load_template("keycloak-offboarding")
+    assert graph.start == "resolve"
+    assert graph.launch_form is not None
+    assert graph.launch_form.kind == "inline"
+    schema = LaunchFormSchema.model_validate(graph.launch_form.schema_)
+    assert schema.required == ["person_id", "account_id", "source"]
+    assert set(graph.launch_form.schema_["properties"]) == {
+        "person_id",
+        "account_id",
+        "source",
+    }
+    assert graph.launch_form.schema_["properties"]["source"]["x-urm-source-kind"] == "idp.keycloak"
+    confirm = next(
+        node for node in graph.nodes if isinstance(node, FormNode) and node.id == "confirm"
+    )
+    confirm_schema = confirm.form.model_dump(mode="json")["schema"]
+    assert set(confirm_schema["properties"]) == {"person_id", "account_id", "source", "confirm"}
+    for readonly_field in ("person_id", "account_id", "source"):
+        assert confirm_schema["properties"][readonly_field]["readOnly"] is True
+    action_names = {node.action for node in graph.nodes if isinstance(node, ActionNode)}
+    assert action_names == {
+        "access.resolve_account",
+        "access.revoke",
+        "keycloak.logout_sessions",
+        "keycloak.set_user_enabled",
+    }
+    assert "keycloak.leave_group" not in action_names
+
+    resolved_person = "88888888-8888-4888-8888-888888888888"
+    resolved_account = "77777777-7777-4777-8777-777777777777"
+    resolved_source = "99999999-9999-4999-8999-999999999999"
+    resolved = {
+        "person_id": resolved_person,
+        "account_id": resolved_account,
+        "source_id": resolved_source,
+        "external_id": _KEYCLOAK_EXTERNAL_UUID,
+    }
+    engine = ExpressionEngine(salt="run")
+    assert engine.render(confirm.prefill, {"steps": {"resolve": {"output": resolved}}}) == {
+        "person_id": resolved_person,
+        "account_id": resolved_account,
+        "source": resolved_source,
+    }
+
+    recorder = _Recorder(form_answers={"confirm": True})
+    actions: list[str] = []
+    seen: dict[str, dict[str, Any]] = {}
+
+    async def execute(request: ExecuteActionInput) -> ExecuteActionResult:
+        assert request.node_id is not None
+        actions.append(request.action)
+        seen[request.node_id] = dict(request.inputs)
+        if request.action == "access.resolve_account":
+            assert request.inputs == {
+                "selector": {
+                    "kind": "registry",
+                    "account_id": _CATALOG_FORM["account_id"],
+                    "person_id": _CATALOG_FORM["person_id"],
+                    "source_id": _KEYCLOAK_SOURCE_UUID,
+                }
+            }
+            return ExecuteActionResult(detail="resolved", outputs=resolved)
+        if request.action == "keycloak.set_user_enabled":
+            assert request.node_id == "disable_user"
+            assert request.inputs == {
+                "source": _KEYCLOAK_SOURCE_UUID,
+                "user_id": _KEYCLOAK_EXTERNAL_UUID,
+                "enabled": False,
+            }
+            return ExecuteActionResult(
+                detail="disabled",
+                outputs={"user_id": _KEYCLOAK_EXTERNAL_UUID, "enabled": False},
+            )
+        if request.action == "keycloak.logout_sessions":
+            assert request.inputs == {
+                "source": _KEYCLOAK_SOURCE_UUID,
+                "user_id": _KEYCLOAK_EXTERNAL_UUID,
+            }
+            return ExecuteActionResult(
+                detail="logged_out",
+                outputs={"user_id": _KEYCLOAK_EXTERNAL_UUID, "remaining_sessions": 0},
+            )
+        assert request.action == "access.revoke"
+        assert request.inputs == {"person_id": resolved_person, "scope": "person"}
+        return ExecuteActionResult(detail="revoked", outputs={})
+
+    request = RunTemplateInput(
+        id="offboarding-resolved",
+        template_name="keycloak-offboarding",
+        template_revision=1,
+        snapshot=template_activities.build_snapshot(
+            graph,
+            template_run_request_id="offboarding-resolved",
+            execution_manifest=manifest_from_registered(graph),
+        ),
+        variables={
+            "person_id": _CATALOG_FORM["person_id"],
+            "account_id": _CATALOG_FORM["account_id"],
+            "source": _KEYCLOAK_SOURCE_UUID,
+        },
+    )
+    result = await _run(temporal_env, request, recorder, execute)
+    assert result.status == "succeeded"
+    assert recorder.executed == ["resolve", "disable_user", "logout_sessions", "revoke_access"]
+    assert actions == [
+        "access.resolve_account",
+        "keycloak.set_user_enabled",
+        "keycloak.logout_sessions",
+        "access.revoke",
+    ]
+    assert all(
+        not ({"group_id", "keycloak_group_id", "second_group_id"} & set(inputs))
+        and not any("group" in key for key in inputs)
+        for inputs in recorder.action_inputs
+    )
+    assert seen["disable_user"]["source"] == _KEYCLOAK_SOURCE_UUID
+    assert seen["logout_sessions"]["source"] == _KEYCLOAK_SOURCE_UUID
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_keycloak_offboarding_resolve_mismatch_runs_no_effects(
+    temporal_env: WorkflowEnvironment,
+) -> None:
+    """Отказ сверки registry не подтверждает и не выполняет ни одного эффекта."""
+    graph = load_template("keycloak-offboarding")
+    recorder = _Recorder(form_answers={"confirm": True})
+    actions: list[str] = []
+
+    async def execute(request: ExecuteActionInput) -> ExecuteActionResult:
+        actions.append(request.action)
+        assert request.action == "access.resolve_account"
+        assert request.inputs == {
+            "selector": {
+                "kind": "registry",
+                "account_id": _CATALOG_FORM["account_id"],
+                "person_id": _CATALOG_FORM["person_id"],
+                "source_id": _KEYCLOAK_SOURCE_UUID,
+            }
+        }
+        raise ApplicationError(
+            "account does not belong to the selected person or source", non_retryable=True
+        )
+
+    request = RunTemplateInput(
+        id="offboarding-mismatch",
+        template_name="keycloak-offboarding",
+        template_revision=1,
+        snapshot=template_activities.build_snapshot(
+            graph,
+            template_run_request_id="offboarding-mismatch",
+            execution_manifest=manifest_from_registered(graph),
+        ),
+        variables={
+            "person_id": _CATALOG_FORM["person_id"],
+            "account_id": _CATALOG_FORM["account_id"],
+            "source": _KEYCLOAK_SOURCE_UUID,
+        },
+    )
+    result = await _run(temporal_env, request, recorder, execute)
+    assert result.status == "failed"
+    assert recorder.executed == ["resolve"]
+    assert actions == ["access.resolve_account"]
+
+
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize(
     "name",
@@ -2650,7 +3586,14 @@ async def test_keycloak_confirmed_branches_keep_the_resolved_target(
         name
         for name in _CATALOG
         if name.startswith("keycloak-")
-        and name not in {"keycloak-user-create", "keycloak-user-inspect"}
+        and name
+        not in {
+            "keycloak-user-create",
+            "keycloak-user-inspect",
+            # Приём не содержит формы подтверждения: запуск создаёт и включает
+            # учётную запись целиком, его поведение проверяется отдельно.
+            "keycloak-onboarding",
+        }
     ),
 )
 async def test_keycloak_declined_confirmation_performs_no_mutation(
@@ -2666,6 +3609,25 @@ async def test_keycloak_declined_confirmation_performs_no_mutation(
             return ExecuteActionResult(
                 detail="planned", outputs={"operation_id": _RESOURCE_OPERATION_UUID}
             )
+        if name == "keycloak-offboarding":
+            assert request.action == "access.resolve_account"
+            assert request.inputs == {
+                "selector": {
+                    "kind": "registry",
+                    "account_id": _CATALOG_FORM["account_id"],
+                    "person_id": _CATALOG_FORM["person_id"],
+                    "source_id": _KEYCLOAK_SOURCE_UUID,
+                }
+            }
+            return ExecuteActionResult(
+                detail="resolved",
+                outputs={
+                    "person_id": _CATALOG_FORM["person_id"],
+                    "account_id": _CATALOG_FORM["account_id"],
+                    "source_id": _KEYCLOAK_SOURCE_UUID,
+                    "external_id": _KEYCLOAK_EXTERNAL_UUID,
+                },
+            )
         assert request.action == "keycloak.find_user"
         return ExecuteActionResult(
             detail="found", outputs={"user_id": "resolved-id", "username": "resolved-user"}
@@ -2680,16 +3642,30 @@ async def test_keycloak_declined_confirmation_performs_no_mutation(
             template_run_request_id=f"declined-{name}",
             execution_manifest=manifest_from_registered(graph),
         ),
-        variables={
-            **_CATALOG_FORM,
-            "source": _KEYCLOAK_SOURCE_UUID,
-        },
+        variables=(
+            {
+                "person_id": _CATALOG_FORM["person_id"],
+                "account_id": _CATALOG_FORM["account_id"],
+                "source": _KEYCLOAK_SOURCE_UUID,
+            }
+            if name == "keycloak-offboarding"
+            else {
+                **_CATALOG_FORM,
+                "source": _KEYCLOAK_SOURCE_UUID,
+            }
+        ),
     )
     result = await _run(temporal_env, request, recorder, execute)
     assert result.status == "succeeded"
-    assert recorder.executed == (
-        ["find_user", "plan_update"] if name == "keycloak-user-update" else ["find_user"]
-    )
+    assert recorder.executed == {
+        "keycloak-offboarding": ["resolve"],
+        "keycloak-user-update": ["find_user", "plan_update"],
+    }.get(name, ["find_user"])
+    if name == "keycloak-offboarding":
+        assert all(
+            not ({"group_id", "keycloak_group_id", "second_group_id"} & set(inputs))
+            for inputs in recorder.action_inputs
+        )
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -2709,7 +3685,9 @@ async def test_catalog_templates_execute_through_the_interpreter(  # noqa: PLR09
     """
     graphs = load_catalog()
 
-    async def execute(request: ExecuteActionInput) -> ExecuteActionResult:  # noqa: PLR0911 - each external command has distinct outputs
+    async def execute(  # noqa: PLR0911, PLR0912 - each external command has distinct outputs
+        request: ExecuteActionInput,
+    ) -> ExecuteActionResult:
         if request.action == "access.adopt":
             assert request.inputs["accept_management"] is True
             return ExecuteActionResult(
@@ -2722,11 +3700,17 @@ async def test_catalog_templates_execute_through_the_interpreter(  # noqa: PLR09
                 },
             )
         if request.node_id == "revoke_access":
-            assert request.inputs == {
-                "person_id": _CATALOG_FORM["person_id"],
-                "scope": "grant",
-                "grant_id": _CATALOG_FORM["grant_id"],
-            }
+            if request.inputs.get("scope") == "person":
+                assert request.inputs == {
+                    "person_id": _CATALOG_FORM["person_id"],
+                    "scope": "person",
+                }
+            else:
+                assert request.inputs == {
+                    "person_id": _CATALOG_FORM["person_id"],
+                    "scope": "grant",
+                    "grant_id": _CATALOG_FORM["grant_id"],
+                }
         if request.action.startswith("google_workspace."):
             assert request.inputs["source"] == _CATALOG_FORM["google_workspace_source"]
             assert request.inputs["group_id"] == "group-1"
@@ -2760,20 +3744,46 @@ async def test_catalog_templates_execute_through_the_interpreter(  # noqa: PLR09
         if request.node_id in {"plan_create_account", "create_account"}:
             return _execute_onboarding_create(request)
         if request.action == "access.resolve_account":
-            assert request.inputs == {
-                "selector": {
-                    "kind": "external",
-                    "source_id": _CATALOG_FORM["directory_source"],
-                    "external_id": _DIRECTORY_EXTERNAL_UUID,
+            selector = request.inputs.get("selector")
+            if isinstance(selector, dict) and selector.get("kind") == "registry":
+                source_id = selector.get("source_id")
+                assert source_id in {catalog_source_id("corp-directory"), _KEYCLOAK_SOURCE_UUID}
+                assert selector == {
+                    "kind": "registry",
+                    "account_id": _CATALOG_FORM["account_id"],
+                    "person_id": _CATALOG_FORM["person_id"],
+                    "source_id": source_id,
                 }
-            }
+                external_id = (
+                    "user-1" if source_id == _KEYCLOAK_SOURCE_UUID else _DIRECTORY_EXTERNAL_UUID
+                )
+            else:
+                assert isinstance(selector, dict)
+                external_source = selector.get("source_id")
+                assert external_source in {
+                    _CATALOG_FORM["directory_source"],
+                    _KEYCLOAK_SOURCE_UUID,
+                }
+                external_id = (
+                    _DIRECTORY_EXTERNAL_UUID
+                    if external_source == _CATALOG_FORM["directory_source"]
+                    else "user-1"
+                )
+                assert request.inputs == {
+                    "selector": {
+                        "kind": "external",
+                        "source_id": external_source,
+                        "external_id": external_id,
+                    }
+                }
+                source_id = external_source
             return ExecuteActionResult(
                 detail="resolved",
                 outputs={
                     "person_id": _CATALOG_FORM["person_id"],
                     "account_id": _CATALOG_FORM["account_id"],
-                    "source_id": catalog_source_id("corp-directory"),
-                    "external_id": _DIRECTORY_EXTERNAL_UUID,
+                    "source_id": source_id,
+                    "external_id": external_id,
                 },
             )
         if request.action == "access.grant" and request.node_id == "grant_access":
@@ -2799,7 +3809,7 @@ async def test_catalog_templates_execute_through_the_interpreter(  # noqa: PLR09
         managed_directory = name.startswith("directory-profile-") or name == "directory-rename"
         recorder = _Recorder(
             form_answers={"confirm": True}
-            if name.startswith("keycloak-") or managed_directory
+            if name.startswith("keycloak-") or managed_directory or name == "ad-offboarding"
             else None
         )
         request = RunTemplateInput(
@@ -2882,7 +3892,7 @@ async def test_catalog_templates_execute_through_the_interpreter(  # noqa: PLR09
         }
         assert bool(rendered_sources) is (
             (not name.startswith("access-") or name in _SAAS_TEMPLATES)
-            and name != "keycloak-user-create"
+            and name not in {"keycloak-user-create", "ad-offboarding"}
             and not managed_directory
         ), name
         assert rendered_sources <= _CATALOG_FORM_SOURCES, name

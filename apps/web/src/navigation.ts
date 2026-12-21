@@ -26,7 +26,7 @@ export const navigation = [
     to: '/processes',
     label: { ru: 'Процессы', en: 'Processes' },
     group: 'automation',
-    permissions: ['templates.publish'],
+    permissions: ['templates.publish', 'runs.start'],
   },
   {
     to: '/runs',
@@ -62,9 +62,7 @@ export const navigation = [
     to: '/settings',
     label: { ru: 'Настройки', en: 'Settings' },
     group: 'infrastructure',
-    // Personal preferences are open to every authenticated principal; the
-    // administrative tabs inside are gated separately.
-    permissions: [],
+    permissions: ['settings.manage'],
   },
 ] as const satisfies readonly {
   to: string;

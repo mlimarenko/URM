@@ -80,8 +80,8 @@ async function fixture(page: Page, theme: 'light' | 'dark') {
             { name: 'QA after', key_version: 1, created_at: '2026-11-18T00:00:00Z' },
           ],
         });
-      if (url.pathname === '/api/me/preferences/telemetry-consent')
-        return route.fulfill({ json: { consent: 'denied' } });
+      if (url.pathname === '/api/telemetry/config')
+        return route.fulfill({ json: { enabled: false } });
       if (url.pathname === '/api/runs') {
         requests.push(url);
         return route.fulfill({

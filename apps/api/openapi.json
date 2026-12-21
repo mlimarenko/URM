@@ -312,6 +312,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "person_id",
+            "in": "query",
+            "description": "Exact person UUID: returns that person's `person.*` events by exact target, grant audit events whose exact target is an `access_grant` owned by the person, and run events whose `run_id` is proven through `access_process_command.grant_ids` without another person's grant in the run. Requires `people.read` and `access.read`; `runs.read` gates run events and run links. Proven links are returned as optional `grant_id` and `run_id` fields",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         ],
         "responses": {
@@ -1318,114 +1328,6 @@
             "description": "Conflict",
             "content": {
               "text/plain": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "session": []
-          }
-        ]
-      }
-    },
-    "/api/me/preferences/telemetry-consent": {
-      "get": {
-        "tags": [
-          "preferences"
-        ],
-        "operationId": "get_telemetry_consent",
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TelemetryConsentResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Unauthorized",
-            "content": {
-              "text/plain; charset=utf-8": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "text/plain; charset=utf-8": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "session": []
-          }
-        ]
-      },
-      "put": {
-        "tags": [
-          "preferences"
-        ],
-        "operationId": "put_telemetry_consent",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/TelemetryConsentInput"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TelemetryConsentResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Unauthorized",
-            "content": {
-              "text/plain; charset=utf-8": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Unprocessable Entity",
-            "content": {
-              "text/plain; charset=utf-8": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "text/plain; charset=utf-8": {
                 "schema": {
                   "type": "string"
                 }
@@ -6671,6 +6573,15 @@
             }
           },
           {
+            "name": "managed_only",
+            "in": "query",
+            "description": "When true, return only ready managed Keycloak groups of this source",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "limit",
             "in": "query",
             "required": false,
@@ -7637,6 +7548,26 @@
         ]
       }
     },
+    "/api/telemetry/config": {
+      "get": {
+        "tags": [
+          "telemetry"
+        ],
+        "operationId": "telemetry_config",
+        "responses": {
+          "200": {
+            "description": "Browser telemetry configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TelemetryConfig"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/telemetry/rum": {
       "post": {
         "tags": [
@@ -7666,6 +7597,9 @@
                 }
               }
             }
+          },
+          "404": {
+            "description": "Telemetry disabled"
           },
           "429": {
             "description": "Peer rate limit exceeded",
@@ -9732,6 +9666,12 @@
               "null"
             ]
           },
+          "account_login": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "applied_at": {
             "type": [
               "string",
@@ -9777,6 +9717,12 @@
             "type": "string"
           },
           "group_locator_dn": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group_name": {
             "type": [
               "string",
               "null"
@@ -10334,12 +10280,26 @@
               }
             ]
           },
+          "grant_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Exact grant UUID when a grant audit event targets a grant owned by the\nfiltered person; omitted otherwise and always omitted without `person_id`."
+          },
           "id": {
             "type": "string"
           },
           "occurred_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Internal run UUID when proven for the person: a run event's stored\n`run_id`, or a grant create/revoke event's unambiguous matching process\ncommand run. Omitted otherwise and always omitted without `person_id`."
           },
           "target": {
             "type": "string"
@@ -15306,39 +15266,15 @@
         },
         "additionalProperties": false
       },
-      "TelemetryConsent": {
-        "type": "string",
-        "description": "Stored telemetry consent. The wire values are the contract.",
-        "enum": [
-          "granted",
-          "denied"
-        ]
-      },
-      "TelemetryConsentInput": {
+      "TelemetryConfig": {
         "type": "object",
+        "description": "Public bootstrap payload returned by `GET /api/telemetry/config`.",
         "required": [
-          "consent"
+          "enabled"
         ],
         "properties": {
-          "consent": {
-            "$ref": "#/components/schemas/TelemetryConsent"
-          }
-        },
-        "additionalProperties": false
-      },
-      "TelemetryConsentResponse": {
-        "type": "object",
-        "properties": {
-          "consent": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/TelemetryConsent",
-                "description": "`null` until the principal records a choice."
-              },
-              {
-                "type": "null"
-              }
-            ]
+          "enabled": {
+            "type": "boolean"
           }
         }
       },

@@ -1,3 +1,4 @@
+import { ArrowUpRight } from 'lucide-react';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Button } from '@/components/ui/button';
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
@@ -5,6 +6,7 @@ import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { api, type Collection, type DeadAccount } from '@/api';
 import { AppShell } from '@/components/urm/app-shell';
 import { DataTable, type DataColumn } from '@/components/urm/data-table';
+import { RowActionBar } from '@/components/urm/row-actions';
 import { FilterSelect } from '@/components/urm/list-controls';
 import { DnValue, Mono, Pill } from '@/components/urm/primitives';
 import { EmptyState, ErrorState, SkeletonRows } from '@/components/urm/states';
@@ -151,21 +153,24 @@ function buildDeadAccountColumns({
       id: 'card',
       header: t('card'),
       required: true,
-      className: 'whitespace-nowrap',
-      cell: (account) =>
-        account.person_id && canReadPerson ? (
-          <div className="flex justify-end">
-            <Button asChild variant="outline" size="sm">
-              <Link
-                to="/people/$id"
-                params={{ id: account.person_id }}
-                aria-label={`${t('card')}: ${account.person_name ?? account.display_name ?? account.login}`}
-              >
-                {t('card')}
-              </Link>
-            </Button>
-          </div>
-        ) : null,
+      className: 'w-px whitespace-nowrap text-right',
+      cell: (account) => {
+        const label = account.person_name ?? account.display_name ?? account.login;
+        return account.person_id && canReadPerson ? (
+          <RowActionBar
+            menuLabel={t('entityActions', { name: label })}
+            inline={[
+              {
+                id: 'card',
+                label: t('card'),
+                ariaLabel: `${t('card')}: ${label}`,
+                icon: <ArrowUpRight className="size-4" aria-hidden="true" />,
+                link: <Link to="/people/$id" params={{ id: account.person_id }} />,
+              },
+            ]}
+          />
+        ) : null;
+      },
     },
   ];
 }

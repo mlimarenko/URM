@@ -3,11 +3,11 @@ import { createFileRoute, Link, Outlet, useNavigate, useRouterState } from '@tan
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { toast } from 'sonner';
-import { Plug, Plus, RefreshCw } from 'lucide-react';
+import { FolderTree, Plug, Plus, RefreshCw, Settings2 } from 'lucide-react';
 import { api, ApiError, type Provider, type Source, type ResourceErrorCode } from '@/api';
 import { AppShell } from '@/components/urm/app-shell';
 import { DataTable, type DataColumn } from '@/components/urm/data-table';
-import { RowActions, type RowAction } from '@/components/urm/row-actions';
+import { RowActionBar, type RowAction, type RowInlineAction } from '@/components/urm/row-actions';
 import { Mono, Panel, Pill, type Tone } from '@/components/urm/primitives';
 import { EmptyState, NoPermission, QueryBoundary } from '@/components/urm/states';
 import { ConfirmDangerous } from '@/components/urm/confirm-dangerous';
@@ -183,22 +183,31 @@ function buildSourceColumns({
       id: 'actions',
       header: t('tableActions'),
       required: true,
-      className: 'whitespace-nowrap',
-      cell: (source) => (
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <ResourcesAction source={source} available={resourcesAvailable(source)} t={t} />
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              onConfigure(source);
-            }}
-          >
-            {t('sourceConfigure')}
-          </Button>
-          <RowActions
-            label={t('entityActions', { name: source.name })}
-            items={sourceActions(source, {
+      className: 'w-px whitespace-nowrap text-right',
+      cell: (source) => {
+        const available = resourcesAvailable(source);
+        const inline: RowInlineAction[] = [];
+        if (available) {
+          inline.push({
+            id: 'resources',
+            label: t('resourcesTitle'),
+            icon: <FolderTree className="size-4" aria-hidden="true" />,
+            link: <Link to="/sources/$name" params={{ name: source.name }} />,
+          });
+        }
+        inline.push({
+          id: 'configure',
+          label: t('sourceConfigure'),
+          icon: <Settings2 className="size-4" aria-hidden="true" />,
+          onSelect: () => {
+            onConfigure(source);
+          },
+        });
+        return (
+          <RowActionBar
+            menuLabel={t('entityActions', { name: source.name })}
+            inline={inline}
+            menu={sourceActions(source, {
               t,
               probes,
               syncPending,
@@ -208,31 +217,10 @@ function buildSourceColumns({
               onDelete,
             })}
           />
-        </div>
-      ),
+        );
+      },
     },
   ];
-}
-
-/** The provider decides whether the resource workspace exists at all for this source. */
-function ResourcesAction({
-  source,
-  available,
-  t,
-}: Readonly<{ source: Source; available: boolean | undefined; t: ReturnType<typeof useText> }>) {
-  if (available) {
-    return (
-      <Button asChild variant="outline" size="sm">
-        <Link to="/sources/$name" params={{ name: source.name }}>
-          {t('resourcesTitle')}
-        </Link>
-      </Button>
-    );
-  }
-  if (available === false) {
-    return <span className="text-xs text-muted-foreground">{t('resourcesUnsupported')}</span>;
-  }
-  return null;
 }
 
 function sourceActions(

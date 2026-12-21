@@ -1,14 +1,10 @@
 import { useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { Search, X } from 'lucide-react';
 import { api } from '@/api';
 import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useSession } from '@/hooks/use-session';
 import { useText } from '@/i18n/messages';
 import { ProcessLaunchDialog, type LaunchContext } from './process-launch-dialog';
@@ -26,6 +22,14 @@ export function ProcessLaunchPicker({
   const permitted = can('runs.start') && (context?.kind !== 'resource' || can('sources.manage'));
   const [selected, setSelected] = useState<string | null>(null);
   const [catalog, setCatalog] = useState(true);
+  const [search, setSearch] = useState('');
+  const changeOpen = (next: boolean) => {
+    if (!next) {
+      setCatalog(true);
+      setSearch('');
+    }
+    onOpenChange(next);
+  };
   const choices = useQuery({
     queryKey: [
       'templates',
@@ -53,6 +57,12 @@ export function ProcessLaunchPicker({
               (accept) => accept.resource_type === context.ref.resource_type,
             ))),
     ) ?? [];
+  const query = search.trim().toLocaleLowerCase();
+  const filtered = published.filter(
+    (item) =>
+      item.name.toLocaleLowerCase().includes(query) ||
+      (item.display_title || item.name).toLocaleLowerCase().includes(query),
+  );
   const launchDialog =
     selected && permitted ? (
       <ProcessLaunchDialog
@@ -64,8 +74,7 @@ export function ProcessLaunchPicker({
           setCatalog(true);
         }}
         onOpenChange={(next) => {
-          if (!next) setCatalog(true);
-          onOpenChange(next);
+          changeOpen(next);
         }}
       />
     ) : null;
@@ -88,19 +97,55 @@ export function ProcessLaunchPicker({
   } else {
     content = (
       <div className="flex min-w-0 flex-col gap-2">
-        {published.map((item) => (
+        <div className="relative min-w-0">
+          <Search
+            className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+            aria-hidden="true"
+          />
+          <Input
+            value={search}
+            onChange={(event) => {
+              setSearch(event.target.value);
+            }}
+            placeholder={t('processesSearchPlaceholder')}
+            aria-label={t('processesSearchPlaceholder')}
+            className="h-9 pl-9 pr-8"
+          />
+          {search ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label={t('clearSearch')}
+              className="absolute right-1 top-1/2 size-7 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              onClick={() => {
+                setSearch('');
+              }}
+            >
+              <X className="size-3.5" aria-hidden="true" />
+            </Button>
+          ) : null}
+        </div>
+        {filtered.length === 0 ? (
+          <p className="text-sm text-muted-foreground" role="status">
+            {t('tableFilterNoMatch')}
+          </p>
+        ) : null}
+        {filtered.map((item) => (
           <Button
             key={item.name}
-            aria-label={item.name}
             type="button"
             variant="outline"
-            className="h-auto min-h-9 justify-between whitespace-normal text-left"
+            className="h-auto min-h-11 flex-col items-start gap-0 whitespace-normal text-left text-foreground"
             onClick={() => {
               setSelected(item.name);
               setCatalog(false);
             }}
           >
-            <span className="min-w-0 break-words">{item.name}</span>
+            <span className="min-w-0 break-words">{item.display_title || item.name}</span>{' '}
+            {item.display_title && item.display_title !== item.name ? (
+              <span className="min-w-0 break-all text-xs text-muted-foreground">{item.name}</span>
+            ) : null}
           </Button>
         ))}
       </div>
@@ -109,11 +154,13 @@ export function ProcessLaunchPicker({
   return (
     <>
       {launchDialog}
-      <Dialog open={open && catalog} onOpenChange={onOpenChange}>
-        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
+      <Dialog open={open && catalog} onOpenChange={changeOpen}>
+        <DialogContent
+          aria-describedby={undefined}
+          className="max-h-[90dvh] overflow-y-auto sm:max-w-xl"
+        >
           <DialogHeader>
             <DialogTitle>{t('accessLaunchProcess')}</DialogTitle>
-            <DialogDescription>{t('accessChooseProcessHint')}</DialogDescription>
           </DialogHeader>
           {content}
         </DialogContent>

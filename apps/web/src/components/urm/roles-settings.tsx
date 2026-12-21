@@ -1,7 +1,7 @@
 import { useId, useState } from 'react';
 import { createSaveStore, useSaveFeedback } from './use-save-feedback';
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { Plus, Trash2 } from 'lucide-react';
+import { Eye, Pencil, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ApiError, api, type RoleDefinition } from '@/api';
 import { useSession } from '@/hooks/use-session';
@@ -19,6 +19,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { DataTable, type DataColumn } from './data-table';
+import { RowActionBar, type RowInlineAction } from './row-actions';
 import { PermissionCheckbox } from './permission-checkbox';
 import { QueryBoundary } from './states';
 
@@ -188,39 +189,39 @@ function roleColumns(
       id: 'actions',
       header: t('settingsActions'),
       required: true,
+      className: 'w-px whitespace-nowrap text-right',
       cell: (role) => {
         const label = roleName(role, language);
-        return (
-          <div className="flex items-center gap-1">
-            <Button
-              variant="outline"
-              size="sm"
-              aria-label={
-                role.builtin
-                  ? t('settingsRoleViewAria', { name: label })
-                  : t('settingsRoleEditAria', { name: label })
-              }
-              onClick={() => {
-                onEdit({ mode: role.builtin ? 'view' : 'edit', role });
-              }}
-            >
-              {role.builtin ? t('settingsRoleView') : t('settingsRoleEdit')}
-            </Button>
-            {!role.builtin ? (
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                className="text-muted-foreground hover:text-danger"
-                aria-label={t('settingsRoleDeleteAria', { name: label })}
-                onClick={() => {
-                  onDelete(role);
-                }}
-              >
-                <Trash2 />
-              </Button>
-            ) : null}
-          </div>
-        );
+        const inline: RowInlineAction[] = [
+          {
+            id: 'edit',
+            label: role.builtin ? t('settingsRoleView') : t('settingsRoleEdit'),
+            ariaLabel: role.builtin
+              ? t('settingsRoleViewAria', { name: label })
+              : t('settingsRoleEditAria', { name: label }),
+            icon: role.builtin ? (
+              <Eye className="size-4" aria-hidden="true" />
+            ) : (
+              <Pencil className="size-4" aria-hidden="true" />
+            ),
+            onSelect: () => {
+              onEdit({ mode: role.builtin ? 'view' : 'edit', role });
+            },
+          },
+        ];
+        if (!role.builtin) {
+          inline.push({
+            id: 'delete',
+            label: t('delete'),
+            ariaLabel: t('settingsRoleDeleteAria', { name: label }),
+            icon: <Trash2 className="size-4" aria-hidden="true" />,
+            destructive: true,
+            onSelect: () => {
+              onDelete(role);
+            },
+          });
+        }
+        return <RowActionBar menuLabel={t('entityActions', { name: label })} inline={inline} />;
       },
     },
   ];

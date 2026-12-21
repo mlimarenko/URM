@@ -10,7 +10,8 @@ import {
   type RefObject,
   type SetStateAction,
 } from 'react';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { usePickerList } from './use-picker-list';
+import { useQuery } from '@tanstack/react-query';
 import { Check, Plus, Search, User, Users, X } from 'lucide-react';
 import { api, type AccessGrant, type Account, type DirectoryGroup, type Source } from '@/api';
 import { Button } from '@/components/ui/button';
@@ -32,59 +33,11 @@ import {
 import { UserAvatar } from '@/components/urm/avatar';
 import { Pill } from '@/components/urm/primitives';
 import { cn } from '@/lib/utils';
-import { formatDate, formatDateTime } from '@/lib/format';
+import { formatDate, formatDays } from '@/lib/format';
 import { useText } from '@/i18n/messages';
 import { sourceKindMatches } from '@/lib/source-kind';
+import { accountLoginLabel } from '@/lib/account-label';
 import type { FieldControlProps } from './schema-form';
-
-const PICKER_PAGE_SIZE = 100;
-
-function usePickerList<T>(
-  query: string,
-  key: string[],
-  load: (params: {
-    q?: string;
-    limit: number;
-    offset: number;
-  }) => Promise<{ items: T[]; total: number }>,
-  enabled: boolean,
-  minLength = 1,
-) {
-  const trimmed = query.trim();
-  const [debounced, setDebounced] = useState(trimmed);
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setDebounced(trimmed);
-    }, 300);
-    return () => {
-      clearTimeout(timer);
-    };
-  }, [trimmed]);
-  const tooShort = trimmed.length > 0 && trimmed.length < minLength;
-  const waiting = trimmed !== debounced;
-  const result = useInfiniteQuery({
-    queryKey: [...key, debounced],
-    initialPageParam: 0,
-    queryFn: ({ pageParam }) =>
-      load({
-        ...(debounced ? { q: debounced } : {}),
-        limit: PICKER_PAGE_SIZE,
-        offset: pageParam,
-      }),
-    getNextPageParam: (last, pages) => {
-      const count = pages.reduce((sum, page) => sum + page.items.length, 0);
-      return last.items.length > 0 && count < last.total ? count : undefined;
-    },
-    enabled: enabled && !tooShort && !waiting,
-    retry: false,
-  });
-  return {
-    ...result,
-    items: tooShort || waiting ? [] : (result.data?.pages.flatMap((page) => page.items) ?? []),
-    tooShort,
-    waiting,
-  };
-}
 
 interface PickerListState {
   tooShort: boolean;
@@ -99,7 +52,7 @@ interface PickerListState {
   fetchNextPage: () => Promise<unknown>;
 }
 
-function PickerFeedback({
+export function PickerFeedback({
   list,
   empty,
   error,
@@ -556,14 +509,10 @@ function emptyAccountsMessage(pending: boolean, error: boolean): string {
 }
 
 function AccountOption({ account }: Readonly<{ account: Account }>) {
-  const login =
-    (account.attributes.login as string | undefined) ??
-    (account.attributes.mail as string | undefined) ??
-    account.external_id;
   return (
     <SelectItem value={account.id} className="text-xs">
       <span className="font-semibold text-foreground">[{account.source_name}]</span>{' '}
-      <span>{login}</span>
+      <span>{accountLoginLabel(account)}</span>
       {account.attributes.disabled === true ? (
         <span className="ml-2 text-danger">· отключён</span>
       ) : null}
@@ -579,6 +528,8 @@ export function AccountPickerField({
   help,
   attributes,
   onChange,
+  linkedPerson = false,
+  linkedPersonId,
 }: Readonly<{
   name: string;
   value: unknown;
@@ -588,10 +539,23 @@ export function AccountPickerField({
   onChange: (value: unknown) => void;
   multiple?: boolean;
   required: boolean;
+  /** The form owns the person choice through its typed single person_id field. */
+  linkedPerson?: boolean;
+  linkedPersonId?: string | undefined;
 }>) {
   const [personId, setPersonId] = useState<unknown>();
-  const singlePersonId = typeof personId === 'string' && personId ? personId : undefined;
+  const standalonePersonId = typeof personId === 'string' && personId ? personId : undefined;
+  const singlePersonId = linkedPerson ? linkedPersonId : standalonePersonId;
   const selectedIds = selectedAccountIds(value);
+  const selectedCount = selectedIds.length;
+  const previousLinkedPerson = useRef(linkedPersonId);
+
+  useEffect(() => {
+    if (!linkedPerson) return;
+    if (previousLinkedPerson.current === linkedPersonId) return;
+    previousLinkedPerson.current = linkedPersonId;
+    if (selectedCount > 0) onChange(multiple ? [] : undefined);
+  }, [linkedPerson, linkedPersonId, multiple, onChange, selectedCount]);
 
   const personQuery = useQuery({
     queryKey: ['person-for-account-picker', singlePersonId],
@@ -620,15 +584,17 @@ export function AccountPickerField({
           </Button>
         </div>
       ))}
-      <PersonPickerField
-        name={`${name}-person-filter`}
-        value={personId}
-        label={<span className="text-xs">Сотрудник для поиска учётной записи</span>}
-        help={null}
-        attributes={{ 'data-form-field': `${name}-person-filter` }}
-        required={false}
-        onChange={setPersonId}
-      />
+      {linkedPerson ? null : (
+        <PersonPickerField
+          name={`${name}-person-filter`}
+          value={personId}
+          label={<span className="text-xs">Сотрудник для поиска учётной записи</span>}
+          help={null}
+          attributes={{ 'data-form-field': `${name}-person-filter` }}
+          required={false}
+          onChange={setPersonId}
+        />
+      )}
       {!singlePersonId ? (
         <div className="flex h-10 w-full items-center rounded-md border border-dashed border-border bg-muted/20 px-3 text-xs text-muted-foreground">
           Сначала выберите сотрудника выше
@@ -671,7 +637,7 @@ function groupMatchesToken(group: DirectoryGroup, token: string): boolean {
     ?.trim()
     .toLowerCase();
   return (
-    group.external_id?.trim().toLowerCase() === needle ||
+    group.external_id.trim().toLowerCase() === needle ||
     group.locator_dn?.trim().toLowerCase() === needle ||
     group.display_name.toLowerCase() === needle ||
     cn === cnNeedle
@@ -984,6 +950,7 @@ function SelectedGroupsSummary({
 
 function EmptyGroupTrigger({
   single,
+  disabled,
   open,
   onOpen,
   triggerRef,
@@ -994,6 +961,7 @@ function EmptyGroupTrigger({
   invalid,
 }: Readonly<{
   single: boolean;
+  disabled: boolean;
   open: boolean;
   onOpen: () => void;
   triggerRef: RefObject<HTMLButtonElement | null>;
@@ -1008,6 +976,7 @@ function EmptyGroupTrigger({
     <Button
       ref={triggerRef}
       id={triggerId}
+      disabled={disabled}
       type="button"
       variant="outline"
       className="h-10 w-full justify-between px-3 text-left font-normal text-muted-foreground hover:text-foreground"
@@ -1039,10 +1008,7 @@ function GroupPickerRow({
   onToggle: (id: string) => void;
 }>) {
   const t = useText();
-  const info = cleanGroupDisplay(
-    group.locator_dn ?? group.external_id ?? group.id,
-    group.display_name,
-  );
+  const info = cleanGroupDisplay(group.locator_dn ?? group.external_id, group.display_name);
   return (
     <button
       type="button"
@@ -1083,7 +1049,7 @@ function GroupPickerRow({
             </p>
           ) : null}
           <p className="text-xs [overflow-wrap:anywhere]">
-            External ID: {group.external_id ?? '—'} · Locator DN: {group.locator_dn ?? '—'}
+            External ID: {group.external_id} · Locator DN: {group.locator_dn ?? '—'}
           </p>
         </div>
       </div>
@@ -1166,6 +1132,7 @@ function GroupPickerDialog({
   onToggle,
   sources,
   sourceId,
+  managed,
   onSourceId,
   targetSource,
   query,
@@ -1185,6 +1152,7 @@ function GroupPickerDialog({
     refetch: () => Promise<unknown>;
   };
   sourceId: string;
+  managed: boolean;
   onSourceId: (id: string) => void;
   targetSource: string | undefined;
   query: string;
@@ -1208,18 +1176,22 @@ function GroupPickerDialog({
               </span>
             ) : null}
           </DialogDescription>
-          <Select value={sourceId} onValueChange={onSourceId}>
-            <SelectTrigger aria-label={t('pickerGroupSourceLabel')}>
-              <SelectValue placeholder={t('pickerGroupSourcePlaceholder')} />
-            </SelectTrigger>
-            <SelectContent>
-              {sources.data?.map((source) => (
-                <SelectItem key={source.id} value={source.id}>
-                  {source.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          {managed ? (
+            <p className="text-sm break-all">{targetSource}</p>
+          ) : (
+            <Select value={sourceId} onValueChange={onSourceId}>
+              <SelectTrigger aria-label={t('pickerGroupSourceLabel')}>
+                <SelectValue placeholder={t('pickerGroupSourcePlaceholder')} />
+              </SelectTrigger>
+              <SelectContent>
+                {sources.data?.map((source) => (
+                  <SelectItem key={source.id} value={source.id}>
+                    {source.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
           <div className="relative mt-2">
             <Search
               className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
@@ -1284,6 +1256,7 @@ function GroupPickerDialog({
 
 export function GroupPickerField({
   name,
+  managedSourceId,
   value,
   role,
   roleGroups,
@@ -1303,6 +1276,7 @@ export function GroupPickerField({
   attributes: FieldControlProps['attributes'];
   onChange: (value: unknown, origin?: GroupSelectionOrigin) => void;
   accountSource?: string | undefined;
+  managedSourceId?: string | undefined;
   role?: string | undefined;
   roleGroups?: Record<string, unknown> | undefined;
   single?: boolean | undefined;
@@ -1325,19 +1299,25 @@ export function GroupPickerField({
     queryFn: api.listGroupSources,
   });
 
-  const [sourceId, setSourceId] = useState('');
+  const [chosenSourceId, setSourceId] = useState('');
+  const managed = managedSourceId !== undefined;
+  const sourceId = managedSourceId ?? chosenSourceId;
   const targetSource = sourcesQuery.data?.find((source) => source.id === sourceId)?.name;
 
   const groupsQuery = usePickerList<DirectoryGroup>(
     query,
-    ['source-groups-picker', targetSource ?? ''],
+    [managed ? 'managed-source-groups' : 'source-groups-picker', targetSource ?? '', sourceId],
     (params) =>
       targetSource
-        ? api.listSourceGroups(targetSource, params)
+        ? api.listSourceGroups(targetSource, managed ? { ...params, managed_only: true } : params)
         : Promise.reject(new Error('no source')),
     Boolean(targetSource),
   );
-  const groups = groupsQuery.items;
+  const groups = managed
+    ? groupsQuery.items.filter(
+        (group) => group.source_id === sourceId && group.management_available,
+      )
+    : groupsQuery.items;
   const [selectedGroups, setSelectedGroups] = useState<Record<string, DirectoryGroup>>({});
   const updateSelection = useRoleGroupSelection({
     role,
@@ -1423,6 +1403,7 @@ export function GroupPickerField({
       ) : (
         <EmptyGroupTrigger
           single={single}
+          disabled={managed && !sourceId}
           open={open}
           onOpen={openPicker}
           triggerRef={triggerRef}
@@ -1444,6 +1425,7 @@ export function GroupPickerField({
         onToggle={toggleGroup}
         sources={sourcesQuery}
         sourceId={sourceId}
+        managed={managed}
         onSourceId={setSourceId}
         targetSource={targetSource}
         query={query}
@@ -1487,50 +1469,42 @@ export function DateTimePickerField({
     onChange(d.toISOString());
   };
 
-  const PRESETS = [
-    { label: '+1 день', days: 1 },
-    { label: '+7 дней', days: 7 },
-    { label: '+30 дней', days: 30 },
-    { label: '+90 дней', days: 90 },
-    { label: '+1 год', days: 365 },
-  ];
+  const t = useText();
 
   return (
-    <div className="space-y-1.5 sm:col-span-2">
+    <div className="min-w-0 space-y-1.5">
       {label}
       <div className="flex flex-wrap items-center gap-1.5 pb-1">
-        <span className="text-[11px] text-muted-foreground mr-1">Быстрый срок:</span>
-        <Button
-          type="button"
-          variant={!isoValue ? 'default' : 'outline'}
-          size="sm"
-          className="h-6 rounded-md px-2 text-[11px]"
-          onClick={() => {
-            onChange(undefined);
-          }}
-        >
-          Бессрочно
-        </Button>
-        {PRESETS.map((p) => (
+        {!required && (
           <Button
-            key={p.days}
+            type="button"
+            variant={!isoValue ? 'default' : 'outline'}
+            size="sm"
+            onClick={() => {
+              onChange(undefined);
+            }}
+          >
+            {t('grantIndefiniteOption')}
+          </Button>
+        )}
+        {[1, 7, 30, 90, 365].map((days) => (
+          <Button
+            key={days}
             type="button"
             variant="outline"
             size="sm"
-            className="h-6 rounded-md px-2 text-[11px]"
             onClick={() => {
-              applyPresetDays(p.days);
+              applyPresetDays(days);
             }}
           >
-            {p.label}
+            +{formatDays(days)}
           </Button>
         ))}
       </div>
-      <div className="flex items-center gap-2">
+      <div className="min-w-0">
         <Input
           type="datetime-local"
           value={toLocalDateTime(isoValue)}
-          placeholder="Бессрочно"
           onChange={(e) => {
             const raw = e.target.value;
             if (!raw) {
@@ -1544,33 +1518,9 @@ export function DateTimePickerField({
           required={required}
           {...attributes}
         />
-        {isoValue ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-9 px-2 text-xs text-muted-foreground hover:text-foreground shrink-0"
-            onClick={() => {
-              onChange(undefined);
-            }}
-            title="Сделать доступ бессрочным"
-          >
-            <X className="size-3.5 mr-1" />
-            <span>Бессрочно</span>
-          </Button>
-        ) : null}
       </div>
       <p className="text-xs text-muted-foreground">
-        {isoValue ? (
-          <>
-            Срок действия:{' '}
-            <span className="font-semibold text-foreground">{formatDateTime(isoValue)}</span>
-          </>
-        ) : (
-          <span className="text-muted-foreground">
-            Бессрочно (доступ выдаётся без ограничения по времени)
-          </span>
-        )}
+        {t('accessTimezone', { zone: Intl.DateTimeFormat().resolvedOptions().timeZone })}
       </p>
       {help}
     </div>
@@ -1580,6 +1530,7 @@ export function DateTimePickerField({
 export function SourcePickerField({
   value,
   sourceKind,
+  managed = false,
   label,
   help,
   attributes,
@@ -1589,6 +1540,7 @@ export function SourcePickerField({
   value: unknown;
   /** Plugin kind (or `namespace.*`) the process schema allows, if declared. */
   sourceKind?: string | undefined;
+  managed?: boolean;
   label: ReactNode;
   help: ReactNode;
   attributes: FieldControlProps['attributes'];
@@ -1603,13 +1555,17 @@ export function SourcePickerField({
   const t = useText();
   const sources: Source[] = sourcesQuery.data ?? [];
   const selected = typeof value === 'string' ? value : '';
-  const allowed = sourceKind
-    ? sources.filter((source) => sourceKindMatches(sourceKind, source.kind))
-    : sources;
+  const allowed = sources.filter(
+    (source) =>
+      (!sourceKind || sourceKindMatches(sourceKind, source.kind)) &&
+      (!managed ||
+        (source.config.allow_writes === true &&
+          source.config.sync_memberships === true &&
+          Array.isArray(source.config.managed_group_ids) &&
+          source.config.managed_group_ids.length > 0)),
+  );
   const selectedSource = sources.find((source) => source.id === selected);
-  const mismatch =
-    Boolean(selected) &&
-    (!selectedSource || (sourceKind ? !sourceKindMatches(sourceKind, selectedSource.kind) : false));
+  const mismatch = Boolean(selected) && !allowed.some((source) => source.id === selected);
   const onlyAllowed = allowed.length === 1 ? allowed[0]?.id : undefined;
   useEffect(() => {
     if (!selected && onlyAllowed) onChange(onlyAllowed);
@@ -1621,7 +1577,9 @@ export function SourcePickerField({
         {label}
         <div className="rounded-md border border-dashed border-border bg-muted/20 p-3 text-xs text-muted-foreground">
           <p className="font-medium text-foreground">
-            {t('sourceKindEmptyTitle', { kind: sourceKind })}
+            {managed
+              ? t('managedGroupSourceMissing')
+              : t('sourceKindEmptyTitle', { kind: sourceKind })}
           </p>
           <p className="mt-1">{t('sourceKindEmptyHint')}</p>
           <Button asChild variant="outline" size="sm" className="mt-2 h-7 text-xs">
@@ -1660,13 +1618,15 @@ export function SourcePickerField({
       {mismatch ? (
         <div className="flex flex-wrap items-center gap-2 rounded border border-danger/30 bg-danger/5 px-2 py-1.5 text-[11px] text-danger">
           <span>
-            {selectedSource
-              ? t('sourceKindMismatch', {
-                  name: selectedSource.name,
-                  expected: sourceKind ?? '',
-                  actual: selectedSource.kind,
-                })
-              : t('sourceKindMissing', { name: selected, expected: sourceKind ?? '' })}
+            {managed
+              ? t('managedGroupSourceMissing')
+              : selectedSource
+                ? t('sourceKindMismatch', {
+                    name: selectedSource.name,
+                    expected: sourceKind ?? '',
+                    actual: selectedSource.kind,
+                  })
+                : t('sourceKindMissing', { name: selected, expected: sourceKind ?? '' })}
           </span>
           <Button
             type="button"

@@ -103,7 +103,7 @@ const ROOT_KEYS: [&str; 7] = [
 ];
 
 /// Property keywords this subset enforces. Anything else is refused.
-const PROPERTY_KEYS: [&str; 20] = [
+const PROPERTY_KEYS: [&str; 21] = [
     "type",
     "title",
     "description",
@@ -120,6 +120,7 @@ const PROPERTY_KEYS: [&str; 20] = [
     "x-urm-visible-if",
     "x-urm-required-if",
     "x-urm-source-kind",
+    "x-urm-managed-group-source",
     "x-urm-compute",
     "x-urm-role-groups",
     "x-urm-multiline",
@@ -562,6 +563,7 @@ fn check_properties(object: &Map<String, Value>, violations: &mut Vec<FormViolat
     }
     check_visibility(properties, violations);
     check_required_if(object.get("required"), properties, violations);
+    check_managed_group_sources(object.get("required"), properties, violations);
     check_required(object.get("required"), properties, violations);
     if let Some(order) = object.get("x-urm-order") {
         let valid = order.as_array().is_some_and(|entries| {
@@ -738,6 +740,103 @@ fn check_required_if(
             ));
         }
         check_predicate_reference(REQUIRED_IF_RULE, name, raw, properties, &secrets, violations);
+    }
+}
+
+/// `x-urm-managed-group-source` binds a scalar `urm-group-id` field to the
+/// launch form's mandatory Keycloak source picker. It names that sibling field,
+/// so the renderer and admission read the same binding without a second source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ManagedGroupBinding {
+    pub(crate) group: String,
+    pub(crate) source: String,
+}
+
+/// Validated managed-group bindings in schema property order.
+pub(crate) fn managed_group_bindings(schema: &Value) -> Vec<ManagedGroupBinding> {
+    schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, property)| {
+            let source =
+                property.as_object()?.get("x-urm-managed-group-source")?.as_str()?.to_owned();
+            Some(ManagedGroupBinding { group: name.clone(), source })
+        })
+        .collect()
+}
+
+fn check_managed_group_sources(
+    required: Option<&Value>,
+    properties: &Map<String, Value>,
+    violations: &mut Vec<FormViolation>,
+) {
+    const MAX_MANAGED_GROUP_SOURCE: usize = 80;
+    let required: BTreeSet<&str> = required
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    for (name, property) in properties {
+        let Some(raw) = property.get("x-urm-managed-group-source") else { continue };
+        let path = format!("/properties/{name}/x-urm-managed-group-source");
+        let reject = |violations: &mut Vec<FormViolation>, message: &str| {
+            violations.push(violation(path.clone(), "managed_group_source_invalid", message));
+        };
+        let Some(source_name) = raw.as_str() else {
+            reject(violations, "`x-urm-managed-group-source` must be a source field name");
+            continue;
+        };
+        if source_name.is_empty()
+            || source_name.chars().count() > MAX_MANAGED_GROUP_SOURCE
+            || source_name.chars().any(char::is_control)
+        {
+            reject(
+                violations,
+                "`x-urm-managed-group-source` must be a nonblank source field name, at most 80 characters",
+            );
+            continue;
+        }
+        if property.get("type").and_then(Value::as_str) != Some("string")
+            || property.get("format").and_then(Value::as_str) != Some("urm-group-id")
+        {
+            reject(
+                violations,
+                "`x-urm-managed-group-source` is allowed only on a scalar string field with format `urm-group-id`",
+            );
+            continue;
+        }
+        if source_name == name {
+            reject(violations, "`x-urm-managed-group-source` must not reference its own field");
+            continue;
+        }
+        let Some(source) = properties.get(source_name) else {
+            reject(
+                violations,
+                "`x-urm-managed-group-source` must reference a declared sibling source field",
+            );
+            continue;
+        };
+        if !required.contains(source_name) {
+            reject(
+                violations,
+                "`x-urm-managed-group-source` must reference a source field listed in `required`",
+            );
+            continue;
+        }
+        if source.get("type").and_then(Value::as_str) != Some("string")
+            || source.get("x-urm-source-kind").and_then(Value::as_str) != Some("idp.keycloak")
+            || is_secret_property(source)
+            || source.get("x-urm-visible-if").is_some()
+            || source.get("x-urm-required-if").is_some()
+        {
+            reject(
+                violations,
+                "`x-urm-managed-group-source` must reference a required, unconditional, non-secret string sibling with `x-urm-source-kind` `idp.keycloak`",
+            );
+        }
     }
 }
 
@@ -1992,6 +2091,78 @@ mod tests {
             assert!(
                 violations.iter().any(|violation| violation.code == "source_kind_invalid"),
                 "{violations:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn managed_group_source_annotation_requires_scalar_group_and_mandatory_keycloak_source() {
+        let valid = json!({
+            "type": "object",
+            "title": "Keycloak onboarding",
+            "additionalProperties": false,
+            "required": ["source", "group_id"],
+            "properties": {
+                "source": {
+                    "type": "string",
+                    "title": "Source",
+                    "x-urm-source-kind": "idp.keycloak"
+                },
+                "group_id": {
+                    "type": "string",
+                    "title": "Group",
+                    "format": "urm-group-id",
+                    "x-urm-managed-group-source": "source"
+                }
+            }
+        });
+        validate_form_schema(&valid).unwrap();
+        assert_eq!(
+            super::managed_group_bindings(&valid),
+            vec![super::ManagedGroupBinding {
+                group: "group_id".to_owned(),
+                source: "source".to_owned(),
+            }]
+        );
+        let mut missing_required = valid.clone();
+        missing_required["required"] = json!(["group_id"]);
+        let mut wrong_kind = valid.clone();
+        wrong_kind["properties"]["source"]["x-urm-source-kind"] = json!("directory.*");
+        let mut secret_source = valid.clone();
+        secret_source["properties"]["source"]["writeOnly"] = json!(true);
+        let mut conditional_source = valid.clone();
+        conditional_source["properties"]["source"]["x-urm-visible-if"] = json!(null);
+        let mut self_reference = valid.clone();
+        self_reference["properties"]["group_id"]["x-urm-managed-group-source"] = json!("group_id");
+        let mut undeclared = valid.clone();
+        undeclared["properties"]["group_id"]["x-urm-managed-group-source"] = json!("other");
+        let mut wrong_format = valid.clone();
+        wrong_format["properties"]["group_id"]["format"] = json!("email");
+        let mut list_group = valid.clone();
+        list_group["properties"]["group_id"] = json!({
+            "type": "array",
+            "title": "Groups",
+            "uniqueItems": true,
+            "items": {"type": "string", "format": "urm-group-id"},
+            "x-urm-managed-group-source": "source"
+        });
+        let mut bad_value = valid.clone();
+        bad_value["properties"]["group_id"]["x-urm-managed-group-source"] = json!(7);
+        for (label, schema) in [
+            ("missing required", missing_required),
+            ("wrong kind", wrong_kind),
+            ("secret source", secret_source),
+            ("conditional source", conditional_source),
+            ("self reference", self_reference),
+            ("undeclared source", undeclared),
+            ("wrong format", wrong_format),
+            ("list group", list_group),
+            ("non-string binding", bad_value),
+        ] {
+            let violations = validate_form_schema(&schema).expect_err(label);
+            assert!(
+                violations.iter().any(|item| item.code == "managed_group_source_invalid"),
+                "{label}: {violations:?}"
             );
         }
     }

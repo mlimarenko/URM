@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
+import { UserCog, Users } from 'lucide-react';
 import { api, type AccessEntry, type AccessGrant } from '@/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -19,6 +20,7 @@ import { DEFAULT_PAGE_SIZE } from '@/lib/pagination';
 import { encodeTableFilters, parseTableFilters, type TableFilters } from '@/lib/table-filters';
 import { FilterSelect } from './list-controls';
 import { DataTable, type DataColumn, type DataTablePagination } from './data-table';
+import { RowActionBar } from './row-actions';
 import { DnValue, Panel, PanelHeader, Pill } from './primitives';
 import { GrantNoticePolicyDetails, GrantNoticeSummary } from './grant-notice-policy';
 import { GrantNoticeDeliveries } from './grant-notice-deliveries';
@@ -310,26 +312,27 @@ function actionsCell(
     if (!launch) return null;
     if (!launchable(entry)) return null;
     return (
-      <div className="flex flex-wrap gap-2">
-        <Button
-          type="button"
-          variant="outline"
-          onClick={() => {
-            launch({ kind: 'account', id: entry.account_id, label: entry.account_name });
-          }}
-        >
-          {t('accessLaunchAccountProcess')}
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          onClick={() => {
-            launch({ kind: 'group', id: entry.group_id, label: accessName(entry) });
-          }}
-        >
-          {t('accessLaunchGroupProcess')}
-        </Button>
-      </div>
+      <RowActionBar
+        menuLabel={t('entityActions', { name: accessName(entry) })}
+        inline={[
+          {
+            id: 'launch-account',
+            label: t('accessLaunchAccountProcess'),
+            icon: <UserCog className="size-4" aria-hidden="true" />,
+            onSelect: () => {
+              launch({ kind: 'account', id: entry.account_id, label: entry.account_name });
+            },
+          },
+          {
+            id: 'launch-group',
+            label: t('accessLaunchGroupProcess'),
+            icon: <Users className="size-4" aria-hidden="true" />,
+            onSelect: () => {
+              launch({ kind: 'group', id: entry.group_id, label: accessName(entry) });
+            },
+          },
+        ]}
+      />
     );
   };
 }
@@ -467,6 +470,7 @@ function AccessTable({
             id: 'actions',
             header: t('tableActions'),
             required: true,
+            className: 'w-px whitespace-nowrap text-right',
             cell: actionsCell(t, onLaunch, launchable),
           },
         ]

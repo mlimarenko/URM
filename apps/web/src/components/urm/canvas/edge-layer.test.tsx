@@ -20,7 +20,7 @@ const body: ProcessBody = {
   ],
 };
 
-function Harness() {
+function Harness({ zoom }: Readonly<{ zoom?: number }>) {
   const [state, dispatch] = useReducer(editorReducer, body, initialEditorState);
   return (
     <>
@@ -32,6 +32,7 @@ function Harness() {
         })}
         selection={state.selection}
         pending={null}
+        zoom={zoom}
         onSelectEdge={(index) => {
           dispatch({ type: 'setSelection', selection: { nodeIds: [], edgeIndexes: [index] } });
         }}
@@ -61,4 +62,37 @@ it('selects terminal and normal paths by index without deleting on a repeated cl
   expect(screen.getByTestId('selection')).toHaveTextContent('0');
   fireEvent.doubleClick(terminal);
   expect(screen.getByTestId('edges')).toHaveTextContent(JSON.stringify(body.edges));
+});
+
+it('exposes each edge hit target to keyboard selection with its own name', () => {
+  render(
+    <I18nProvider>
+      <Harness />
+    </I18nProvider>,
+  );
+  const normal = screen.getByTestId('canvas-edge-hit-1');
+  expect(normal).toHaveAttribute('role', 'button');
+  expect(normal).toHaveAttribute('tabindex', '0');
+  expect(normal.getAttribute('aria-label')).toContain('Связь #2');
+  expect(normal.getAttribute('aria-label')).toContain('False');
+  normal.focus();
+  fireEvent.keyDown(normal, { key: 'Enter' });
+  expect(screen.getByTestId('selection')).toHaveTextContent('1');
+  expect(normal).toHaveAttribute('aria-pressed', 'true');
+  fireEvent.keyDown(normal, { key: ' ' });
+  expect(screen.getByTestId('selection')).toHaveTextContent('1');
+
+  const terminal = screen.getByTestId('canvas-edge-hit-0');
+  fireEvent.keyDown(terminal, { key: 'Enter' });
+  expect(screen.getByTestId('selection')).toHaveTextContent('0');
+  expect(screen.getByTestId('edges')).toHaveTextContent(JSON.stringify(body.edges));
+});
+
+it('keeps the invisible hit stroke readable at reduced zoom', () => {
+  render(
+    <I18nProvider>
+      <Harness zoom={0.5} />
+    </I18nProvider>,
+  );
+  expect(screen.getByTestId('canvas-edge-hit-1')).toHaveAttribute('stroke-width', '24');
 });

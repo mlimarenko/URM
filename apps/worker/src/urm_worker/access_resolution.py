@@ -21,6 +21,7 @@ from urm_worker.access_contract import (
 from urm_worker.internal_api import AccessAccountResolutionEndpoint, list_sources, sync_people
 from urm_worker.plugins import ActionContext
 from urm_worker.sync import read_directory_snapshot
+from urm_worker.sync_contract import DIRECTORY_LDAP, IDP_KEYCLOAK
 
 
 def _check_cancellation() -> None:
@@ -59,7 +60,11 @@ class ProcessAccountResolution:
         )
         _check_cancellation()
         source = next((source for source in sources if source.id == str(initial.source_id)), None)
-        if source is None or source.kind != "directory.ldap":
+        if (
+            source is None
+            or source.kind not in {DIRECTORY_LDAP, IDP_KEYCLOAK}
+            or not source.sync_enabled
+        ):
             raise ApplicationError(
                 "Pinned directory source is unavailable.",
                 type="ResolutionSourceUnavailable",

@@ -567,6 +567,9 @@ impl From<TemplateRunsError> for TemplateSchedulesError {
         match error {
             TemplateRunsError::Forbidden => Self::Forbidden,
             TemplateRunsError::ResourceContext(status) => Self::ResourceContext(status),
+            TemplateRunsError::ManagedGroupUnavailable { field, detail } => {
+                Self::InvalidInput(format!("field '{field}' {detail}"))
+            }
             TemplateRunsError::InvalidInput(detail) => Self::InvalidInput(detail),
             TemplateRunsError::NotFound => Self::TemplateNotFound,
             TemplateRunsError::NotPublished => Self::NotPublished,

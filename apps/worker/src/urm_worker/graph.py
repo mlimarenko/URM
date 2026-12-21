@@ -647,25 +647,29 @@ class Graph(BaseModel):
         требует 2+ безусловных веток, ведущих в разные узлы.
         """
         outgoing = self.outgoing(node.id)
-        min_parallel_branches = 2
         if isinstance(node, ParallelNode):
-            if len(outgoing) < min_parallel_branches:
-                raise ValueError(f"узел '{node.id}' (parallel) требует минимум 2 ветки")
-            targets: set[str] = set()
-            for edge in outgoing:
-                if edge.when is not None:
-                    raise ValueError(f"рёбра parallel-узла '{node.id}' должны быть безусловными")
-                if edge.to is None:
-                    raise ValueError(f"рёбра parallel-узла '{node.id}' должны вести в узел")
-                if edge.to in targets:
-                    raise ValueError(f"ветки parallel-узла '{node.id}' должны вести в разные узлы")
-                targets.add(edge.to)
+            self._check_parallel_outgoing(node, outgoing)
             return
         defaults = [edge for edge in outgoing if edge.when is None]
         if len(defaults) > 1:
             raise ValueError(f"узел '{node.id}' имеет более одного ребра по умолчанию")
         if not defaults and outgoing:
             raise ValueError(f"узел '{node.id}' должен иметь безусловное ребро по умолчанию")
+
+    @staticmethod
+    def _check_parallel_outgoing(node: ParallelNode, outgoing: list[Edge]) -> None:
+        min_parallel_branches = 2
+        if len(outgoing) < min_parallel_branches:
+            raise ValueError(f"узел '{node.id}' (parallel) требует минимум 2 ветки")
+        targets: set[str] = set()
+        for edge in outgoing:
+            if edge.when is not None:
+                raise ValueError(f"рёбра parallel-узла '{node.id}' должны быть безусловными")
+            if edge.to is None:
+                raise ValueError(f"рёбра parallel-узла '{node.id}' должны вести в узел")
+            if edge.to in targets:
+                raise ValueError(f"ветки parallel-узла '{node.id}' должны вести в разные узлы")
+            targets.add(edge.to)
 
     def _check_parallel_regions(self) -> None:
         """Проверить корректность областей parallel: без петель к развилке и множества join."""
@@ -675,34 +679,36 @@ class Graph(BaseModel):
                 continue
             joins: set[str] = set()
             for edge in self.outgoing(node.id):
-                if edge.to is None:
-                    continue
-                visited = {edge.to}
-                stack = [edge.to]
-                while stack:
-                    cur = stack.pop()
-                    if cur == node.id:
-                        raise ValueError(
-                            f"ветка parallel-узла '{node.id}' не должна возвращаться в развилку"
-                        )
-                    if node_types.get(cur) == "join":
-                        joins.add(cur)
-                        continue
-                    for next_edge in self.outgoing(cur):
-                        target = next_edge.to
-                        if target is None:
-                            continue
-                        if target == node.id:
-                            raise ValueError(
-                                f"ветка parallel-узла '{node.id}' не должна возвращаться в развилку"
-                            )
-                        if target not in visited:
-                            visited.add(target)
-                            stack.append(target)
+                if edge.to is not None:
+                    joins.update(self._parallel_branch_joins(edge.to, node.id, node_types))
             if len(joins) > 1:
                 raise ValueError(
                     f"ветки parallel-узла '{node.id}' не могут сходиться в нескольких join"
                 )
+
+    def _parallel_branch_joins(
+        self, entry: str, fork_id: str, node_types: Mapping[str, str]
+    ) -> set[str]:
+        """Собрать первые join на путях ветки, не обходя рёбра из этих join."""
+        loop_error = f"ветка parallel-узла '{fork_id}' не должна возвращаться в развилку"
+        if entry == fork_id:
+            raise ValueError(loop_error)
+        joins: set[str] = set()
+        visited = {entry}
+        stack = [entry]
+        while stack:
+            cur = stack.pop()
+            if node_types.get(cur) == "join":
+                joins.add(cur)
+                continue
+            for edge in self.outgoing(cur):
+                target = edge.to
+                if target == fork_id:
+                    raise ValueError(loop_error)
+                if target is not None and target not in visited:
+                    visited.add(target)
+                    stack.append(target)
+        return joins
 
     def _check_termination(self) -> None:
         """Отвергнуть замкнутый цикл: у каждого узла есть путь к завершению.
@@ -935,17 +941,16 @@ def _check_step_availability(
             )
 
 
-def _structural_dominators(graph: Graph) -> dict[str, set[str]]:
-    ids = {node.id for node in graph.nodes}
-    dominators = {node_id: {node_id} if node_id == graph.start else ids.copy() for node_id in ids}
-    predecessors = {node_id: set[str]() for node_id in ids}
-    for edge in graph.edges:
-        if edge.to is not None:
-            predecessors[edge.to].add(edge.from_)
+def _converge_dominators(
+    dominators: dict[str, set[str]],
+    predecessors: Mapping[str, set[str]],
+    node_ids: list[str],
+) -> None:
+    """Intersect predecessor guarantees to a fixed point, leaving the entry unchanged."""
     changed = True
     while changed:
         changed = False
-        for node_id in sorted(ids - {graph.start}):
+        for node_id in node_ids:
             parents = predecessors[node_id]
             common = (
                 set.intersection(*(dominators[parent] for parent in parents)) if parents else set()
@@ -954,17 +959,29 @@ def _structural_dominators(graph: Graph) -> dict[str, set[str]]:
             if updated != dominators[node_id]:
                 dominators[node_id] = updated
                 changed = True
+
+
+def _structural_dominators(graph: Graph) -> dict[str, set[str]]:
+    ids = {node.id for node in graph.nodes}
+    dominators = {node_id: {node_id} if node_id == graph.start else ids.copy() for node_id in ids}
+    predecessors = {node_id: set[str]() for node_id in ids}
+    for edge in graph.edges:
+        if edge.to is not None:
+            predecessors[edge.to].add(edge.from_)
+    _converge_dominators(dominators, predecessors, sorted(ids - {graph.start}))
     join_extras = _join_guaranteed_nodes(graph, dominators)
-    if join_extras:
-        for dom_set in dominators.values():
-            for ancestor in list(dom_set):
-                bonus = join_extras.get(ancestor)
-                if bonus:
-                    dom_set.update(bonus)
+    if not join_extras:
+        return dominators
+    for dom_set in dominators.values():
+        for ancestor in list(dom_set):
+            bonus = join_extras.get(ancestor)
+            if bonus:
+                dom_set.update(bonus)
     return dominators
 
 
-def _branch_dominates_target(graph: Graph, entry: str, join_id: str) -> set[str]:
+def _branch_region(graph: Graph, entry: str, join_id: str) -> set[str]:
+    """Collect nodes reachable from the branch entry without walking past its target join."""
     region = {entry}
     stack = [entry]
     while stack:
@@ -975,26 +992,26 @@ def _branch_dominates_target(graph: Graph, entry: str, join_id: str) -> set[str]
             if edge.to is not None and edge.to not in region:
                 region.add(edge.to)
                 stack.append(edge.to)
+    return region
+
+
+def _branch_dominates_target(graph: Graph, entry: str, join_id: str) -> set[str]:
+    region = _branch_region(graph, entry, join_id)
     if join_id not in region:
         return set()
+    predecessors = {nid: set[str]() for nid in region}
+    for edge in graph.edges:
+        target = edge.to
+        if (
+            target is not None
+            and target in region
+            and edge.from_ in region
+            and edge.from_ != join_id
+        ):
+            predecessors[target].add(edge.from_)
     doms = {nid: ({nid} if nid == entry else set(region)) for nid in region}
-    changed = True
-    while changed:
-        changed = False
-        for nid in region:
-            if nid == entry:
-                continue
-            pred_sets = [
-                doms[edge.from_]
-                for edge in graph.edges
-                if edge.to == nid and edge.from_ in region and edge.from_ != join_id
-            ]
-            common = set.intersection(*pred_sets) if pred_sets else set()
-            updated = common | {nid}
-            if updated != doms[nid]:
-                doms[nid] = updated
-                changed = True
-    return doms.get(join_id, set())
+    _converge_dominators(doms, predecessors, [nid for nid in region if nid != entry])
+    return doms[join_id]
 
 
 def _join_guaranteed_nodes(graph: Graph, dominators: Mapping[str, set[str]]) -> dict[str, set[str]]:

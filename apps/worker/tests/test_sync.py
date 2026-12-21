@@ -31,12 +31,14 @@ from temporalio.testing import ActivityEnvironment, WorkflowEnvironment
 from temporalio.worker import Worker
 from urm_directory_ldap import plugin as ldap_plugin
 from urm_directory_ldap.plugin import LdapConfig, _list_users
+from urm_idp_keycloak.plugin import KeycloakProvider
 
 from urm_worker import run_reporting as run_reporting_module
 from urm_worker import sync as sync_module
 from urm_worker.config import WorkerConfig
 from urm_worker.logging import JsonFormatter
 from urm_worker.plugins import ActionContext, Secret, SecretRef
+from urm_worker.plugins.resources import ResourceError
 from urm_worker.run_contract import REPORT_RUN_ACTIVITY, REPORT_RUN_STEPS_ACTIVITY, RunReport
 from urm_worker.run_reporting import RunReportingActivities
 from urm_worker.sync import (
@@ -49,6 +51,7 @@ from urm_worker.sync import (
 )
 from urm_worker.sync_contract import (
     DEFAULT_SYNC_INTERVAL,
+    IDP_KEYCLOAK,
     LOAD_SOURCE_ACTIVITY,
     MAIL_STALWART,
     PUSH_MAILBOXES_ACTIVITY,
@@ -110,6 +113,55 @@ def _source(**overrides: object) -> SourceRecord:
     }
     payload.update(overrides)
     return SourceRecord.model_validate(payload)
+
+
+@pytest.mark.asyncio
+async def test_keycloak_sync_requires_opt_in_and_resolves_only_native_pairs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = _source(
+        kind=IDP_KEYCLOAK,
+        config={
+            "base_url": "https://idp.example.test",
+            "realm": "test",
+            "client_id": "inventory",
+            "client_secret_ref": "inventory-client",
+        },
+    )
+
+    async def no_secret(_ref: SecretRef) -> Secret:
+        raise AssertionError("no live client")
+
+    pairs = [(ALICE_ID, GROUP_ID)]
+
+    async def snapshot(
+        _self: KeycloakProvider, _ctx: ActionContext, _config: BaseModel
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[tuple[str, str]]]:
+        return (
+            [{"external_id": ALICE_ID, "attributes": {"login": "alice", "disabled": False}}],
+            [
+                {
+                    "external_id": GROUP_ID,
+                    "name": "Design",
+                    "attributes": {"membership_support": "keycloak_direct"},
+                }
+            ],
+            pairs,
+        )
+
+    ctx = ActionContext(secret_resolver=no_secret)
+    monkeypatch.setattr(KeycloakProvider, "membership_snapshot", snapshot)
+    with pytest.raises(ResourceError):
+        await sync_module.read_directory_snapshot(ctx, source)
+    source.config["sync_memberships"] = True
+    batch = await sync_module.read_directory_snapshot(ctx, source)
+    assert batch.accounts[0].locator_dn == f"users/{ALICE_ID}"
+    assert batch.groups[0].attributes == {"cn": "Design", "membership_support": "keycloak_direct"}
+    assert batch.memberships[0].account_external_id == ALICE_ID
+    assert batch.memberships[0].group_external_id == GROUP_ID
+    pairs.append((BOB_ID, GROUP_ID))
+    with pytest.raises(ResourceError):
+        await sync_module.read_directory_snapshot(ctx, source)
 
 
 @pytest.mark.parametrize("failed_read", [None, "users", "groups"])
@@ -831,6 +883,7 @@ async def test_reconcile_creates_missing_schedules_and_removes_orphans(
     live_id = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"
     mail_id = "cccccccc-3333-4333-8333-cccccccccccc"
     orphan_id = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb"
+    realm_id = "dddddddd-4444-4444-8444-dddddddddddd"
     monkeypatch.setenv("URM_INTERNAL_WORKER_TOKEN", "token")
     config = WorkerConfig(health_listen="127.0.0.1:0")
 
@@ -838,6 +891,8 @@ async def test_reconcile_creates_missing_schedules_and_removes_orphans(
         return [
             _source(id=live_id, name="ldap", sync_schedule={"every_seconds": 300}),
             _source(id=mail_id, name="mail", kind=MAIL_STALWART),
+            _source(id=realm_id, kind=IDP_KEYCLOAK, config={"sync_memberships": True}),
+            _source(id=orphan_id, kind=IDP_KEYCLOAK, config={}),
         ]
 
     monkeypatch.setattr(sync_module, "list_sources", only_live)
@@ -845,9 +900,9 @@ async def test_reconcile_creates_missing_schedules_and_removes_orphans(
 
     wanted = await reconcile_schedules(cast("Client", client), config)
 
-    assert wanted == {schedule_id(live_id), schedule_id(mail_id)}
+    assert wanted == {schedule_id(live_id), schedule_id(mail_id), schedule_id(realm_id)}
     assert client.deleted == [schedule_id(orphan_id)]
-    assert set(client.created) == {schedule_id(live_id), schedule_id(mail_id)}
+    assert set(client.created) == wanted
     interval = client.created[schedule_id(live_id)].spec.intervals[0].every
     assert interval == timedelta(seconds=300)
     mail_interval = client.created[schedule_id(mail_id)].spec.intervals[0].every

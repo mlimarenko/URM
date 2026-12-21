@@ -1,12 +1,14 @@
-//! Browser RUM ingestion: an unauthenticated, consent-gated batch of product
-//! telemetry events.
+//! Browser RUM configuration and ingestion: an unauthenticated,
+//! operator-controlled batch of product telemetry events.
 //!
 //! The endpoint is deliberately plain: it writes the product event taxonomy
 //! into ordinary `tracing` records (`VictoriaLogs` owns retention) and one
 //! `browser.rum` span per event (Tempo owns 168h). It never persists a body,
 //! never reads the session, and never records peer IP, cookies or headers.
-//! `total <= 16 KiB` is enforced before any event is inspected; the rate limit
-//! is keyed on the real TCP peer, exactly like the login limiter.
+//! `URM_TELEMETRY_ENABLED` defaults to `true`; setting it to `false` turns off
+//! both the config flag and ingestion. `total <= 16 KiB` is enforced before any
+//! event is inspected; the rate limit is keyed on the real TCP peer, exactly
+//! like the login limiter.
 
 use std::{net::IpAddr, num::NonZeroU32, sync::Arc};
 
@@ -17,13 +19,33 @@ use axum::{
     http::{Request, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::post,
+    routing::{get, post},
 };
 use governor::{DefaultKeyedRateLimiter, Quota};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::{AppState, auth::rate_limit};
+
+/// Environment variable controlling browser telemetry collection (default `true`).
+pub(crate) const TELEMETRY_ENABLED_ENV: &str = "URM_TELEMETRY_ENABLED";
+
+/// Public bootstrap payload returned by `GET /api/telemetry/config`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+pub(crate) struct TelemetryConfig {
+    pub(crate) enabled: bool,
+}
+
+pub(crate) fn telemetry_enabled_from_value(raw: Option<&str>) -> bool {
+    let Some(value) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return true;
+    };
+    !matches!(value.to_ascii_lowercase().as_str(), "false" | "0" | "no" | "off")
+}
+
+pub(crate) fn telemetry_enabled() -> bool {
+    telemetry_enabled_from_value(std::env::var(TELEMETRY_ENABLED_ENV).ok().as_deref())
+}
 
 /// Maximum batch body accepted by the route.
 pub(crate) const MAX_BODY_BYTES: usize = 16 * 1024;
@@ -131,13 +153,27 @@ pub(crate) struct RumEvent {
     occurred_at: Option<i64>,
 }
 
-/// The unauthenticated route: 202 for a valid batch, 400 for any schema or
-/// value refusal (including an over-limit body), 429 from the peer limiter.
+/// Public telemetry routes: `GET /api/telemetry/config` reports the operator
+/// switch, and `POST /api/telemetry/rum` accepts 202 for a valid batch, 404 when
+/// disabled, 400 for invalid input, and 429 from the peer limiter.
 pub(crate) fn router() -> Router<AppState> {
     let limiter = RumRateLimiter::new();
-    Router::new()
+    let ingest = Router::new()
         .route("/api/telemetry/rum", post(ingest_rum).layer(DefaultBodyLimit::max(MAX_BODY_BYTES)))
-        .layer(middleware::from_fn_with_state(limiter, enforce))
+        .layer(middleware::from_fn_with_state(limiter, enforce));
+    Router::new().route("/api/telemetry/config", get(telemetry_config)).merge(ingest)
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/telemetry/config",
+    tag = "telemetry",
+    responses(
+        (status = 200, description = "Browser telemetry configuration", body = TelemetryConfig),
+    )
+)]
+pub(crate) async fn telemetry_config() -> Json<TelemetryConfig> {
+    Json(TelemetryConfig { enabled: telemetry_enabled() })
 }
 
 #[utoipa::path(
@@ -148,10 +184,18 @@ pub(crate) fn router() -> Router<AppState> {
     responses(
         (status = 202, description = "Batch accepted"),
         (status = 400, description = "Invalid batch", body = String, content_type = "text/plain; charset=utf-8"),
+        (status = 404, description = "Telemetry disabled"),
         (status = 429, description = "Peer rate limit exceeded", body = String, content_type = "text/plain; charset=utf-8"),
     )
 )]
 pub(crate) async fn ingest_rum(body: Result<Json<RumBatch>, JsonRejection>) -> StatusCode {
+    handle_ingest_rum(telemetry_enabled(), body)
+}
+
+fn handle_ingest_rum(enabled: bool, body: Result<Json<RumBatch>, JsonRejection>) -> StatusCode {
+    if !enabled {
+        return StatusCode::NOT_FOUND;
+    }
     let Ok(Json(batch)) = body else {
         return StatusCode::BAD_REQUEST;
     };
@@ -373,7 +417,10 @@ async fn enforce(
 
 #[cfg(test)]
 mod tests {
-    use super::{RumBatch, RumEventName, validate};
+    use super::{
+        Json, RumBatch, RumEventName, StatusCode, TelemetryConfig, handle_ingest_rum,
+        telemetry_enabled_from_value, validate,
+    };
 
     fn batch(events: &str) -> String {
         format!(r#"{{"release":"dev","session":"0123456789abcdef","events":[{events}]}}"#)
@@ -516,5 +563,23 @@ mod tests {
     fn event_names_have_the_documented_wire_values() {
         assert_eq!(RumEventName::ProcessRunStarted.as_str(), "process_run_started");
         assert_eq!(RumEventName::JsError.as_str(), "js_error");
+    }
+
+    #[test]
+    fn telemetry_enabled_defaults_true_and_honors_false_values() {
+        for raw in [None, Some(""), Some("  "), Some("true"), Some("1"), Some("yes")] {
+            assert!(telemetry_enabled_from_value(raw), "{raw:?}");
+        }
+        for raw in
+            [Some("false"), Some("FALSE"), Some("0"), Some("no"), Some("off"), Some(" false ")]
+        {
+            assert!(!telemetry_enabled_from_value(raw), "{raw:?}");
+        }
+        assert_eq!(
+            serde_json::to_string(&TelemetryConfig { enabled: true }).expect("serialize"),
+            r#"{"enabled":true}"#
+        );
+        let batch = parse(&batch(valid_event())).expect("parses");
+        assert_eq!(handle_ingest_rum(false, Ok(Json(batch))), StatusCode::NOT_FOUND);
     }
 }

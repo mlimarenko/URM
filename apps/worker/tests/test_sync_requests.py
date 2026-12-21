@@ -27,6 +27,7 @@ from urm_worker.sync import (
 from urm_worker.sync_contract import (
     DEFAULT_SYNC_REQUESTS_INTERVAL,
     DIRECTORY_LDAP,
+    IDP_KEYCLOAK,
     MAIL_STALWART,
     SYNC_REQUESTS_SCHEDULE_ID,
     SYNC_SOURCE_WORKFLOW,
@@ -121,7 +122,7 @@ def configured_sources(monkeypatch: pytest.MonkeyPatch) -> list[SourceRecord]:
 
 
 @pytest.mark.asyncio(loop_scope="session")
-@pytest.mark.parametrize("kind", [DIRECTORY_LDAP, MAIL_STALWART])
+@pytest.mark.parametrize("kind", [DIRECTORY_LDAP, MAIL_STALWART, IDP_KEYCLOAK])
 async def test_source_added_after_startup_is_reconciled_before_manual_sync(
     monkeypatch: pytest.MonkeyPatch,
     kind: str,
@@ -146,7 +147,15 @@ async def test_source_added_after_startup_is_reconciled_before_manual_sync(
     client = _FakeClient()
     assert await reconcile_schedules(cast("Client", client), config) == set()
     assert client.created == {}
-    sources.append(SourceRecord(id=SOURCE_A, name="new-source", kind=kind))
+    source = SourceRecord(id=SOURCE_A, name="new-source", kind=kind)
+    sources.append(source)
+    if kind == IDP_KEYCLOAK:
+        assert await trigger_pending_syncs(cast("Client", client), config) == SyncRequestResult(
+            skipped=1
+        )
+        assert not client.triggers
+        assert not cleared
+        source.config["sync_memberships"] = True
 
     result = await trigger_pending_syncs(cast("Client", client), config)
 

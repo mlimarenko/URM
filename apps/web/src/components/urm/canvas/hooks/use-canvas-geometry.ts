@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react';
-import { displayPositions, nextBlockPlacement, type PlaceBlock } from '../model/body-layout';
+import { displayPositions } from '../model/body-layout';
 import { routeEdges } from '../model/edge-geometry';
 import { NODE_HEIGHT, NODE_WIDTH, type CanvasDoc, type Rect } from '../model/types';
 import { contentBounds, FIT_PADDING, MIN_READABLE_ZOOM } from './use-canvas-viewport';
@@ -49,9 +49,5 @@ export function useCanvasGeometry(doc: CanvasDoc, width: number) {
   }, [heights, positions]);
   const routes = useMemo(() => routeEdges(doc.body, boxes), [doc.body, boxes]);
   const bounds = useMemo(() => contentBounds(boxes, routes), [boxes, routes]);
-  const placeBlock = useCallback<PlaceBlock>(
-    (anchor) => nextBlockPlacement(boxes, anchor, heights),
-    [boxes, heights],
-  );
-  return { measure, positions, boxes, routes, bounds, placeBlock };
+  return { measure, positions, boxes, routes, bounds };
 }

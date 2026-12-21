@@ -373,6 +373,19 @@ async function preflightFlow({
   }
 }
 
+function preflightMessage(code: string): MessageKey {
+  switch (code) {
+    case 'account_login':
+      return 'launchCheckLoginTaken';
+    case 'account_mail':
+      return 'launchCheckEmailTaken';
+    case 'managed_group_unavailable':
+      return 'launchCheckGroupUnavailable';
+    default:
+      return 'launchCheckFailedTitle';
+  }
+}
+
 function PreflightIssuesBlock({
   schema,
   issues,
@@ -388,8 +401,7 @@ function PreflightIssuesBlock({
       <ul className="mt-1 space-y-0.5">
         {issues.map((issue) => (
           <li key={`${issue.field}-${issue.code}`}>
-            {formFieldTitle(schema, issue.field)}:{' '}
-            {t(issue.code === 'account_login' ? 'launchCheckLoginTaken' : 'launchCheckEmailTaken')}
+            {formFieldTitle(schema, issue.field)}: {t(preflightMessage(issue.code))}
           </li>
         ))}
       </ul>
@@ -469,7 +481,7 @@ function LaunchButtonsBlock({
     <div className="flex flex-wrap justify-end gap-2">
       {onBack ? (
         <Button type="button" variant="outline" disabled={pending} onClick={onBack}>
-          К выбору процесса
+          {t('processBackToPicker')}
         </Button>
       ) : null}
       <Button type="button" variant="outline" disabled={pending} onClick={onClose}>
@@ -766,12 +778,6 @@ function ReadyLaunchDialog({
                   fields: missing.map((name) => formFieldTitle(form.schema, name)).join(', '),
                 })}
               </p>
-            ) : null}
-            {intent.kind === 'run' ? (
-              <div className="flex flex-col gap-1 text-xs text-muted-foreground">
-                <p>{t('processTrialHint')}</p>
-                <p>{t('processExecutionHint')}</p>
-              </div>
             ) : null}
             <LaunchButtonsBlock
               intent={intent}

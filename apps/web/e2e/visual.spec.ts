@@ -128,9 +128,7 @@ const OBSERVED_ACCESS = {
   grant: null,
 } satisfies AccessEntry;
 
-// Опубликованный процесс для эталона конструктора: все позиции (`ui`) заданы,
-// поэтому раскладка не зависит от auto-layout. Тело не обязано проходить
-// серверную проверку — на чтении клиент его не валидирует.
+// Старые координаты в опубликованном графе не должны мешать автораскладке.
 const PROCESS_NAME = 'e2e-visual-process';
 const PROCESS_BODY = {
   schema_version: 1,
@@ -264,6 +262,8 @@ async function mockDeterministicApi(page: Page): Promise<void> {
           sources: [{ id: SOURCE_ID, name: 'e2e.people.primary' }],
         };
       else if (/^\/api\/people\/[^/]+$/.test(path)) body = PERSON;
+      else if (path === '/api/people/p-01/grants' || path === '/api/audit/events')
+        body = { items: [], total: 0, limit: 100, offset: 0 };
       if (body === null) {
         await route.fulfill({ status: 404, contentType: 'application/json', body: '{}' });
         return;
@@ -364,7 +364,8 @@ test.describe('визуальные эталоны', () => {
     test(`native touch pinch keeps published node positions (${theme})`, async ({ page }) => {
       await page.goto(`/processes/${PROCESS_NAME}`);
       if (theme === 'dark') {
-        await page.getByRole('button', { name: 'Включить тёмную тему', exact: true }).click();
+        await page.locator('header [aria-haspopup=menu]').click();
+        await page.getByRole('menuitem', { name: 'Включить тёмную тему', exact: true }).click();
       }
       await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /dark/ : /light/);
       const canvas = page.getByTestId('canvas');
@@ -379,7 +380,11 @@ test.describe('визуальные эталоны', () => {
             zoom: matrix.a,
             positions: [
               ...world.querySelectorAll<HTMLElement>('[data-testid^="canvas-node-"]'),
-            ].map((node) => ({ id: node.dataset.testid, x: node.style.left, y: node.style.top })),
+            ].map((node) => ({
+              id: node.dataset.testid,
+              x: node.parentElement?.style.left,
+              y: node.parentElement?.style.top,
+            })),
           };
         });
       const before = await frame();

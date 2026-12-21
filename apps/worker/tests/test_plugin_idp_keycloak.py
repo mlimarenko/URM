@@ -19,6 +19,7 @@ from urm_idp_keycloak import plugin
 from urm_worker import template_activities
 from urm_worker.internal_api import ResourceOperationEndpoint
 from urm_worker.plugins import ActionContext, SecretRef, find_action, load_manifest
+from urm_worker.plugins.capabilities import MembershipWriteRequest
 from urm_worker.plugins.context import secret_ref_name
 from urm_worker.plugins.resources import (
     ResourceActionInput,
@@ -252,7 +253,12 @@ async def test_resource_group_create_managed(monkeypatch: pytest.MonkeyPatch) ->
     assert result.resource is not None
     assert result.resource.ref.external_id == "g1"
     assert result.resource.ref.source_id == request.target.ref.source_id
-    assert result.resource.attributes == {"id": "g1", "name": "new-group", "path": "/new-group"}
+    assert result.resource.attributes == {
+        "id": "g1",
+        "name": "new-group",
+        "path": "/new-group",
+        "membership_support": "unsupported",
+    }
     assert result.resource.supported_operations == ()
     assert result.changed_attributes == ("name",)
     assert len(completed) == 1
@@ -813,6 +819,13 @@ async def test_resources_literal_pagination_nested_groups_and_rename(
     assert last.items == ()
     assert last.next_cursor is None
     context = _ctx()
+    changed = config.model_copy(update={"managed_group_ids": [str(uuid4())]})
+    continuation = ResourceListRequest(
+        source_id=source, resource_type="group", query="*", limit=1, cursor=first.next_cursor
+    )
+    with pytest.raises(ResourceError) as changed_scope:
+        await provider.resource_list(context, changed, continuation)
+    assert changed_scope.value.code == "invalid_cursor"
     resource_list_request = ResourceListRequest(
         source_id=source, resource_type="group", query="other", cursor=first.next_cursor
     )
@@ -834,7 +847,7 @@ async def test_resources_literal_pagination_nested_groups_and_rename(
     assert "credentials" not in after.attributes
     assert "email" in after.unavailable_fields
     assert all(
-        op.target == "collection" or op.name == "update_profile"
+        op.target == "collection" or op.name == "update_profile" or op.managed_by == "access"
         for item in provider.resources.types
         for op in item.operations
     )
@@ -1604,3 +1617,147 @@ async def test_mutations_cannot_claim_unobserved_effect(
     with pytest.raises(ApplicationError) as failure:
         await _invoke(name, user_id="u 1", **inputs)
     assert failure.value.type == "KeycloakUncertainEffect"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("concurrent", [False, True])
+async def test_keycloak_membership_write_and_preexisting(
+    monkeypatch: pytest.MonkeyPatch, concurrent: bool
+) -> None:
+    user, group, other, source = (str(uuid4()) for _ in range(4))
+    sibling_group, sibling_user = str(uuid4()), str(uuid4())
+    present = {other}
+    divergent = False
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        path = request.url.path.split("/admin/realms/team realm/")[1]
+        if path == f"users/{user}":
+            return httpx.Response(200, json={"id": user, "username": "alice"})
+        if path == f"groups/{group}":
+            return httpx.Response(200, json={"id": group})
+        if path == f"groups/{group}/members":
+            members = [{"id": user}] if (group in present) != divergent else []
+            if sibling_group in present:
+                members.append({"id": sibling_user})
+            return httpx.Response(200, json=members)
+        if request.method == "GET":
+            assert path == f"users/{user}/groups"
+            return httpx.Response(200, json=[{"id": item} for item in sorted(present)])
+        assert path == f"users/{user}/groups/{group}"
+        if request.method == "PUT":
+            present.add(group)
+            if concurrent:
+                present.add(sibling_group)
+        else:
+            present.remove(group)
+            if concurrent:
+                present.remove(sibling_group)
+        return httpx.Response(204)
+
+    calls = _transport(monkeypatch, respond)
+    provider = plugin.KeycloakProvider()
+    config = plugin.KeycloakConfig.model_validate(
+        {**_SOURCE, "sync_memberships": True, "managed_group_ids": [group]}
+    )
+    request = MembershipWriteRequest(
+        member_ref=ResourceRef(source_id=source, resource_type="user", external_id=user),
+        group_ref=ResourceRef(source_id=source, resource_type="group", external_id=group),
+        kind="apply",
+    )
+    for changes in (
+        {"sync_memberships": False},
+        {"allow_writes": False},
+        {"managed_group_ids": []},
+    ):
+        with pytest.raises(ResourceError):
+            await provider.membership_write(_ctx(), config.model_copy(update=changes), request)
+    assert not calls
+    assert (await provider.membership_write(_ctx(), config, request)).changed
+    assert not (await provider.membership_write(_ctx(), config, request)).changed
+    divergent = True
+    with pytest.raises(ResourceError):
+        await provider.membership_write(
+            _ctx(), config, request.model_copy(update={"kind": "remove"})
+        )
+    divergent = False
+    assert (
+        await provider.membership_write(
+            _ctx(), config, request.model_copy(update={"kind": "remove"})
+        )
+    ).changed
+    assert present == {other}
+    assert sum(call.method == "PUT" for call in calls) == 1
+    assert sum(call.method == "DELETE" for call in calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_keycloak_snapshot_nested_and_incomplete(monkeypatch: pytest.MonkeyPatch) -> None:
+    user, root, child = (str(uuid4()) for _ in range(3))
+    incomplete = False
+    divergent = False
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        path = request.url.path.split("/admin/realms/team realm/")[1]
+        values = {
+            "users/count": 1,
+            "groups/count": {"count": 1},
+            "users": [{**_USER, "id": user}],
+            "groups": [{"id": root, "name": "root", "subGroupCount": 1}],
+            f"groups/{root}/children": []
+            if incomplete
+            else [{"id": child, "name": "child", "subGroupCount": 0}],
+            f"groups/{child}/children": [],
+            f"users/{user}/groups": [{"id": child}],
+            f"groups/{child}/members": [] if divergent else [{"id": user}],
+        }
+        return httpx.Response(200, json=values[path])
+
+    _transport(monkeypatch, respond)
+    config = plugin.KeycloakConfig.model_validate(
+        {**_SOURCE, "sync_memberships": True, "managed_group_ids": [child]}
+    )
+    users, groups, pairs = await plugin.KeycloakProvider().membership_snapshot(_ctx(), config)
+    assert users[0]["attributes"] == {
+        "login": "alice",
+        "mail": "alice@example.test",
+        "display_name": "Alice Example",
+        "disabled": False,
+    }
+    assert {group["external_id"] for group in groups} == {root, child}
+    assert {
+        group["external_id"]: group["attributes"]["membership_support"] for group in groups
+    } == {
+        root: "unsupported",
+        child: "keycloak_direct",
+    }
+    assert pairs == [(user, child)]
+    divergent = True
+    with pytest.raises(ResourceError):
+        await plugin.KeycloakProvider().membership_snapshot(_ctx(), config)
+    divergent = False
+    incomplete = True
+    with pytest.raises(ResourceError):
+        await plugin.KeycloakProvider().membership_snapshot(_ctx(), config)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action_name", ["join_group", "leave_group"])
+async def test_keycloak_direct_actions_reject_managed_group(
+    monkeypatch: pytest.MonkeyPatch, action_name: str
+) -> None:
+    group = str(uuid4())
+    calls = _transport(monkeypatch, lambda _: httpx.Response(204))
+    with pytest.raises(ApplicationError, match="Unsupported"):
+        await _invoke(
+            action_name,
+            source={**_SOURCE, "managed_group_ids": [group]},
+            user_id="u",
+            group_id=group.upper(),
+        )
+    assert calls == []
+
+
+@pytest.mark.parametrize("value", [["invalid"], [str(uuid4()).upper()], [str(uuid4())] * 2])
+def test_keycloak_managed_group_ids_canonical(value: list[str]) -> None:
+    with pytest.raises(ValidationError):
+        plugin.KeycloakConfig.model_validate({**_SOURCE, "managed_group_ids": value})

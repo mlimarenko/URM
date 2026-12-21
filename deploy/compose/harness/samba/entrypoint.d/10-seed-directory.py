@@ -67,15 +67,19 @@ class Seed(TypedDict):
     service_account: ServiceAccount
 
 
-def run(*args: str, stdin: str | None = None) -> str:
+def run(*args: str, stdin: str | None = None, password: str | None = None) -> str:
+    # Без управляющего терминала getpass читает пароль и подтверждение из stdin.
     result = subprocess.run(
         list(args),
-        input=stdin,
+        input=stdin if password is None else f"{password}\n{password}\n",
+        start_new_session=password is not None,
         capture_output=True,
         text=True,
         check=False,
     )
     if result.returncode != 0:
+        if password is not None:
+            raise SystemExit(f"seed: samba-tool user create: код {result.returncode}")
         sys.stderr.write(result.stdout)
         sys.stderr.write(result.stderr)
         message = f"seed: команда завершилась с {result.returncode}: {' '.join(args)}"
@@ -264,12 +268,12 @@ def ensure_people(
                 "user",
                 "create",
                 login,
-                password,
                 f"--userou={ou_relative(person['ou'], base_ou)}",
                 f"--given-name={person['given_name']}",
                 f"--surname={person['surname']}",
                 f"--department={person['department']}",
                 f"--mail-address={login}@{realm}",
+                password=password,
             )
             run("samba-tool", "user", "setexpiry", login, "--noexpiry")
         set_upn(login, f"{login}@{person['upn_suffix']}")
@@ -291,9 +295,9 @@ def ensure_service_account(
             "user",
             "create",
             login,
-            password,
             f"--userou={ou_relative(account['ou'], base_ou)}",
             f"--description={account['description']}",
+            password=password,
         )
         run("samba-tool", "user", "setexpiry", login, "--noexpiry")
     shown = run("samba-tool", "user", "show", login, "--attributes=objectSid")

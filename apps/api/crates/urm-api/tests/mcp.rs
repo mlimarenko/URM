@@ -32,7 +32,7 @@ async fn mcp_start_enforces_process_permissions_and_persists_queue_authority() {
     let (router, pool) = common::router_and_pool().await;
     let (limited, _, cookie) = issue_token(&router, &pool, &["runs.start"]).await;
     let (authorized, token_id, _) =
-        issue_token(&router, &pool, &["runs.start", "access.manage"]).await;
+        issue_token(&router, &pool, &["runs.start", "access.manage", "sources.manage"]).await;
     common::register_action(&pool, "keycloak-policy-fixture", "keycloak.reset_otp", json!({}))
         .await;
     let name = format!("mcp-queue-{}", common::unique_suffix());
@@ -75,9 +75,10 @@ async fn mcp_start_enforces_process_permissions_and_persists_queue_authority() {
     assert_eq!(row.get::<String, _>("status"), "pending");
     assert_eq!(row.get::<Option<Uuid>, _>("authority_token_id"), Some(token_id));
     let ceiling: Vec<String> = row.get("authority_permission_ceiling");
-    assert_eq!(ceiling.len(), 2);
+    assert_eq!(ceiling.len(), 3);
     assert!(ceiling.iter().any(|v| v == "runs.start"));
     assert!(ceiling.iter().any(|v| v == "access.manage"));
+    assert!(ceiling.iter().any(|v| v == "sources.manage"));
     let (status, rest) = common::request(
         &router,
         "POST",

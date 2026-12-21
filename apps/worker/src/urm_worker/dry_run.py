@@ -296,6 +296,30 @@ async def _advance_preview(
     return _next_node_id(graph, node.id, state.engine, state.context), False, False
 
 
+async def _preview_node(
+    node: Node, graph: Graph, state: _PreviewContext
+) -> tuple[str | None, bool, bool]:
+    if isinstance(node, ParallelNode):
+        return await _preview_parallel(node, graph, state)
+    if isinstance(node, JoinNode):
+        state.trace.append(
+            StepTrace(
+                node_id=node.id,
+                node_type=node.type,
+                status="succeeded",
+                detail="параллельные ветки сошлись",
+            )
+        )
+        return _next_node_id(graph, node.id, state.engine, state.context), False, False
+    proposal = _form_proposal(node, state.request, state.engine, state.context)
+    if _stop_preview(node, state.trace, proposal):
+        return node.id, False, True
+    next_id, failed, stopped = await _advance_preview(node, graph, state)
+    if stopped:
+        return node.id, False, True
+    return next_id, failed, stopped
+
+
 async def _walk_preview(
     start_id: str,
     graph: Graph,
@@ -308,29 +332,7 @@ async def _walk_preview(
         node = graph.node(node_id)
         if stop_at_joins and isinstance(node, JoinNode):
             return node.id, False, False
-        if isinstance(node, ParallelNode):
-            next_id, failed, stopped = await _preview_parallel(node, graph, state)
-        elif isinstance(node, JoinNode):
-            state.trace.append(
-                StepTrace(
-                    node_id=node.id,
-                    node_type=node.type,
-                    status="succeeded",
-                    detail="параллельные ветки сошлись",
-                )
-            )
-            next_id, failed, stopped = (
-                _next_node_id(graph, node.id, state.engine, state.context),
-                False,
-                False,
-            )
-        else:
-            proposal = _form_proposal(node, state.request, state.engine, state.context)
-            if _stop_preview(node, state.trace, proposal):
-                return node.id, False, True
-            next_id, failed, stopped = await _advance_preview(node, graph, state)
-            if stopped:
-                return node.id, False, True
+        next_id, failed, stopped = await _preview_node(node, graph, state)
         if failed or stopped or next_id is None:
             return next_id, failed, stopped
         node_id = next_id

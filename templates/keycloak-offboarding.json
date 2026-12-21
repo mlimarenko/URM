@@ -1,0 +1,202 @@
+{
+  "schema_version": 1,
+  "launch_form": {
+    "kind": "inline",
+    "schema": {
+      "type": "object",
+      "title": "Keycloak: увольнение сотрудника",
+      "x-urm-order": [
+        "person_id",
+        "account_id",
+        "source"
+      ],
+      "required": [
+        "person_id",
+        "account_id",
+        "source"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "person_id": {
+          "type": "string",
+          "title": "Сотрудник",
+          "format": "urm-person-id"
+        },
+        "account_id": {
+          "type": "string",
+          "format": "urm-account-id",
+          "title": "Учётная запись"
+        },
+        "source": {
+          "type": "string",
+          "title": "Источник Keycloak",
+          "description": "Настроенный источник Keycloak.",
+          "x-urm-source-kind": "idp.keycloak"
+        }
+      }
+    }
+  },
+  "start": "resolve",
+  "nodes": [
+    {
+      "id": "resolve",
+      "name": "Сверить сотрудника и учётную запись",
+      "type": "action",
+      "action": "access.resolve_account",
+      "inputs": {
+        "selector": {
+          "kind": "registry",
+          "account_id": "{{ form.account_id }}",
+          "person_id": "{{ form.person_id }}",
+          "source_id": "{{ form.source }}"
+        }
+      },
+      "on_fail": "fail",
+      "ui": {
+        "x": 0,
+        "y": 0
+      }
+    },
+    {
+      "id": "confirm",
+      "name": "Подтвердить увольнение",
+      "type": "form",
+      "form": {
+        "kind": "inline",
+        "schema": {
+          "type": "object",
+          "title": "Подтвердите увольнение",
+          "x-urm-order": [
+            "person_id",
+            "account_id",
+            "source",
+            "confirm"
+          ],
+          "required": [
+            "confirm"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "person_id": {
+              "type": "string",
+              "title": "Сотрудник",
+              "format": "urm-person-id",
+              "readOnly": true
+            },
+            "account_id": {
+              "type": "string",
+              "format": "urm-account-id",
+              "title": "Учётная запись",
+              "readOnly": true
+            },
+            "source": {
+              "type": "string",
+              "title": "Источник Keycloak",
+              "description": "Настроенный источник Keycloak.",
+              "x-urm-source-kind": "idp.keycloak",
+              "readOnly": true
+            },
+            "confirm": {
+              "type": "boolean",
+              "title": "Подтверждаю увольнение",
+              "description": "Отключить выбранную учётную запись Keycloak, завершить её сеансы и отозвать все управляемые доступы сотрудника во всех источниках. Остальные членства и роли сохранятся.",
+              "default": false
+            }
+          }
+        }
+      },
+      "prefill": {
+        "person_id": "{{ steps.resolve.output.person_id }}",
+        "account_id": "{{ steps.resolve.output.account_id }}",
+        "source": "{{ steps.resolve.output.source_id }}"
+      },
+      "timeout": "PT1H",
+      "ui": {
+        "x": 320,
+        "y": 0
+      }
+    },
+    {
+      "id": "disable_user",
+      "ui": {
+        "x": 640,
+        "y": 0
+      },
+      "name": "Отключить учётную запись",
+      "type": "action",
+      "action": "keycloak.set_user_enabled",
+      "inputs": {
+        "source": "{{ form.source }}",
+        "user_id": "{{ steps.resolve.output.external_id }}",
+        "enabled": false
+      },
+      "retry": {
+        "attempts": 1
+      },
+      "on_fail": "fail"
+    },
+    {
+      "id": "logout_sessions",
+      "ui": {
+        "x": 960,
+        "y": 0
+      },
+      "name": "Завершить сессии",
+      "type": "action",
+      "action": "keycloak.logout_sessions",
+      "inputs": {
+        "source": "{{ form.source }}",
+        "user_id": "{{ steps.resolve.output.external_id }}"
+      },
+      "retry": {
+        "attempts": 1
+      },
+      "on_fail": "fail"
+    },
+    {
+      "id": "revoke_access",
+      "name": "Отозвать все управляемые доступы сотрудника",
+      "type": "action",
+      "action": "access.revoke",
+      "inputs": {
+        "person_id": "{{ steps.resolve.output.person_id }}",
+        "scope": "person"
+      },
+      "retry": {
+        "attempts": 1
+      },
+      "on_fail": "fail",
+      "ui": {
+        "x": 1280,
+        "y": 0
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "resolve",
+      "to": "confirm"
+    },
+    {
+      "from": "confirm",
+      "to": "disable_user",
+      "when": "steps.confirm.output.confirm == true"
+    },
+    {
+      "from": "confirm",
+      "to": null
+    },
+    {
+      "from": "disable_user",
+      "to": "logout_sessions"
+    },
+    {
+      "from": "logout_sessions",
+      "to": "revoke_access"
+    },
+    {
+      "from": "revoke_access",
+      "to": null
+    }
+  ]
+}

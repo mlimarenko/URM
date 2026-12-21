@@ -121,6 +121,26 @@ def test_source_kind_metadata_is_not_silently_reinterpreted(kind: str) -> None:
         _schema({"target": {"type": "string", "title": "Source", "x-urm-source-kind": kind}})
 
 
+def test_managed_group_requires_a_keycloak_source() -> None:
+    source = {"type": "string", "title": "Source", "x-urm-source-kind": "idp.keycloak"}
+    group = {
+        "type": "string",
+        "title": "Group",
+        "format": "urm-group-id",
+        "x-urm-managed-group-source": "source",
+    }
+    schema = _schema({"source": source, "group": group}, ["source"])
+    assert schema.properties["group"].managed_group_source == "source"
+    with pytest.raises(ValidationError):
+        _schema({"source": source, "group": group})
+    with pytest.raises(ValidationError):
+        _schema(
+            {"source": {**source, "x-urm-source-kind": "mail.stalwart"}, "group": group}, ["source"]
+        )
+    with pytest.raises(ValidationError):
+        _schema({"source": source, "group": {**group, "format": "urm-person-id"}}, ["source"])
+
+
 def test_expression_preserves_false_and_zero() -> None:
     engine = ExpressionEngine(salt="test")
     context = {"form": {"enabled": False, "count": 0}}

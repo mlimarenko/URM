@@ -8,10 +8,10 @@ import { AppShell } from '@/components/urm/app-shell';
 import { ApiTokensSettings } from '@/components/urm/api-tokens-settings';
 import { BrandingSettings } from '@/components/urm/branding-settings';
 import { DataTable, type DataColumn } from '@/components/urm/data-table';
+import { RowActionBar } from '@/components/urm/row-actions';
 import { PanelHeader } from '@/components/urm/primitives';
 import { RetentionSettings } from '@/components/urm/retention-settings';
 import { RolesSettings } from '@/components/urm/roles-settings';
-import { TelemetrySettings } from '@/components/urm/telemetry-settings';
 import { InlineError, QueryBoundary } from '@/components/urm/states';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -33,7 +33,7 @@ interface DraftMapping extends GroupRoleMapping {
   rowId: string;
 }
 
-type SettingsTab = 'personal' | 'access' | 'tokens' | 'retention' | 'appearance' | 'install';
+type SettingsTab = 'access' | 'tokens' | 'retention' | 'appearance' | 'install';
 
 const withRowIds = (items: readonly GroupRoleMapping[]): DraftMapping[] =>
   items.map((item) => ({ ...item, rowId: item.group_name }));
@@ -94,14 +94,11 @@ function settingsTabs(
   canManage: boolean,
   canCleanup: boolean,
 ): { id: SettingsTab; label: string }[] {
+  if (!canManage) return [];
   const tabs: { id: SettingsTab; label: string }[] = [
-    { id: 'personal', label: t('settingsPersonalTab') },
-  ];
-  if (!canManage) return tabs;
-  tabs.push(
     { id: 'access', label: t('settingsAccessTab') },
     { id: 'tokens', label: t('apiTokensTitle') },
-  );
+  ];
   if (canCleanup) tabs.push({ id: 'retention', label: t('retentionTitle') });
   tabs.push(
     { id: 'appearance', label: t('brandingTitle') },
@@ -200,24 +197,26 @@ function buildGroupRoleColumns({
       id: 'actions',
       header: t('settingsActions'),
       required: true,
-      className: 'w-16 min-w-0',
+      className: 'w-px whitespace-nowrap text-right',
       cell: (mapping) => {
         const index = draft.indexOf(mapping);
+        const label = mapping.group_name || String(index + 1);
         return (
-          <Button
-            variant="ghost"
-            size="icon"
-            className="size-8 text-muted-foreground hover:text-danger"
-            onClick={() => {
-              onRemove(index);
-            }}
-            aria-label={t('settingsDeleteGroupAria', {
-              name: mapping.group_name || String(index + 1),
-            })}
-            title={t('settingsDeleteRow')}
-          >
-            <Trash2 />
-          </Button>
+          <RowActionBar
+            menuLabel={t('entityActions', { name: label })}
+            inline={[
+              {
+                id: 'delete',
+                label: t('settingsDeleteRow'),
+                ariaLabel: t('settingsDeleteGroupAria', { name: label }),
+                icon: <Trash2 className="size-4" aria-hidden="true" />,
+                destructive: true,
+                onSelect: () => {
+                  onRemove(index);
+                },
+              },
+            ]}
+          />
         );
       },
     },
@@ -355,7 +354,7 @@ function SettingsPage() {
   const t = useText();
   const { can } = useSession();
   const queryClient = useQueryClient();
-  const [tab, setTab] = useState<SettingsTab>(can('settings.manage') ? 'access' : 'personal');
+  const [tab, setTab] = useState<SettingsTab>('access');
   const [changes, setChanges] = useState<DraftMapping[] | null>(null);
   const nextRowId = useRef(0);
   const [attempted, setAttempted] = useState(false);
@@ -420,9 +419,14 @@ function SettingsPage() {
   const canManage = can('settings.manage');
   const canCleanup = can('runs.data.cleanup');
   const tabs = settingsTabs(t, canManage, canCleanup);
-  // Permissions can change while a protected tab is open: the visible panel
-  // follows the current session, not the stale selection.
-  const activeTab: SettingsTab = tabs.some((item) => item.id === tab) ? tab : 'personal';
+  if (tabs.length === 0) {
+    return (
+      <AppShell title={title}>
+        <p className="text-sm text-muted-foreground">{t('accessDenied')}</p>
+      </AppShell>
+    );
+  }
+  const activeTab: SettingsTab = tabs.some((item) => item.id === tab) ? tab : 'access';
   const roleNames = (roles.data ?? []).map((role) => role.name);
   const columns = buildGroupRoleColumns({
     t,
@@ -440,9 +444,7 @@ function SettingsPage() {
   });
 
   let panel: ReactNode;
-  if (activeTab === 'personal') {
-    panel = <TelemetrySettings />;
-  } else if (activeTab === 'access') {
+  if (activeTab === 'access') {
     panel = (
       <GroupRoleSettings
         t={t}

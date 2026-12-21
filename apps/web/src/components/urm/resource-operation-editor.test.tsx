@@ -448,6 +448,17 @@ function recovery(kind: 'operation' | 'batch' = 'operation') {
   );
 }
 
+it('refreshes a queued ticket to completion without repeating the write', async () => {
+  vi.mocked(api.getResourceOperation)
+    .mockResolvedValueOnce(savedTicket('queued'))
+    .mockResolvedValueOnce(savedTicket('succeeded'));
+  renderWithProviders(recovery());
+  expect(await screen.findByText('Состояние: queued')).toBeVisible();
+  expect(await screen.findByText('Состояние: succeeded', {}, { timeout: 4000 })).toBeVisible();
+  expect(api.getResourceOperation).toHaveBeenCalledTimes(2);
+  expect(api.executeResourceOperation).not.toHaveBeenCalled();
+});
+
 it('recovers unknown and pending operations across a fresh mount without planning, Get or execute', async () => {
   vi.mocked(api.getResourceOperation).mockResolvedValue(savedTicket());
   const view = renderWithProviders(recovery());
@@ -1082,7 +1093,7 @@ it('disables an unavailable public security field without posting', () => {
   expect(api.planResourceOperation).not.toHaveBeenCalled();
 });
 
-it('offers a declared security attribute as a typed field and plans the typed value', async () => {
+it.each([true, false])('plans the change from an observed enabled value of %s', async (enabled) => {
   const state: ResourceOperationSpec = {
     ...operation,
     name: 'state',
@@ -1101,7 +1112,7 @@ it('offers a declared security attribute as a typed field and plans the typed va
         preconditions: { version: 'v1', expectations: {} },
         serialization: 'urm_object',
         limitations: [],
-        changes: [{ attribute: 'enabled', before: false, after: true, redacted: false }],
+        changes: [{ attribute: 'enabled', before: enabled, after: !enabled, redacted: false }],
         destination: null,
       },
     }),
@@ -1114,7 +1125,12 @@ it('offers a declared security attribute as a typed field and plans the typed va
       target={{
         kind: 'object',
         observation: {
-          object: { ...object, version: 'v1', supported_operations: ['state'] },
+          object: {
+            ...object,
+            attributes: { enabled },
+            version: 'v1',
+            supported_operations: ['state'],
+          },
           observation_id: 'get-id',
         },
       }}
@@ -1123,13 +1139,15 @@ it('offers a declared security attribute as a typed field and plans the typed va
   );
   expect(screen.queryByRole('checkbox', { name: 'Изменить Enabled' })).toBeNull();
   await userEvent.click(screen.getByRole('checkbox', { name: 'Изменить состояние Enabled' }));
-  await userEvent.click(await screen.findByLabelText('Enabled'));
+  const flag = await screen.findByLabelText('Enabled');
+  expect(flag).toHaveAttribute('aria-checked', String(enabled));
+  await userEvent.click(flag);
   await userEvent.click(screen.getByRole('button', { name: 'Подготовить план' }));
   await waitFor(() => {
     expect(api.planResourceOperation).toHaveBeenCalledTimes(1);
   });
   expect(vi.mocked(api.planResourceOperation).mock.calls[0]?.[1].request.values).toEqual({
-    enabled: true,
+    enabled: !enabled,
   });
 });
 

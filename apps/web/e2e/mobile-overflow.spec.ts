@@ -155,7 +155,8 @@ async function mockApi(page: Page) {
               group_name: 'POSIX',
               group_external_id: `cn=POSIX,${LONG_DN}`,
               management_available: false,
-              management_unavailable_reason: 'POSIX read-only',
+              management_unavailable_reason:
+                'the group is a POSIX group; URM reads its membership read-only',
               grant: null,
               active_grant_count: 0,
             } satisfies AccessEntry,
@@ -188,7 +189,8 @@ async function mockApi(page: Page) {
               display_name: 'POSIX',
               members_count: 0,
               management_available: false,
-              management_unavailable_reason: 'POSIX read-only',
+              management_unavailable_reason:
+                'the group is a POSIX group; URM reads its membership read-only',
             },
           ],
           total: 2,
@@ -249,7 +251,7 @@ for (const theme of ['light', 'dark'] as const) {
       await mockApi(page);
     });
 
-    test('shell and consent actions stay reachable with 200% text', async ({ page }, info) => {
+    test('shell actions stay reachable with 200% text', async ({ page }, info) => {
       if (info.project.name === 'narrow') await page.setViewportSize({ width: 320, height: 500 });
       await page.route(
         (url) => url.pathname === '/api/auth/me',
@@ -258,53 +260,12 @@ for (const theme of ['light', 'dark'] as const) {
             json: { ...PROFILE, permissions: [...PROFILE.permissions, 'templates.publish'] },
           }),
       );
-      let reads = 0;
-      const decisions: unknown[] = [];
       await page.route(
-        (url) => url.pathname === '/api/me/preferences/telemetry-consent',
-        async (route) => {
-          if (route.request().method() === 'PUT') {
-            const decision = route.request().postDataJSON();
-            decisions.push(decision);
-            await route.fulfill({ json: decision });
-            return;
-          }
-          reads += 1;
-          if (reads === 1) await route.fulfill({ status: 503, json: {} });
-          else await route.fulfill({ json: { consent: null } });
-        },
+        (url) => url.pathname === '/api/telemetry/config',
+        (route) => route.fulfill({ json: { enabled: false } }),
       );
       await page.goto('/processes');
       await page.addStyleTag({ content: 'html { font-size: 200% !important; }' });
-      const notice = page.getByRole('region', { name: 'Помочь улучшить URM?' });
-      const retry = notice.getByRole('button', { name: 'Повторить', exact: true });
-      const decline = notice.getByRole('button', { name: 'Отклонить', exact: true });
-      const allow = notice.getByRole('button', { name: 'Разрешить', exact: true });
-      await expect(retry).toBeInViewport({ ratio: 1 });
-      await expect(decline).toBeInViewport({ ratio: 1 });
-      await expect(allow).toBeInViewport({ ratio: 1 });
-      await expect(decline).toBeDisabled();
-      await expect(allow).toBeDisabled();
-      await expectNoPageOverflow(page);
-      await page.screenshot({ path: info.outputPath('consent-error-at-200-percent.png') });
-      if (info.project.name === 'narrow') {
-        const copy = notice.getByRole('heading').locator('..');
-        await copy.hover();
-        await page.mouse.wheel(0, 400);
-        await expect.poll(() => copy.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
-        await expect(retry).toBeInViewport({ ratio: 1 });
-      }
-
-      await retry.click();
-      await expect(decline).toBeEnabled();
-      await expect(allow).toBeEnabled();
-      await decline.focus();
-      await page.keyboard.press('Tab');
-      await expect(allow).toBeFocused();
-      await page.keyboard.press('Shift+Tab');
-      await page.keyboard.press('Enter');
-      await expect(notice).toBeHidden();
-      await expect.poll(() => decisions).toEqual([{ consent: 'denied' }]);
 
       const header = page.getByRole('banner');
       for (const button of await header.getByRole('button').all()) {
@@ -324,8 +285,8 @@ for (const theme of ['light', 'dark'] as const) {
       page,
     }, info) => {
       await page.route(
-        (url) => url.pathname === '/api/me/preferences/telemetry-consent',
-        (route) => route.fulfill({ json: { consent: 'denied' } }),
+        (url) => url.pathname === '/api/telemetry/config',
+        (route) => route.fulfill({ json: { enabled: false } }),
       );
       await page.route(
         (url) => url.pathname === '/api/auth/me',
@@ -381,7 +342,7 @@ for (const theme of ['light', 'dark'] as const) {
       await expectNoPageOverflow(page);
       await page.getByRole('link', { name: new RegExp(WIDE_PERSON) }).click();
       await expect(page.getByRole('heading', { name: WIDE_PERSON, level: 1 })).toBeVisible();
-      await expect(page.getByRole('navigation', { name: 'Страницы списка' })).toHaveCount(0);
+      await expect(page.getByRole('table', { name: 'Люди', exact: true })).toHaveCount(0);
       await expectNoPageOverflow(page);
       if (page.viewportSize()?.width === 390) {
         await page.getByRole('button', { name: 'Открыть навигацию' }).click();
@@ -391,10 +352,11 @@ for (const theme of ['light', 'dark'] as const) {
         await page.getByRole('button', { name: LONG_NAME }).click();
         await expect(page.getByRole('menuitem', { name: 'Выйти' })).toBeVisible();
         await expectNoPageOverflow(page);
-        await page.keyboard.press('Escape');
         await expect(
-          page.getByRole('button', { name: /Включить (светлую|тёмную) тему/ }).last(),
+          page.getByRole('menuitem', { name: /Включить (светлую|тёмную) тему/ }),
         ).toBeVisible();
+        await expect(page.getByRole('menuitemradio', { name: 'Русский' })).toBeChecked();
+        await page.keyboard.press('Escape');
         await expectNoPageOverflow(page);
       }
     });
@@ -410,17 +372,29 @@ for (const theme of ['light', 'dark'] as const) {
       await page.goto('/people/p-1');
       const group = page.locator('[data-entity-id="a-1:posix-group"]');
       await expect(group.getByRole('heading', { name: 'POSIX', exact: true })).toBeVisible();
+      const detailsButton = group.getByRole('button', {
+        name: 'Подробности: POSIX',
+        exact: true,
+      });
+      await detailsButton.click();
+      const detailsId = await detailsButton.getAttribute('aria-controls');
+      expect(detailsId).not.toBeNull();
+      const details = page.locator(`[id="${detailsId ?? ''}"]`);
+      await expect(details.getByText('Только чтение', { exact: true })).toBeVisible();
       await expect(
-        group.getByText(
-          'Управление в этой системе недоступно. Проверьте подключение и разрешение на запись.',
-        ),
+        details.getByText('POSIX-группа доступна только для чтения.', { exact: true }),
       ).toBeVisible();
-      await expect(group.getByText('Срок неизвестен')).toBeVisible();
+      await expect(details.getByText('Срок неизвестен')).toHaveCount(0);
+      await expect(details.getByText('бессрочно')).toHaveCount(0);
       await expect(group.getByRole('button', { name: /^Действия:/ })).toHaveCount(0);
-      await expect(page.getByRole('button', { name: 'Выдать доступ', exact: true })).toHaveCount(0);
-      await group.getByRole('button', { name: 'Подробности: POSIX', exact: true }).click();
-      await expect(group.getByText(`cn=POSIX,${LONG_DN}`, { exact: true })).toBeVisible();
-      const sizes = await group.evaluate((element) => ({
+      await expect(details.getByRole('button', { name: /^Действия:/ })).toHaveCount(0);
+      await expect(details.getByRole('button', { name: /^Процесс для/ })).toHaveCount(0);
+      await expect(
+        page.getByRole('button', { name: 'Взять под управление', exact: true }),
+      ).toHaveCount(0);
+      await details.getByText('Технические сведения', { exact: true }).click();
+      await expect(details.getByText(`cn=POSIX,${LONG_DN}`, { exact: true })).toBeVisible();
+      const sizes = await details.evaluate((element) => ({
         width: element.clientWidth,
         content: element.scrollWidth,
       }));
@@ -514,6 +488,7 @@ for (const theme of ['light', 'dark'] as const) {
       await page.goto('/people/p-1');
       await expect(page.getByRole('heading', { name: WIDE_PERSON, level: 1 })).toBeVisible();
       await page.getByRole('button', { name: 'Подробности: POSIX', exact: true }).click();
+      await page.getByText('Технические сведения', { exact: true }).click();
       await expect(page.getByText(`cn=POSIX,${LONG_DN}`, { exact: true })).toBeVisible();
       await expectNoPageOverflow(page);
       await page.getByRole('button', { name: 'Запустить процесс', exact: true }).click();

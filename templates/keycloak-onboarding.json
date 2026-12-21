@@ -1,0 +1,255 @@
+{
+  "schema_version": 1,
+  "launch_form": {
+    "kind": "inline",
+    "schema": {
+      "type": "object",
+      "title": "Keycloak: приём сотрудника",
+      "x-urm-order": [
+        "source",
+        "username",
+        "email",
+        "first_name",
+        "last_name",
+        "group_id",
+        "second_group_id",
+        "expires_at"
+      ],
+      "required": [
+        "source",
+        "username",
+        "email",
+        "first_name",
+        "last_name",
+        "group_id",
+        "expires_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "type": "string",
+          "title": "Источник Keycloak",
+          "description": "Настроенный источник Keycloak.",
+          "x-urm-source-kind": "idp.keycloak"
+        },
+        "username": {
+          "type": "string",
+          "title": "Логин",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "email": {
+          "type": "string",
+          "title": "Почта",
+          "format": "email"
+        },
+        "first_name": {
+          "type": "string",
+          "title": "Имя",
+          "minLength": 1
+        },
+        "last_name": {
+          "type": "string",
+          "title": "Фамилия",
+          "minLength": 1
+        },
+        "group_id": {
+          "type": "string",
+          "title": "Группа доступа",
+          "format": "urm-group-id",
+          "x-urm-managed-group-source": "source",
+          "x-urm-single": true,
+          "description": "Доступны только группы, которыми управляет URM."
+        },
+        "second_group_id": {
+          "type": "string",
+          "title": "Вторая группа",
+          "format": "urm-group-id",
+          "x-urm-managed-group-source": "source",
+          "x-urm-single": true
+        },
+        "expires_at": {
+          "type": "string",
+          "title": "Срок доступа"
+        }
+      }
+    }
+  },
+  "start": "plan_create",
+  "nodes": [
+    {
+      "id": "plan_create",
+      "ui": {
+        "x": 0,
+        "y": 0
+      },
+      "name": "Подготовить создание",
+      "type": "action",
+      "action": "resource.plan",
+      "inputs": {
+        "target": {
+          "kind": "collection",
+          "ref": {
+            "source_id": "{{ form.source }}",
+            "resource_type": "user"
+          }
+        },
+        "operation": "create",
+        "required_guarantee": "create",
+        "values": {
+          "username": {
+            "kind": "string",
+            "value": "{{ form.username }}"
+          },
+          "email": {
+            "kind": "string",
+            "value": "{{ form.email }}"
+          },
+          "first_name": {
+            "kind": "string",
+            "value": "{{ form.first_name }}"
+          },
+          "last_name": {
+            "kind": "string",
+            "value": "{{ form.last_name }}"
+          },
+          "enabled": {
+            "kind": "boolean",
+            "value": false
+          }
+        },
+        "secret_refs": {},
+        "version": null
+      },
+      "retry": {
+        "attempts": 1
+      },
+      "on_fail": "fail"
+    },
+    {
+      "id": "create_user",
+      "ui": {
+        "x": 320,
+        "y": 0
+      },
+      "name": "Создать отключённую учётную запись",
+      "type": "action",
+      "action": "resource.execute",
+      "inputs": {
+        "operation_id": "{{ steps.plan_create.output.operation_id }}"
+      },
+      "retry": {
+        "attempts": 1
+      },
+      "on_fail": "fail"
+    },
+    {
+      "id": "resolve_account",
+      "ui": {
+        "x": 640,
+        "y": 0
+      },
+      "name": "Синхронизировать созданную учётную запись",
+      "type": "action",
+      "action": "access.resolve_account",
+      "inputs": {
+        "selector": {
+          "kind": "external",
+          "source_id": "{{ steps.create_user.output.ref.source_id }}",
+          "external_id": "{{ steps.create_user.output.ref.external_id }}"
+        }
+      },
+      "on_fail": "fail"
+    },
+    {
+      "id": "grant_access",
+      "ui": {
+        "x": 960,
+        "y": 0
+      },
+      "name": "Выдать доступ в группу",
+      "type": "action",
+      "action": "access.grant",
+      "inputs": {
+        "person_id": "{{ steps.resolve_account.output.person_id }}",
+        "account_id": "{{ steps.resolve_account.output.account_id }}",
+        "group_id": "{{ form.group_id }}",
+        "expires_at": "{{ form.expires_at }}",
+        "notice_policy": {
+          "stages": []
+        }
+      },
+      "on_fail": "fail"
+    },
+    {
+      "id": "grant_second",
+      "ui": {
+        "x": 1280,
+        "y": 0
+      },
+      "name": "Выдать доступ во вторую группу",
+      "type": "action",
+      "action": "access.grant",
+      "inputs": {
+        "person_id": "{{ steps.resolve_account.output.person_id }}",
+        "account_id": "{{ steps.resolve_account.output.account_id }}",
+        "group_id": "{{ form.second_group_id }}",
+        "expires_at": "{{ form.expires_at }}",
+        "notice_policy": {
+          "stages": []
+        }
+      },
+      "on_fail": "fail"
+    },
+    {
+      "id": "enable_user",
+      "ui": {
+        "x": 1600,
+        "y": 0
+      },
+      "name": "Включить учётную запись",
+      "type": "action",
+      "action": "keycloak.set_user_enabled",
+      "inputs": {
+        "source": "{{ form.source }}",
+        "user_id": "{{ steps.create_user.output.ref.external_id }}",
+        "enabled": true
+      },
+      "retry": {
+        "attempts": 1
+      },
+      "on_fail": "fail"
+    }
+  ],
+  "edges": [
+    {
+      "from": "plan_create",
+      "to": "create_user"
+    },
+    {
+      "from": "create_user",
+      "to": "resolve_account"
+    },
+    {
+      "from": "resolve_account",
+      "to": "grant_access"
+    },
+    {
+      "from": "grant_access",
+      "to": "grant_second",
+      "when": "form.second_group_id is defined and form.second_group_id != '' and form.second_group_id != form.group_id"
+    },
+    {
+      "from": "grant_access",
+      "to": "enable_user"
+    },
+    {
+      "from": "grant_second",
+      "to": "enable_user"
+    },
+    {
+      "from": "enable_user",
+      "to": null
+    }
+  ]
+}

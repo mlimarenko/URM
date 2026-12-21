@@ -16,7 +16,7 @@ import {
 } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
-import { QueryClientContext } from '@tanstack/react-query';
+import { QueryClientContext, useQuery } from '@tanstack/react-query';
 import { api } from '@/api';
 import {
   Dialog,
@@ -58,6 +58,7 @@ import { useText } from '@/i18n/messages';
 import { EnumSelect } from './enum-select';
 import { humanizeFieldTitle } from '@/lib/field-titles';
 import { FormValuesContext } from './form-values-context';
+import { SessionContext } from '@/hooks/use-session';
 
 const AuthoringDraftContext = createContext<{
   registerInvalid?: (() => () => void) | undefined;
@@ -72,6 +73,7 @@ import {
   SourcePickerField,
   type GroupSelectionOrigin,
 } from './entity-pickers';
+import { accountLoginLabel } from '@/lib/account-label';
 
 export type FormRuntimeState = Record<string, GroupSelectionOrigin>;
 const FormRuntimeContext = createContext<FormRuntimeState | null>(null);
@@ -781,7 +783,7 @@ function TextField({
 }
 
 type RuntimeFieldProps = Readonly<
-  FieldControlProps & { required: boolean; isFormRuntime?: boolean }
+  FieldControlProps & { required: boolean; isFormRuntime?: boolean; root: JsonObject }
 >;
 
 function isGrantField(name: string, field: JsonObject): boolean {
@@ -811,27 +813,51 @@ function formPersonId(formValues: JsonObject): string | undefined {
   return typeof formValues.person_id === 'string' ? formValues.person_id : undefined;
 }
 
+/** A top-level typed single person_id field owns the person choice for account pickers. */
+function hasTypedSinglePersonId(root: JsonObject): boolean {
+  const personField = schemaObject(schemaObject(root.properties)?.person_id);
+  if (!personField) return false;
+  const normalized = normalizedSchema(personField, root);
+  const registry = normalized ? registryField(normalized) : null;
+  return registry?.kind === 'person' && registry.shape === 'scalar';
+}
+
 function runtimeField(
   props: RuntimeFieldProps,
   formValues: JsonObject,
   runtime: FormRuntimeState | null,
 ): ReactNode {
-  const { field, name, required } = props;
+  const { field, name, required, root } = props;
   const multiple = field.type === 'array';
   const registry = registryField(field)?.kind;
   if (registry === 'person') {
     return <PersonPickerField {...props} required={required} multiple={multiple} />;
   }
   if (registry === 'account') {
-    return <AccountPickerField {...props} multiple={multiple} required={required} />;
+    const linkedPerson = !multiple && hasTypedSinglePersonId(root);
+    return (
+      <AccountPickerField
+        {...props}
+        multiple={multiple}
+        required={required}
+        linkedPerson={linkedPerson}
+        linkedPersonId={linkedPerson ? formPersonId(formValues) : undefined}
+      />
+    );
   }
   if (registry === 'group') {
+    const binding = field['x-urm-managed-group-source'];
+    const source = typeof binding === 'string' ? formValues[binding] : undefined;
+    const managedSourceId =
+      typeof binding === 'string' ? (typeof source === 'string' ? source : '') : undefined;
     const roleGroups = isObject(field['x-urm-role-groups'])
       ? field['x-urm-role-groups']
       : undefined;
     return (
       <GroupPickerField
         {...props}
+        key={managedSourceId}
+        managedSourceId={managedSourceId}
         origin={runtime?.[name]}
         reportOrigin={runtime !== null}
         role={formRole(formValues)}
@@ -848,8 +874,16 @@ function runtimeField(
     return <DateTimePickerField {...props} required={required} />;
   }
   if (isSourceField(name, field)) {
+    const managed = Object.values(schemaObject(root.properties) ?? {}).some(
+      (child) => schemaObject(child)?.['x-urm-managed-group-source'] === name,
+    );
     return (
-      <SourcePickerField {...props} required={required} sourceKind={declaredSourceKind(field)} />
+      <SourcePickerField
+        {...props}
+        required={required}
+        sourceKind={declaredSourceKind(field)}
+        managed={managed}
+      />
     );
   }
   return null;
@@ -872,7 +906,82 @@ function isNumericField(field: JsonObject): boolean {
 }
 
 /** Read-only projections keep the label, the value formatting and the disallowed editing. */
-function ReadOnlyField({ field, title, value, label, help, attributes }: SimpleFieldProps) {
+type ReadOnlyIdentity = 'person' | 'account' | 'source';
+
+function readOnlyIdentity(field: JsonObject): ReadOnlyIdentity | null {
+  if (field.type !== 'string') return null;
+  if (field.format === 'urm-person-id') return 'person';
+  if (field.format === 'urm-account-id') return 'account';
+  if (typeof field['x-urm-source-kind'] === 'string') return 'source';
+  return null;
+}
+
+function readOnlyDisplayed(field: JsonObject, value: unknown): string {
+  const enumIndex = Array.isArray(field.enum) ? field.enum.indexOf(value) : -1;
+  return enumLabels(field)?.[enumIndex] ?? readOnlyFieldValue(value);
+}
+
+function ReadOnlyTextInput({
+  title,
+  label,
+  help,
+  attributes,
+  displayed,
+}: SimpleFieldProps & Readonly<{ displayed: string }>) {
+  return (
+    <label className="flex min-w-0 flex-col gap-1.5">
+      {label}
+      <Input {...attributes} aria-label={title} value={displayed} readOnly />
+      {help}
+    </label>
+  );
+}
+
+/** Human labels for readonly registry and source references, always falling back to the raw ID. */
+function ResolvedReadOnlyField({
+  identity,
+  ...props
+}: SimpleFieldProps & Readonly<{ identity: ReadOnlyIdentity }>) {
+  const { value } = props;
+  const formValues = useContext(FormValuesContext);
+  const session = useContext(SessionContext);
+  const canReadPeople = session?.can('people.read') ?? false;
+  const raw = readOnlyFieldValue(value);
+  const personId =
+    identity === 'person'
+      ? typeof value === 'string' && value
+        ? value
+        : undefined
+      : identity === 'account'
+        ? formPersonId(formValues)
+        : undefined;
+  const personQuery = useQuery({
+    queryKey: ['person', personId],
+    queryFn: () => api.getPerson(personId ?? ''),
+    enabled: Boolean(personId) && canReadPeople,
+    staleTime: Infinity,
+    retry: false,
+  });
+  const sourcesQuery = useQuery({
+    queryKey: ['sources'],
+    queryFn: api.listSources,
+    enabled: identity === 'source' && Boolean(raw),
+  });
+  const account =
+    identity === 'account' ? personQuery.data?.accounts.find((item) => item.id === raw) : undefined;
+  const resolved =
+    identity === 'person'
+      ? personQuery.data?.display_name
+      : identity === 'account'
+        ? account
+          ? accountLoginLabel(account)
+          : undefined
+        : sourcesQuery.data?.find((item) => item.id === raw)?.name;
+  return <ReadOnlyTextInput {...props} displayed={resolved?.trim() ? resolved : raw} />;
+}
+
+function ReadOnlyField(props: SimpleFieldProps) {
+  const { field, title, value, label, help, attributes } = props;
   if (field.type === 'boolean') {
     return (
       <label className="flex min-w-0 items-start gap-2.5 sm:col-span-2">
@@ -884,15 +993,10 @@ function ReadOnlyField({ field, title, value, label, help, attributes }: SimpleF
       </label>
     );
   }
-  const enumIndex = Array.isArray(field.enum) ? field.enum.indexOf(value) : -1;
-  const displayed = enumLabels(field)?.[enumIndex] ?? readOnlyFieldValue(value);
-  return (
-    <label className="flex min-w-0 flex-col gap-1.5">
-      {label}
-      <Input {...attributes} aria-label={title} value={displayed} readOnly />
-      {help}
-    </label>
-  );
+  const identity = readOnlyIdentity(field);
+  if (identity && typeof value === 'string' && value)
+    return <ResolvedReadOnlyField {...props} identity={identity} />;
+  return <ReadOnlyTextInput {...props} displayed={readOnlyDisplayed(field, value)} />;
 }
 
 function plainField(props: RuntimeFieldProps): ReactNode {
@@ -1024,14 +1128,13 @@ function ScalarSlot<Data extends object>({
   }
 >): ReactNode {
   const externalAttributes = fieldAttributes?.(path);
-  const describedBy = [helpId, externalAttributes?.['aria-describedby']]
-    .filter(Boolean)
-    .join(' ');
+  const describedBy = [helpId, externalAttributes?.['aria-describedby']].filter(Boolean).join(' ');
   const wide = !fieldDecoration && isWideField(name, field);
   const scalar = (
     <ScalarField
       name={name}
       field={field}
+      root={root}
       value={value}
       title={title}
       label={label}
@@ -1092,7 +1195,7 @@ function Field<Data extends object>({
   const title = isFormRuntime ? humanizeFieldTitle(rawTitle, name) : rawTitle;
   const description = fieldDescription(field);
   const missing = fieldMissing(field, value);
-  const hasHelp = Boolean(description || (required && attempted && missing));
+  const hasHelp = Boolean(description) || (required && attempted && missing);
   const label = <FieldLabel title={title} required={required} />;
   const help = (
     <FieldHelp
@@ -1269,7 +1372,17 @@ export function SchemaForm<Data extends object = object>({
                         return updated;
                       });
                     }
-                    const updated = { ...currentValues.current, [name]: next };
+                    const previous = currentValues.current;
+                    const retained =
+                      !fieldDecoration && previous[name] !== next
+                        ? Object.fromEntries(
+                            Object.entries(previous).filter(
+                              ([key]) =>
+                                schemaObject(fields[key])?.['x-urm-managed-group-source'] !== name,
+                            ),
+                          )
+                        : previous;
+                    const updated = { ...retained, [name]: next };
                     const nextValues = fieldDecoration ? updated : formState(root, updated).values;
                     const mergedValues = lockedValues
                       ? { ...nextValues, ...lockedValues }

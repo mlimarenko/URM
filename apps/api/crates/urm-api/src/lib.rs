@@ -51,7 +51,6 @@ mod metrics;
 pub(crate) mod notifications;
 pub mod openapi;
 mod people;
-mod preferences;
 mod principal_directory;
 mod rbac;
 mod reports;
@@ -532,7 +531,6 @@ pub fn router_with_wakeups(pool: PgPool, services: RouterServices) -> Router {
         .route("/readyz", get(readyz))
         .route("/version", get(version))
         .merge(auth::router(trusted_proxies.clone()))
-        .merge(preferences::router())
         .merge(tokens::router())
         .merge(mcp::router())
         .merge(settings::router())

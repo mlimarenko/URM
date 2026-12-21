@@ -2,8 +2,8 @@ import type { ProcessBody, ProcessNode } from '@/api';
 
 /**
  * Canvas model shared types. The body is the execution contract: `nodes` order
- * is presentation order and is never reordered by layout. Positions
- * live beside the body, so a pure layout or drag never touches `ProcessBody`.
+ * is presentation order and is never reordered by layout. Positions are a
+ * projection beside the body and never change `ProcessBody`.
  */
 
 export type { ProcessEdge } from '@/api/types';
@@ -36,16 +36,9 @@ export interface Selection {
   edgeIndexes: number[];
 }
 
-/**
- * A template body plus the visual position (top-left corner) of each node.
- * `positions` may be missing a node only transiently; `bodyToDoc` always fills
- * every node.
- */
+/** The persisted execution contract. */
 export interface CanvasDoc {
   body: ProcessBody;
-  positions: Record<string, Point>;
-  /** Coincident template pins need a projection, not permission to rewrite them. */
-  layout: 'auto' | 'manual' | 'projected';
 }
 
 /** Direction of a block reorder in `body.nodes`. */
