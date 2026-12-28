@@ -1,11 +1,17 @@
 import { createFileRoute, Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useRef, useState } from 'react';
+import { ArrowUpRight } from 'lucide-react';
+import { toast } from 'sonner';
 import { api, type RunStatus, type RunSummary } from '@/api';
+import { Button } from '@/components/ui/button';
 import { AppShell } from '@/components/urm/app-shell';
+import { ConfirmDangerous } from '@/components/urm/confirm-dangerous';
 import { DataTable, type DataColumn } from '@/components/urm/data-table';
 import { FilterSelect, ListTabs } from '@/components/urm/list-controls';
 import { Mono, Panel, Pill, type Tone } from '@/components/urm/primitives';
 import { EmptyState, NoPermission, QueryBoundary } from '@/components/urm/states';
+import { RowActionBar } from '@/components/urm/row-actions';
 import { useSession } from '@/hooks/use-session';
 import { useSectionTitle } from '@/navigation';
 import { formatDateTime, formatDuration } from '@/lib/format';
@@ -66,6 +72,10 @@ function runLabel(run: RunSummary, language: Language): string {
   return run.template_name ?? workflowTypeLabel(run.workflow_type, language);
 }
 
+function cancellationTarget(run: RunSummary, language: Language): string {
+  return `${runLabel(run, language)} · ${formatDateTime(run.started_at)} · ${run.id}`;
+}
+
 function buildRunColumns({
   t,
   language,
@@ -123,6 +133,26 @@ function buildRunColumns({
       className: 'whitespace-nowrap tabular-nums',
       cell: (run) => <Mono>{formatDuration(run.started_at, run.finished_at)}</Mono>,
     },
+    {
+      id: 'actions',
+      header: t('tableActions'),
+      required: true,
+      className: 'w-px text-right',
+      cell: (run) => (
+        <RowActionBar
+          menuLabel={t('entityActions', { name: runLabel(run, language) })}
+          inline={[
+            {
+              id: 'open',
+              label: t('openRun'),
+              ariaLabel: `${t('openRun')}: ${runLabel(run, language)}`,
+              icon: <ArrowUpRight className="size-4" aria-hidden="true" />,
+              link: <Link to="/runs/$id" params={{ id: run.id }} />,
+            },
+          ]}
+        />
+      ),
+    },
   ];
 }
 
@@ -133,6 +163,10 @@ function RunsPage() {
   const search = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
   const { can } = useSession();
+  const [target, setTarget] = useState<RunSummary[]>([]);
+  const [pending, setPending] = useState(false);
+  const [outcomes, setOutcomes] = useState<{ id: string; label: string; ok: boolean }[]>([]);
+  const inFlight = useRef(false);
   const page = search.page ?? 1;
   const pageSize = search.pageSize ?? DEFAULT_PAGE_SIZE;
   const filters = search.filters;
@@ -165,6 +199,20 @@ function RunsPage() {
   return (
     <AppShell title={title}>
       <Panel>
+        {outcomes.length > 0 ? (
+          <div role="status" className="mb-3 space-y-1 text-sm">
+            {outcomes.map((outcome) => (
+              <div key={outcome.id}>
+                <Mono>{outcome.label}</Mono>:{' '}
+                {outcome.ok
+                  ? t('runCancelRequestedToast')
+                  : language === 'ru'
+                    ? 'Не удалось запросить отмену'
+                    : 'Cancellation request failed'}
+              </div>
+            ))}
+          </div>
+        ) : null}
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <ListTabs
             value={search.status ?? ''}
@@ -204,6 +252,60 @@ function RunsPage() {
                 data={collection.items}
                 rowKey={(run) => run.id}
                 rowLabel={(run) => runLabel(run, language)}
+                selection={{
+                  scope: JSON.stringify([search.status, search.type, page, pageSize, filters]),
+                  eligible: () => true,
+                  label: (run) =>
+                    `${language === 'ru' ? 'Выбрать' : 'Select'} ${runLabel(run, language)} (${run.id})`,
+                  actions: (selected, clear) => (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          const links = selected
+                            .map(
+                              (run) =>
+                                new URL(
+                                  `/runs/${encodeURIComponent(run.id)}`,
+                                  window.location.origin,
+                                ).href,
+                            )
+                            .join('\n');
+                          void Promise.resolve()
+                            .then(() => navigator.clipboard.writeText(links))
+                            .then(
+                              () =>
+                                toast.success(
+                                  language === 'ru' ? 'Ссылки скопированы' : 'Links copied',
+                                ),
+                              () =>
+                                toast.error(
+                                  language === 'ru'
+                                    ? 'Не удалось скопировать ссылки'
+                                    : 'Could not copy links',
+                                ),
+                            );
+                        }}
+                      >
+                        {language === 'ru' ? 'Копировать ссылки' : 'Copy links'}
+                      </Button>
+                      {can('runs.cancel') && selected.some((run) => run.status === 'running') ? (
+                        <Button
+                          size="sm"
+                          variant="destructive"
+                          disabled={pending}
+                          onClick={() => {
+                            setTarget(selected.filter((run) => run.status === 'running'));
+                            clear();
+                          }}
+                        >
+                          {t('runCancelConfirmLabel')}
+                        </Button>
+                      ) : null}
+                    </>
+                  ),
+                }}
                 emptyState={<EmptyState title={t('runsEmptyTitle')} hint={t('runsEmptyHint')} />}
                 {...tableState}
               />
@@ -211,6 +313,51 @@ function RunsPage() {
           }}
         </QueryBoundary>
       </Panel>
+      <ConfirmDangerous
+        open={target.length > 0}
+        onOpenChange={(open) => {
+          if (!open && !inFlight.current) setTarget([]);
+        }}
+        title={t('runCancelConfirmTitle')}
+        description={t('runCancelConfirmDescription')}
+        confirmWord={t('runCancelConfirmWord')}
+        confirmLabel={t('runCancelConfirmLabel')}
+        consequences={target.map((run) => cancellationTarget(run, language))}
+        pending={pending}
+        onConfirm={() => {
+          if (inFlight.current || !can('runs.cancel')) return;
+          inFlight.current = true;
+          setPending(true);
+          setOutcomes([]);
+          void Promise.all(
+            target.map(async (run) => {
+              try {
+                await api.cancelRun(run.id);
+                return {
+                  id: run.id,
+                  label: cancellationTarget(run, language),
+                  ok: true,
+                };
+              } catch {
+                return {
+                  id: run.id,
+                  label: cancellationTarget(run, language),
+                  ok: false,
+                };
+              }
+            }),
+          )
+            .then((results) => {
+              setOutcomes(results);
+              setTarget([]);
+              void runs.refetch();
+            })
+            .finally(() => {
+              inFlight.current = false;
+              setPending(false);
+            });
+        }}
+      />
     </AppShell>
   );
 }

@@ -1,7 +1,8 @@
 import { Fragment, lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { Link, useRouterState } from '@tanstack/react-router';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  BookText,
   ChevronDown,
   ArrowLeft,
   FileKey,
@@ -53,6 +54,87 @@ import { CommandPalette } from './command-palette';
 import { MOCKS_ENABLED } from '@/lib/mock-flag';
 
 const DevPanel = lazy(() => import('./dev-panel').then((module) => ({ default: module.DevPanel })));
+
+const repository = 'https://github.com/mlimarenko/URM';
+const releaseInterval = 12 * 60 * 60 * 1000;
+const footerLink =
+  'inline-flex min-h-6 items-center justify-center gap-1 rounded-sm px-1.5 py-0.5 pointer-coarse:px-2 hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2';
+
+async function latestRelease({ signal }: { signal: AbortSignal }) {
+  const response = await fetch('https://api.github.com/repos/mlimarenko/URM/releases/latest', {
+    credentials: 'omit',
+    referrerPolicy: 'no-referrer',
+    signal,
+  });
+  if (!response.ok) return null;
+  const release: unknown = await response.json();
+  if (
+    !release ||
+    typeof release !== 'object' ||
+    !('tag_name' in release) ||
+    typeof release.tag_name !== 'string'
+  )
+    return null;
+  return /^v?\d+\.\d+\.\d+$/.test(release.tag_name) ? release.tag_name : null;
+}
+
+function ShellFooter() {
+  const { language } = useLanguage();
+  const build = import.meta.env.VITE_APP_VERSION?.trim().match(/\S+/)?.[0];
+  const version = useQuery({ queryKey: ['version'], queryFn: api.getVersion, enabled: !build });
+  const current = (build ?? version.data?.version)?.replace(/^v/, '');
+  const release = useQuery({
+    queryKey: ['shell', 'latest-version'],
+    queryFn: latestRelease,
+    enabled: Boolean(build),
+    staleTime: releaseInterval,
+    refetchInterval: releaseInterval,
+    retry: false,
+  });
+  const latest = release.data?.replace(/^v/, '');
+  const newer =
+    current &&
+    latest &&
+    !release.isError &&
+    latest.localeCompare(current.split(/[+-]/)[0] ?? '', 'en', { numeric: true }) > 0;
+  const divider = (
+    <span aria-hidden="true" className="hidden text-input @min-[34rem]:inline">
+      ·
+    </span>
+  );
+  return (
+    <footer
+      data-urm-footer
+      className="@container flex min-h-8 shrink-0 select-none flex-wrap items-center justify-center gap-1.5 border-t border-border px-3 py-0.5 text-[0.75rem] text-muted-foreground"
+    >
+      <div aria-live="polite" className="flex min-w-0 flex-wrap items-center gap-2">
+        <span className="whitespace-nowrap">{current ? `v${current}` : 'URM'}</span>
+        {newer && release.data && (
+          <a
+            className={footerLink}
+            href={`${repository}/releases/tag/${release.data}`}
+            target="_blank"
+            rel="noreferrer"
+          >
+            <span className="rounded-sm bg-muted px-1.5 text-ok">
+              {language === 'ru' ? 'Доступно обновление' : 'Update available'}: v{latest}
+            </span>
+          </a>
+        )}
+      </div>
+      {divider}
+      <a className={footerLink} href={repository} target="_blank" rel="noreferrer">
+        <GitBranch size={12} aria-hidden="true" />
+        GitHub
+      </a>
+      {divider}
+      <a className={footerLink} href="/swagger.html">
+        <BookText size={12} aria-hidden="true" />
+        {language === 'ru' ? 'Документация API' : 'API docs'}
+      </a>
+    </footer>
+  );
+}
 
 const SECTION_ICONS: Record<SectionPath, typeof LayoutDashboard> = {
   '/': LayoutDashboard,
@@ -213,6 +295,7 @@ export function AppShell({
   const [paletteOpen, setPaletteOpen] = useState(false);
   const t = useText();
   const { language } = useLanguage();
+
   const backLabel = navigation.find((item) => item.to === backTo)?.label[language];
   const searchShortcut = isApplePlatform()
     ? { label: '⌘K', keys: 'Meta+K' }
@@ -233,7 +316,7 @@ export function AppShell({
 
   return (
     <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen}>
-      <div className="flex min-h-dvh w-full bg-background text-foreground">
+      <div className="flex h-dvh w-full overflow-hidden bg-background text-foreground">
         <a
           href="#main-content"
           className="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-background focus:px-3 focus:py-2 focus:text-sm focus:shadow"
@@ -241,7 +324,7 @@ export function AppShell({
           {t('skipToContent')}
         </a>
 
-        <aside className="sticky top-0 hidden h-dvh w-56 shrink-0 flex-col border-r border-sidebar-border bg-sidebar md:flex">
+        <aside className="hidden h-full w-56 shrink-0 flex-col border-r border-sidebar-border bg-sidebar md:flex">
           <div className="flex h-12 items-center border-b border-sidebar-border px-3 text-sm font-semibold tracking-tight">
             <Brand />
           </div>
@@ -250,8 +333,8 @@ export function AppShell({
           </div>
         </aside>
 
-        <div className="flex min-w-0 flex-1 flex-col">
-          <header className="sticky top-0 z-20 flex min-h-12 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border bg-background/95 px-2 py-1 backdrop-blur md:px-3">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <header className="relative z-20 flex min-h-12 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border bg-background/95 px-2 py-1 backdrop-blur md:px-3">
             <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
               <SheetTrigger asChild>
                 <Button
@@ -293,7 +376,7 @@ export function AppShell({
                 <span className="hidden sm:inline">{t('search')} </span>
                 <kbd
                   aria-hidden="true"
-                  className="hidden rounded border border-border px-1 font-mono text-[10px] sm:inline-block"
+                  className="hidden rounded border border-border px-1 font-mono text-xs sm:inline-block"
                 >
                   {searchShortcut.label}
                 </kbd>
@@ -307,45 +390,54 @@ export function AppShell({
 
           <main
             id="main-content"
-            className={cn(
-              'flex min-w-0 flex-1 flex-col gap-4 p-4 md:p-6',
-              wide ? 'max-w-none' : 'mx-auto w-full max-w-[1400px]',
-            )}
+            tabIndex={-1}
+            data-scroll-restoration-id="main-content"
+            className="min-h-0 flex-1 overflow-y-auto scroll-py-1.5"
           >
-            {((title !== undefined && title !== null && title !== false) || actions) && (
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="min-w-0">
-                  {backTo ? (
-                    <Link
-                      to={backTo}
-                      aria-label={backLabel ? `${t('backToList')} — ${backLabel}` : t('backToList')}
-                      className="mb-1 inline-flex min-h-8 items-center gap-1.5 rounded-sm text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                    >
-                      <ArrowLeft className="size-3.5" aria-hidden="true" />
-                      {backLabel ?? t('backToList')}
-                    </Link>
-                  ) : null}
-                  {title ? (
-                    <h1 className="text-2xl font-semibold tracking-tight text-foreground [overflow-wrap:anywhere]">
-                      {title}
-                    </h1>
-                  ) : null}
-                  {subtitle ? (
-                    <p className="mt-1 text-sm text-muted-foreground [overflow-wrap:anywhere]">
-                      {subtitle}
-                    </p>
+            <div
+              className={cn(
+                'flex min-h-full min-w-0 flex-col gap-4 p-4 md:p-6 [&>*]:shrink-0',
+                wide ? 'max-w-none' : 'mx-auto w-full max-w-[1400px]',
+              )}
+            >
+              {((title !== undefined && title !== null && title !== false) || actions) && (
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    {backTo ? (
+                      <Link
+                        to={backTo}
+                        aria-label={
+                          backLabel ? `${t('backToList')} — ${backLabel}` : t('backToList')
+                        }
+                        className="mb-1 inline-flex min-h-8 items-center gap-1.5 rounded-sm text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                      >
+                        <ArrowLeft className="size-3.5" aria-hidden="true" />
+                        {backLabel ?? t('backToList')}
+                      </Link>
+                    ) : null}
+                    {title ? (
+                      <h1 className="text-2xl font-semibold tracking-tight text-foreground [overflow-wrap:anywhere]">
+                        {title}
+                      </h1>
+                    ) : null}
+                    {subtitle ? (
+                      <p className="mt-1 text-sm text-muted-foreground [overflow-wrap:anywhere]">
+                        {subtitle}
+                      </p>
+                    ) : null}
+                  </div>
+                  {actions ? (
+                    <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center gap-2 [&>button]:max-w-full [&>button]:whitespace-normal">
+                      {actions}
+                    </div>
                   ) : null}
                 </div>
-                {actions ? (
-                  <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center gap-2 [&>button]:max-w-full [&>button]:whitespace-normal">
-                    {actions}
-                  </div>
-                ) : null}
-              </div>
-            )}
+              )}
 
-            {children}
+              {children}
+            </div>
           </main>
+          <ShellFooter />
         </div>
 
         {MOCKS_ENABLED ? (

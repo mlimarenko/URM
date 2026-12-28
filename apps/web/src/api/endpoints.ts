@@ -217,6 +217,7 @@ const brandingSchema = z.object({
   dark_foreground: brandingColor,
   version: z.uuid(),
   custom_logo: z.boolean(),
+  custom_favicon: z.boolean(),
   logo_url: z.string().regex(/^\/api\/branding\/[0-9a-f-]{36}\/logo$/),
   favicon_url: z.string().regex(/^\/api\/branding\/[0-9a-f-]{36}\/favicon$/),
 });

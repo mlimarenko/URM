@@ -132,7 +132,7 @@ test.describe('конструктор процесса (узкий экран)',
     await formEditor.getByRole('button', { name: 'Применить к черновику' }).click();
 
     // action → condition → ветка с guard и ветка по умолчанию, всё через список.
-    await addBlock(page, ACTION, ACTION);
+    await addBlock(page, ACTION, 'Создать пользователя');
     await expect(inspector(page)).toBeVisible();
     await closeInspector(page);
 

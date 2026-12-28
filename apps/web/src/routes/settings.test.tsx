@@ -2,7 +2,7 @@ import { appShellMock, createApiMock, createRouterMock } from '@/test/mocks';
 import { renderRoutePage } from '@/test/render-route';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { ApiError, type RoleDefinition, type VersionInfo } from '@/api';
+import { ApiError, type RoleDefinition } from '@/api';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toasts } from '@/test/test-doubles';
 import * as RouteModule from './settings';
@@ -70,12 +70,6 @@ vi.mock('@/api', (importOriginal) =>
     getGroupRoleMappings: vi.fn(),
     getBranding: vi.fn(async () => (await import('@/test/branding')).brandingFixture),
     listRoles: vi.fn(),
-    getVersion: vi.fn().mockResolvedValue({
-      name: 'urm-api',
-      version: '0.1.0',
-      revision: 'test',
-      built_at: null,
-    } satisfies VersionInfo),
     putGroupRoleMappings,
     getRetention: vi.fn(),
     getRetentionHistory: vi.fn(),

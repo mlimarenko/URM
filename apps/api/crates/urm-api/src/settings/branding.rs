@@ -30,7 +30,7 @@ pub(crate) fn router() -> Router<AppState> {
     Router::new()
         .route("/api/branding", get(get_branding))
         .route("/api/settings/branding", axum::routing::put(put_branding).delete(reset_branding))
-        .layer(DefaultBodyLimit::max(360_000))
+        .layer(DefaultBodyLimit::max(720_000))
 }
 
 pub(crate) fn asset_router() -> Router<AppState> {
@@ -59,6 +59,7 @@ pub(crate) struct Branding {
     dark_foreground: String,
     version: Uuid,
     custom_logo: bool,
+    custom_favicon: bool,
     logo_url: String,
     favicon_url: String,
 }
@@ -68,9 +69,12 @@ pub(crate) struct Branding {
 pub(crate) struct BrandingInput {
     light_primary: String,
     dark_primary: String,
-    /// PNG only, at most 256 KiB encoded bytes, 1024 per dimension and 1 megapixel.
-    /// Omit to keep the current logo. DELETE resets both colors and images.
+    /// Base64 PNG, at most 256 KiB decoded, 1024 per dimension and 1 megapixel.
+    /// Omit or null keeps the logo; an empty string clears it.
     logo_base64: Option<String>,
+    /// Same PNG limits as the logo; sanitized to a thumbnail up to 64 pixels.
+    /// Omit or null keeps the favicon; an empty string clears it.
+    favicon_base64: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -175,11 +179,11 @@ fn png_dimensions(bytes: &[u8]) -> Result<(u32, u32), SettingsError> {
     Err(invalid("PNG must end with IEND"))
 }
 
-fn sanitize_logo(encoded: &str) -> Result<(Vec<u8>, Vec<u8>), SettingsError> {
+fn sanitize_image(encoded: &str, favicon: bool) -> Result<Vec<u8>, SettingsError> {
     if encoded.len() > MAX_IMAGE_BYTES.div_ceil(3) * 4 {
-        return Err(invalid("encoded logo is too large"));
+        return Err(invalid("encoded image is too large"));
     }
-    let bytes = STANDARD.decode(encoded).map_err(|_| invalid("logo must be base64 PNG bytes"))?;
+    let bytes = STANDARD.decode(encoded).map_err(|_| invalid("image must be base64 PNG bytes"))?;
     png_dimensions(&bytes)?;
     let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png);
     let mut limits = Limits::default();
@@ -188,20 +192,16 @@ fn sanitize_logo(encoded: &str) -> Result<(Vec<u8>, Vec<u8>), SettingsError> {
     limits.max_alloc = Some(16 * 1024 * 1024);
     reader.limits(limits);
     let image = reader.decode().map_err(|_| invalid("malformed PNG image"))?;
-    let mut logo = Cursor::new(Vec::new());
-    image.write_to(&mut logo, ImageFormat::Png).map_err(|_| invalid("PNG encoding failed"))?;
-    let mut favicon = Cursor::new(Vec::new());
-    image
-        .thumbnail(64, 64)
-        .write_to(&mut favicon, ImageFormat::Png)
-        .map_err(|_| invalid("PNG encoding failed"))?;
-    Ok((logo.into_inner(), favicon.into_inner()))
+    let image = if favicon { image.thumbnail(64, 64) } else { image };
+    let mut output = Cursor::new(Vec::new());
+    image.write_to(&mut output, ImageFormat::Png).map_err(|_| invalid("PNG encoding failed"))?;
+    Ok(output.into_inner())
 }
 
 async fn read_branding<'e>(
     executor: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
 ) -> Result<Branding, SettingsError> {
-    let row = sqlx::query("select light_primary, dark_primary, version, logo_png is not null as custom_logo from branding where singleton")
+    let row = sqlx::query("select light_primary, dark_primary, version, logo_png is not null as custom_logo, favicon_png is not null as custom_favicon from branding where singleton")
         .fetch_one(executor).await.map_err(|e| SettingsError::Database(e.to_string()))?;
     let light_primary: String = row.get("light_primary");
     let dark_primary: String = row.get("dark_primary");
@@ -213,6 +213,7 @@ async fn read_branding<'e>(
         dark_primary,
         version,
         custom_logo: row.get("custom_logo"),
+        custom_favicon: row.get("custom_favicon"),
         logo_url: format!("/api/branding/{version}/logo"),
         favicon_url: format!("/api/branding/{version}/favicon"),
     })
@@ -262,25 +263,35 @@ pub(crate) async fn put_branding(
     Json(input): Json<BrandingInput>,
 ) -> Result<Response, SettingsError> {
     validate_colors(&input)?;
-    let images = if let Some(encoded) = input.logo_base64 {
+    let has_images = input.logo_base64.as_deref().is_some_and(|s| !s.is_empty())
+        || input.favicon_base64.as_deref().is_some_and(|s| !s.is_empty());
+    let logo_update = input.logo_base64.is_some();
+    let favicon_update = input.favicon_base64.is_some();
+    let (logo, favicon) = if has_images {
         let Ok(permit) = DECODERS.try_acquire() else {
             return Ok(
                 (StatusCode::TOO_MANY_REQUESTS, "image processing busy; retry").into_response()
             );
         };
-        let result = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            sanitize_logo(&encoded)
+            let process =
+                |value: Option<String>, favicon| -> Result<Option<Vec<u8>>, SettingsError> {
+                    value.filter(|s| !s.is_empty()).map(|s| sanitize_image(&s, favicon)).transpose()
+                };
+            Ok::<_, SettingsError>((
+                process(input.logo_base64, false)?,
+                process(input.favicon_base64, true)?,
+            ))
         })
         .await
-        .map_err(|e| SettingsError::Database(e.to_string()))?;
-        Some(result?)
+        .map_err(|e| SettingsError::Database(e.to_string()))??
     } else {
-        None
+        (None, None)
     };
     let mut tx = state.pool.begin().await.map_err(|e| SettingsError::Database(e.to_string()))?;
-    sqlx::query("update branding set light_primary = $1, dark_primary = $2, version = gen_random_uuid(), logo_png = coalesce($3, logo_png), favicon_png = coalesce($4, favicon_png) where singleton")
-        .bind(input.light_primary).bind(input.dark_primary).bind(images.as_ref().map(|v| &v.0)).bind(images.as_ref().map(|v| &v.1))
+    sqlx::query("update branding set light_primary = $1, dark_primary = $2, version = gen_random_uuid(), logo_png = case when $3 then $4 else logo_png end, favicon_png = case when $5 then $6 else favicon_png end where singleton")
+        .bind(input.light_primary).bind(input.dark_primary).bind(logo_update).bind(logo).bind(favicon_update).bind(favicon)
         .execute(&mut *tx).await.map_err(|e| SettingsError::Database(e.to_string()))?;
     insert_audit_event(&mut tx, guard.principal_id, "settings.branding.set", "branding").await?;
     let saved = read_branding(&mut *tx).await?;
@@ -314,7 +325,8 @@ mod tests {
                 validate_colors(&BrandingInput {
                     light_primary: light.to_owned(),
                     dark_primary: "#ededed".to_owned(),
-                    logo_base64: None
+                    logo_base64: None,
+                    favicon_base64: None
                 })
                 .is_err()
             );
@@ -325,6 +337,7 @@ mod tests {
                     light_primary: "#171717".to_owned(),
                     dark_primary: dark.to_owned(),
                     logo_base64: None,
+                    favicon_base64: None,
                 })
                 .is_err()
             );
@@ -333,7 +346,8 @@ mod tests {
             validate_colors(&BrandingInput {
                 light_primary: "#171717".to_owned(),
                 dark_primary: "#ededed".to_owned(),
-                logo_base64: None
+                logo_base64: None,
+                favicon_base64: None
             })
             .is_ok()
         );
@@ -344,20 +358,20 @@ mod tests {
         for bytes in
             [b"<svg onload='alert(1)'/>".as_slice(), b"<html>bad</html>", b"\x89PNG\r\n\x1a\n"]
         {
-            assert!(sanitize_logo(&STANDARD.encode(bytes)).is_err());
+            assert!(sanitize_image(&STANDARD.encode(bytes), false).is_err());
         }
-        assert!(sanitize_logo(&STANDARD.encode(vec![0; MAX_IMAGE_BYTES + 1])).is_err());
+        assert!(sanitize_image(&STANDARD.encode(vec![0; MAX_IMAGE_BYTES + 1]), false).is_err());
         let image = image::DynamicImage::new_rgba8(32, 32);
         let mut bytes = Cursor::new(Vec::new());
         image.write_to(&mut bytes, ImageFormat::Png).unwrap();
         let png = bytes.into_inner();
-        assert!(sanitize_logo(&STANDARD.encode(&png)).is_ok());
+        assert!(sanitize_image(&STANDARD.encode(&png), false).is_ok());
         let mut polyglot = png.clone();
         polyglot.extend_from_slice(b"<html>bad</html>");
-        assert!(sanitize_logo(&STANDARD.encode(polyglot)).is_err());
+        assert!(sanitize_image(&STANDARD.encode(polyglot), false).is_err());
         let mut enormous = png;
         enormous[16..20].copy_from_slice(&u32::MAX.to_be_bytes());
-        assert!(sanitize_logo(&STANDARD.encode(enormous)).is_err());
+        assert!(sanitize_image(&STANDARD.encode(enormous), false).is_err());
     }
 
     #[test]

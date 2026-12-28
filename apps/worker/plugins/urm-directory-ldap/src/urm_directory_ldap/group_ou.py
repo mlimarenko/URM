@@ -56,6 +56,14 @@ class CreateOuInput(_Input):
     description: list[str] = Field(default_factory=list)
 
 
+class CreateGroupInput(CreateOuInput):
+    """A managed OpenLDAP group create carries only naming and description.
+
+    Membership is owned by the access lifecycle, never supplied by this input;
+    the created ``groupOfNames`` starts with the inert placeholder member.
+    """
+
+
 class ExpectedEntry(_Input):
     dn: str = Field(min_length=1)
     identity: str = Field(min_length=2)
@@ -298,6 +306,8 @@ _ASSERTION_OID = "1.3.6.1.1.12"
 _GUID_BYTES = 16
 _PEER_FIELDS = 2
 _NO_SUCH_OBJECT = 32
+#: Keycloak's inert initial member for schema-valid ``groupOfNames`` creation.
+EMPTY_MEMBERSHIP_PLACEHOLDER = "cn=empty-membership-placeholder"
 
 
 def _guard(source: LdapConfig) -> None:
@@ -643,9 +653,12 @@ def _check_endpoint_after_write(
                 raise DirectoryError("readback_uncertain") from exc
 
 
-def _create_read_attributes(source: LdapConfig) -> list[str]:
+def _create_read_attributes(source: LdapConfig, *, group: bool = False) -> list[str]:
     del source
-    return ["objectClass", "description", "entryUUID", "entryCSN"]
+    attributes = ["objectClass", "description", "entryUUID", "entryCSN"]
+    if group:
+        attributes.extend(["cn", "member"])
+    return attributes
 
 
 def _mark_abort_proven(phase: EffectPhase | None, code: str) -> None:
@@ -728,7 +741,7 @@ def _proven_entry(
     dn: str,
     result: object,
     read_attributes: list[str],
-) -> DirectoryEntry:
+) -> tuple[DirectoryEntry, dict[str, Any]]:
     from urm_directory_ldap.add_proof import AddProofError, proven_add  # noqa: PLC0415
 
     try:
@@ -737,13 +750,13 @@ def _proven_entry(
             cast(ldap3.Connection, connection),
             dn=dn,
             result=result,
-            ldap_filter="(objectClass=organizationalUnit)",
+            ldap_filter="(objectClass=*)",
             attributes=read_attributes,
         )
     except AddProofError as failure:
         raise DirectoryError(failure.code) from None
     try:
-        return _entry(record, source)
+        return _entry(record, source), record
     except Exception:
         # The Add happened; an unreadable receipt proves no identity, not a refusal.
         raise DirectoryError("effect_unknown") from None
@@ -778,7 +791,7 @@ def _create(
         read_attributes=read_attributes,
         phase=phase,
     )
-    entry = _proven_entry(
+    entry, _record = _proven_entry(
         source,
         connection,
         dn=dn,
@@ -800,6 +813,102 @@ def create_ou(
     phase: EffectPhase | None = None,
 ) -> DirectoryEntry:
     return _create(source, connection, request, phase=phase)
+
+
+def _check_placeholder_inert(source: LdapConfig, connection: WriteConnection) -> None:
+    """Refuse creation when the placeholder DN names any directory entry.
+
+    ``groupOfNames`` requires a ``member`` DN, and that attribute grants
+    membership by DN. A real entry at the inert Keycloak placeholder DN (or a
+    bind principal that uses the placeholder identity, including an OpenLDAP
+    rootDN without an entry) would become an active member of the new group.
+    Only a proved absence is safe.
+    """
+    placeholder = EMPTY_MEMBERSHIP_PLACEHOLDER
+    try:
+        bind_is_placeholder = _dn_parts(source.bind_dn) == _dn_parts(placeholder)
+    except DirectoryError:
+        raise DirectoryError("invalid_dn") from None
+    if bind_is_placeholder:
+        raise DirectoryError("placeholder_occupied")
+    try:
+        record = _read_raw_optional(
+            connection,
+            placeholder,
+            ["objectClass", "entryUUID"],
+        )
+    except DirectoryError:
+        raise DirectoryError("search_failed") from None
+    if record is not None:
+        raise DirectoryError("placeholder_occupied")
+
+
+def _create_group(
+    source: LdapConfig,
+    connection: WriteConnection,
+    request: CreateGroupInput,
+    *,
+    phase: EffectPhase | None = None,
+) -> DirectoryEntry:
+    if not isinstance(request, CreateGroupInput):
+        raise DirectoryError("invalid_input")
+    _guard(source)
+    _prepare(connection)
+    if source.dialect != "openldap" or not source.openldap_transactional_memberships:
+        # OpenLDAP groupOfNames creation is gated by the transactional opt-in;
+        # AD create is ADWS-only and never uses this DN readback path.
+        raise DirectoryError("unsupported")
+    _parent(source, connection, request.parent_dn)
+    if "\x00" in request.name:
+        raise DirectoryError("invalid_name")
+    _check_placeholder_inert(source, connection)
+    dn = f"cn={escape_rdn(request.name)},{request.parent_dn}"
+    attributes: dict[str, object] = {
+        "cn": request.name,
+        "member": [EMPTY_MEMBERSHIP_PLACEHOLDER],
+    }
+    if request.description:
+        attributes["description"] = request.description
+    read_attributes = _create_read_attributes(source, group=True)
+    result = _add_entry(
+        source,
+        connection,
+        dn=dn,
+        classes=["top", "groupOfNames"],
+        attributes=attributes,
+        read_attributes=read_attributes,
+        phase=phase,
+    )
+    entry, record = _proven_entry(
+        source,
+        connection,
+        dn=dn,
+        result=result,
+        read_attributes=read_attributes,
+    )
+    if _class(entry, source) != "groupOfNames":
+        raise DirectoryError("readback_uncertain")
+    if sorted(entry.description) != sorted(request.description):
+        raise DirectoryError("readback_uncertain")
+    try:
+        members = [item.decode("utf-8") for item in _raw_values(record, "member")]
+        if len(members) != 1 or _dn_parts(members[0]) != _dn_parts(EMPTY_MEMBERSHIP_PLACEHOLDER):
+            raise ValueError
+    except Exception:
+        # The Add created a group whose exact member set is not proved; no
+        # human grant may be inferred from an unverified readback.
+        raise DirectoryError("readback_uncertain") from None
+    return entry
+
+
+def create_group(
+    source: LdapConfig,
+    connection: WriteConnection,
+    request: CreateGroupInput,
+    *,
+    phase: EffectPhase | None = None,
+) -> DirectoryEntry:
+    return _create_group(source, connection, request, phase=phase)
 
 
 def update_entry(

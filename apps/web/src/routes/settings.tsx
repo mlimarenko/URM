@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tan
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import { Plus, Save, Trash2 } from 'lucide-react';
-import { api, type ApiError, type GroupRoleMapping, type VersionInfo } from '@/api';
+import { api, type ApiError, type GroupRoleMapping } from '@/api';
 import { AppShell } from '@/components/urm/app-shell';
 import { ApiTokensSettings } from '@/components/urm/api-tokens-settings';
 import { BrandingSettings } from '@/components/urm/branding-settings';
@@ -27,13 +27,12 @@ import { useSectionTitle } from '@/navigation';
 import { useLanguage, type Language } from '@/i18n/context';
 import { documentLanguage, translate, translateIssue, useText } from '@/i18n/messages';
 import { roleLabel } from '@/lib/vocabulary';
-import { formatDateTime } from '@/lib/format';
 
 interface DraftMapping extends GroupRoleMapping {
   rowId: string;
 }
 
-type SettingsTab = 'access' | 'tokens' | 'retention' | 'appearance' | 'install';
+type SettingsTab = 'access' | 'tokens' | 'retention' | 'appearance';
 
 const withRowIds = (items: readonly GroupRoleMapping[]): DraftMapping[] =>
   items.map((item) => ({ ...item, rowId: item.group_name }));
@@ -100,10 +99,7 @@ function settingsTabs(
     { id: 'tokens', label: t('apiTokensTitle') },
   ];
   if (canCleanup) tabs.push({ id: 'retention', label: t('retentionTitle') });
-  tabs.push(
-    { id: 'appearance', label: t('brandingTitle') },
-    { id: 'install', label: t('settingsInstallTitle') },
-  );
+  tabs.push({ id: 'appearance', label: t('brandingTitle') });
   return tabs;
 }
 
@@ -300,6 +296,7 @@ function GroupRoleSettings({
               label={t('settingsSsoTitle')}
               data={draft}
               rowKey={(mapping) => mapping.rowId}
+              rowLabel={(mapping) => mapping.group_name}
               pagination={false}
               columns={columns}
             />
@@ -319,32 +316,6 @@ function GroupRoleSettings({
 
       <RolesSettings />
     </div>
-  );
-}
-
-function VersionDetails({
-  version,
-  t,
-}: Readonly<{ version: VersionInfo | undefined; t: ReturnType<typeof useText> }>) {
-  if (!version)
-    return <p className="text-sm text-muted-foreground">{t('settingsVersionUnknown')}</p>;
-  const rows: [string, string][] = [
-    [t('settingsService'), version.name],
-    [t('settingsVersion'), version.version],
-    [t('settingsRevision'), version.revision ?? t('unknown')],
-    [t('settingsBuild'), version.built_at ? formatDateTime(version.built_at) : t('unknown')],
-  ];
-  return (
-    <section aria-label={t('settingsInstallTitle')}>
-      <dl className="grid grid-cols-2 gap-4 text-sm sm:grid-cols-4">
-        {rows.map(([label, value]) => (
-          <div key={label} className="min-w-0">
-            <dt className="mb-1 text-xs text-muted-foreground">{label}</dt>
-            <dd className="break-all font-mono text-foreground">{value}</dd>
-          </div>
-        ))}
-      </dl>
-    </section>
   );
 }
 
@@ -370,8 +341,6 @@ function SettingsPage() {
     queryFn: api.listRoles,
     enabled: can('settings.manage'),
   });
-
-  const version = useQuery({ queryKey: ['version'], queryFn: api.getVersion });
 
   const draft = changes ?? withRowIds(mappings.data ?? []);
   const dirty = changes !== null;
@@ -473,10 +442,8 @@ function SettingsPage() {
     panel = <ApiTokensSettings />;
   } else if (activeTab === 'retention') {
     panel = <RetentionSettings />;
-  } else if (activeTab === 'appearance') {
-    panel = <BrandingSettings />;
   } else {
-    panel = <VersionDetails version={version.data} t={t} />;
+    panel = <BrandingSettings />;
   }
 
   return (
@@ -484,6 +451,7 @@ function SettingsPage() {
       <div className="flex max-w-4xl flex-col gap-4">
         <div
           role="tablist"
+          tabIndex={-1}
           aria-label={t('settingsTabs')}
           className="flex flex-wrap gap-x-5 border-b border-border"
           onKeyDown={(event) => {

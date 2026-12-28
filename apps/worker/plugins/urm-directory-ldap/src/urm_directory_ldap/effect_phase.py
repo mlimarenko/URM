@@ -183,13 +183,13 @@ async def _join_cancelled[T](task: asyncio.Future[T]) -> None:
     except TimeoutError:
         # The worker may still send: unknown is the safe outcome.
         raise ResourceError("effect_unknown") from None
-    except asyncio.CancelledError:
-        # A repeated outer cancellation while the task is still live:
-        # the thread may still send, so keep the conservative outcome.
-        if not task.done():
+    except BaseException as failure:
+        # A repeated outer cancellation while the task is still live leaves the
+        # thread able to send, so keep the conservative outcome. The cancellation
+        # is classified here, next to the other join failures.
+        if isinstance(failure, asyncio.CancelledError) and not task.done():
             raise ResourceError("effect_unknown") from None
-    except BaseException:
-        pass
+        # Any other failure of the join keeps the phase the worker thread recorded.
 
 
 async def run_effect_async[T](
@@ -207,15 +207,10 @@ async def run_effect_async[T](
     task: asyncio.Future[T] = asyncio.ensure_future(action(phase))
     try:
         return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        await _join_cancelled(task)
-        if not phase.dispatched:
-            # Fully joined and provably never sent: cancellation is safe. This
-            # also covers a shield task that ended with CancelledError itself.
-            raise
-        outcome = _failure(phase, asyncio.CancelledError(), map_pre_effect)
-        if isinstance(outcome, asyncio.CancelledError):
-            raise
-        raise outcome from None
     except BaseException as failure:
+        if isinstance(failure, asyncio.CancelledError):
+            await _join_cancelled(task)
+            if not phase.dispatched:
+                # Fully joined and provably never sent: cancellation is safe.
+                raise
         raise _failure(phase, failure, map_pre_effect) from None

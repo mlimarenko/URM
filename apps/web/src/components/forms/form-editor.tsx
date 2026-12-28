@@ -45,7 +45,7 @@ const FIELD_NAME_MAX = 80;
 const FIELD_TITLE_MAX = 160;
 const DESCRIPTION_MAX = 1000;
 
-const labelClass = 'text-[11px] uppercase tracking-wider text-muted-foreground';
+const labelClass = 'text-xs font-medium text-muted-foreground';
 
 const FIELD_KINDS: readonly { value: FormFieldKind; labelKey: MessageKey }[] = [
   { value: 'text', labelKey: 'formFieldKindText' },
@@ -276,7 +276,7 @@ function VisibilityControl({
     current: conditionOperator,
   });
   return (
-    <div className="flex flex-wrap gap-2">
+    <div className="grid grid-cols-1 gap-3 @sm:grid-cols-2 @[36rem]:grid-cols-[1.4fr_1.5fr_1fr_1.5fr] [&>label]:min-w-0">
       <label className="flex flex-col gap-1 text-xs">
         {t('formFieldVisibility')}
         <EnumSelect
@@ -373,7 +373,7 @@ function FieldEditor({
   const [open, setOpen] = useState(() => !field.name || !field.title);
   const kind = FIELD_KINDS.find((entry) => entry.value === field.kind);
   return (
-    <div className="space-y-3 rounded-md border border-border p-3">
+    <div className="@container min-w-0 space-y-3 rounded-md border border-border p-3">
       <div className="flex items-center gap-2">
         <button
           type="button"
@@ -439,7 +439,7 @@ function FieldEditor({
       ) : null}
       {open ? (
         <div className="space-y-3">
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 @sm:grid-cols-2">
             <label className="block">
               <span className={labelClass}>{t('formFieldName')}</span>
               <Input
@@ -541,7 +541,7 @@ function FieldEditor({
           ) : null}
 
           {field.kind === 'list' ? (
-            <div className="grid gap-2 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-2 @sm:grid-cols-2">
               {(['minItems', 'maxItems'] as const).map((key) => (
                 <label key={key} className="flex flex-col gap-1">
                   <span className={labelClass}>

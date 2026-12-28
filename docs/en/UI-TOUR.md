@@ -8,9 +8,9 @@ The user menu in the header holds the account role, language choice (**Русс�
 
 ## From a person to an action
 
-In **People**, find the person and verify their account. Choose **Grant access**. If several accounts are available, choose one, select groups and set a common expiry, then choose **Review selection**; use **Edit selection** to change rows or confirm. Each group starts its own `access-grant` request, and acceptance is not yet a grant. [Check each assignment](access.md#grant-several-memberships-to-one-person).
+In **People**, find the person and verify their account. Choose **Grant access**. If several accounts are available, choose one, select groups and optionally set an expiry, then choose **Review selection**; use **Edit selection** to change rows or confirm. Each group starts its own `access-grant` request, and acceptance is not yet a grant. [Check each assignment](access.md#grant-several-memberships-to-one-person).
 
-**History** summarizes access outcomes and lists grant rows with grant time, recipient, group and account, source, requester, outcome and separate revocation request time. With `access.read` and `audit.read`, **Events** shows exact person-linked changes with group and source; when an event is linked to a run and you have `runs.read`, choose **Open run** to inspect its steps. An empty event list does not mean the person has no access.
+The **History** tab lists grants with grant time, recipient, group and account, source, requester, outcome and separate revocation request time. With `access.read` and `audit.read`, **Events** shows exact person-linked changes with group and source; when an event is linked to a run and you have `runs.read`, choose **Open run** to inspect its steps. An empty event list does not mean the person has no access.
 
 Use **Start a process** to search by title or code. For a new hire, choose `onboarding` for a directory or `keycloak-onboarding` for managed Keycloak groups, check the inputs and run. For managed departures, open `keycloak-offboarding` or `ad-offboarding` from the person or account card or in **Processes**, verify the person, account and source and confirm. If a run is waiting for confirmation, open it in **Runs**, verify the details and submit the answer. Do not start a duplicate run while waiting.
 

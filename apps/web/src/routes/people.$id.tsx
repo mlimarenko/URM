@@ -1,17 +1,21 @@
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
-import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
+import { createFileRoute, Link, useNavigate, useRouterState } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { toast } from 'sonner';
-import { KeyRound, UserMinus, ChevronRight, Users } from 'lucide-react';
-import { RowActions } from '@/components/urm/row-actions';
+import { KeyRound, UserMinus, ChevronRight, Play } from 'lucide-react';
+import { DataTable, type DataColumn } from '@/components/urm/data-table';
+import { directoryLabel } from '@/lib/directory-label';
+import { RowActionBar, RowActions } from '@/components/urm/row-actions';
 import { api, type ApiError, type PersonDetail } from '@/api';
 import { AppShell } from '@/components/urm/app-shell';
 import { DnValue, Mono, Panel, Pill } from '@/components/urm/primitives';
 import { ErrorState, NoPermission, SkeletonRows } from '@/components/urm/states';
 import { ConfirmDangerous } from '@/components/urm/confirm-dangerous';
 import { AccessInventory } from '@/components/urm/access-inventory';
+import { ListTabs } from '@/components/urm/list-controls';
+import { accountLoginLabel, humanText } from '@/lib/account-label';
 import { PersonGrantDialog } from '@/components/urm/person-grant-dialog';
 import { PersonHistory } from '@/components/urm/person-history';
 import { ProcessLaunchPicker } from '@/components/urm/process-launch-picker';
@@ -21,6 +25,7 @@ import { documentLanguage, translate, useText } from '@/i18n/messages';
 import { formatDate, formatDateTime } from '@/lib/format';
 import {
   accessSearch,
+  canGrantToAccount,
   managementReasonLabel,
   type AccessSearch,
   type AccessView,
@@ -188,6 +193,95 @@ function formatAttributeValue(val: unknown, t: ReturnType<typeof useText>): stri
   return JSON.stringify(val);
 }
 
+function AccountGroups({
+  account,
+  onLaunch,
+}: Readonly<{
+  account: PersonDetail['accounts'][number];
+  onLaunch: ((context: LaunchContext) => void) | undefined;
+}>) {
+  const t = useText();
+  const [query, setQuery] = useState('');
+  const needle = query.trim().toLowerCase();
+  const rows = account.groups.map((group) => ({
+    ...group,
+    name:
+      humanText(directoryLabel(null, group.locator_dn ?? group.external_id)) ??
+      t('directoryGroupLabel'),
+  }));
+  const matches = rows.filter((group) => group.name.toLowerCase().includes(needle));
+  const columns: DataColumn<(typeof rows)[number]>[] = [
+    {
+      id: 'group',
+      header: t('directoryGroupLabel'),
+      required: true,
+      className: 'min-w-0 max-sm:px-1.5',
+      cell: (group) => <span className="font-medium">{group.name}</span>,
+    },
+  ];
+  if (onLaunch)
+    columns.push({
+      id: 'actions',
+      header: t('tableActions'),
+      required: true,
+      className: 'w-px min-w-0 text-right max-sm:px-1',
+      cell: (group) => (
+        <RowActionBar
+          menuLabel={t('tableActions')}
+          inline={[
+            {
+              id: 'launch',
+              label: t('accessLaunchProcess'),
+              ariaLabel: `${t('accessLaunchProcess')} — ${group.name} (${account.source_name})`,
+              icon: <Play className="size-4" aria-hidden="true" />,
+              onSelect: () => {
+                onLaunch({ kind: 'group', id: group.id, label: group.name });
+              },
+            },
+          ]}
+        />
+      ),
+    });
+  return (
+    <section className="mt-4 min-w-0 space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-medium">
+          {t('accountGroupsTitle')}{' '}
+          <span className="text-muted-foreground">
+            {needle ? `${String(matches.length)} / ` : ''}
+            {rows.length}
+          </span>
+        </h3>
+        <Input
+          type="search"
+          className="sm:max-w-64"
+          aria-label={`${t('pickerGroupsSearchLabel')}: ${account.source_name}`}
+          placeholder={t('groupSearchPlaceholder')}
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value);
+          }}
+        />
+      </div>
+      <DataTable
+        id="person.account-groups"
+        label={`${t('accountGroupsTitle')}: ${account.source_name}`}
+        columns={columns}
+        data={matches}
+        rowKey={(group) => group.id}
+        rowLabel={(group) => group.name}
+        showControls={false}
+        emptyState={t('pickerGroupsEmpty')}
+        renderDetails={(group) => (
+          <div className="text-xs wrap-anywhere">
+            External ID: {group.external_id} · Locator DN: {group.locator_dn ?? '—'}
+          </div>
+        )}
+      />
+    </section>
+  );
+}
+
 function AccountsPanel({
   accounts,
   createdAt,
@@ -219,13 +313,10 @@ function AccountsPanel({
         {accounts.length ? (
           <div className="space-y-4">
             {accounts.map((account) => (
-              <div
-                key={account.id}
-                className="rounded-md border border-border bg-card p-3.5 shadow-xs"
-              >
+              <div key={account.id} className="min-w-0 border-t border-border pt-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2.5">
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-semibold text-foreground">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <span className="text-sm font-semibold text-foreground wrap-anywhere">
                       {account.source_name}
                     </span>
                     <Pill tone={account.absent_since ? 'danger' : 'ok'}>
@@ -249,12 +340,12 @@ function AccountsPanel({
                       <Button
                         size="sm"
                         variant="outline"
-                        aria-label={`${t('accessLaunchProcess')} — ${account.source_name} ${account.external_id}`}
+                        aria-label={`${t('accessLaunchProcess')} — ${account.source_name} ${accountLoginLabel(account) ?? t('accountLabel')}`}
                         onClick={() => {
                           onStartProcess({
                             kind: 'account',
                             id: account.id,
-                            label: `${account.source_name} · ${account.external_id}`,
+                            label: `${account.source_name} · ${accountLoginLabel(account) ?? t('accountLabel')}`,
                           });
                         }}
                       >
@@ -264,8 +355,9 @@ function AccountsPanel({
                   </div>
                 </div>
 
-                <div className="mt-2.5">
-                  <span className="text-[11px] font-medium text-muted-foreground">
+                <details className="mt-2.5 text-xs text-muted-foreground">
+                  <summary className="cursor-pointer">{t('runTechnicalDetails')}</summary>
+                  <span className="text-xs font-medium text-muted-foreground">
                     {t('accountLabel')} — External ID:
                   </span>
                   <div className="mt-0.5">
@@ -274,17 +366,17 @@ function AccountsPanel({
                   <div className="text-xs [overflow-wrap:anywhere]">
                     Locator DN: {account.locator_dn ?? '—'}
                   </div>
-                </div>
+                </details>
 
                 {Object.keys(account.attributes).length > 0 ? (
                   <div className="mt-3">
-                    <span className="text-[11px] font-medium text-muted-foreground">
+                    <span className="text-xs font-medium text-muted-foreground">
                       {t('accountAttributesTitle')}:
                     </span>
                     <div className="mt-1.5 grid gap-2 rounded-md border border-border/70 bg-muted/10 p-3 sm:grid-cols-2 lg:grid-cols-3">
                       {Object.entries(account.attributes).map(([key, val]) => (
                         <div key={key} className="min-w-0">
-                          <dt className="text-[11px] font-medium text-muted-foreground [overflow-wrap:anywhere]">
+                          <dt className="text-xs font-medium text-muted-foreground [overflow-wrap:anywhere]">
                             {attributeLabel(key, t)}
                           </dt>
                           <dd className="mt-0.5 text-xs font-mono text-foreground [overflow-wrap:anywhere]">
@@ -305,49 +397,12 @@ function AccountsPanel({
                   </div>
                 ) : null}
 
-                {account.groups.length > 0 ? (
-                  <div className="mt-3">
-                    <span className="text-[11px] font-medium text-muted-foreground">
-                      {t('accountGroupsTitle')} ({account.groups.length}):
-                    </span>
-                    <div className="mt-1.5 grid min-w-0 gap-2">
-                      {account.groups.map((group) => {
-                        const label = group.locator_dn ?? group.external_id;
-                        const name = label.replace(/^cn=([^,]+),.*$/i, '$1') || label;
-                        return (
-                          <span key={group.id} className="grid min-w-0 justify-items-start gap-1">
-                            <Pill
-                              tone="neutral"
-                              className="text-xs font-mono [overflow-wrap:anywhere]"
-                            >
-                              <Users
-                                className="mr-1 inline size-3 text-muted-foreground"
-                                aria-hidden="true"
-                              />
-                              {name}
-                            </Pill>
-                            <span className="min-w-0 max-w-full text-xs [overflow-wrap:anywhere]">
-                              External ID: {group.external_id} · Locator DN:{' '}
-                              {group.locator_dn ?? '—'}
-                            </span>
-                            {canStartGroupProcess ? (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                aria-label={`${t('accessLaunchProcess')} — ${name} (${account.source_name})`}
-                                onClick={() => {
-                                  onStartProcess({ kind: 'group', id: group.id, label: name });
-                                }}
-                              >
-                                {t('accessLaunchProcess')}
-                              </Button>
-                            ) : null}
-                          </span>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ) : null}
+                {account.groups.length > 0 && (
+                  <AccountGroups
+                    account={account}
+                    onLaunch={canStartGroupProcess ? onStartProcess : undefined}
+                  />
+                )}
               </div>
             ))}
           </div>
@@ -449,6 +504,9 @@ function PersonCard({ id }: Readonly<{ id: string }>) {
   const { can } = useSession();
   const queryClient = useQueryClient();
   const [retireOpen, setRetireOpen] = useState(false);
+  const showHistory = useRouterState({
+    select: (state) => state.location.hash === 'person-history',
+  });
   const [grantFor, setGrantFor] = useState<string | null>(null);
   const [launchContext, setLaunchContext] = useState<LaunchContext | null>(null);
   const [reason, setReason] = useState('');
@@ -505,8 +563,9 @@ function PersonCard({ id }: Readonly<{ id: string }>) {
 
   const data = person.data;
   const retired = Boolean(data.retirement);
-  const canGrant =
+  const grantPermission =
     !retired && !data.disabled && can('runs.start') && can('access.manage') && can('access.read');
+  const canGrant = grantPermission && data.accounts.some(canGrantToAccount);
   const subtitle = personSubtitle(data, t);
 
   return (
@@ -540,21 +599,49 @@ function PersonCard({ id }: Readonly<{ id: string }>) {
         <OffboardingPanel retirement={data.retirement} canReadRuns={can('runs.read')} />
       ) : null}
 
-      <AccessInventory
-        personId={id}
-        search={{
-          filters: search.filters,
-          q: search.q,
-          page: search.page,
-          pageSize: search.pageSize,
-          source: search.source,
-          view: search.access,
-        }}
-        onSearchChange={({ view, ...filters }) => {
-          void navigate({ search: { ...filters, access: view } });
-        }}
-      />
-
+      {can('access.read') && (
+        <ListTabs<'access' | 'history'>
+          value={showHistory ? 'history' : 'access'}
+          onChange={(next) =>
+            void navigate({
+              search: true,
+              hash: next === 'history' ? 'person-history' : '',
+              resetScroll: false,
+            })
+          }
+          items={[
+            { value: 'access', label: t('grantsTitle') },
+            { value: 'history', label: t('accessHistory') },
+          ]}
+        />
+      )}
+      {showHistory && can('access.read') ? (
+        <PersonHistory personId={data.id} personName={data.display_name} />
+      ) : (
+        <>
+          {grantPermission && !canGrant && (
+            <p className="mb-3 text-sm text-muted-foreground">
+              {data.accounts.length
+                ? t(managementReasonLabel(data.accounts[0]?.management_unavailable_reason ?? null))
+                : t('grantNoAccounts')}
+            </p>
+          )}
+          <AccessInventory
+            personId={id}
+            search={{
+              filters: search.filters,
+              q: search.q,
+              page: search.page,
+              pageSize: search.pageSize,
+              source: search.source,
+              view: search.access,
+            }}
+            onSearchChange={({ view, ...filters }) => {
+              void navigate({ search: { ...filters, access: view } });
+            }}
+          />
+        </>
+      )}
       {canGrant && grantFor === data.id ? (
         <PersonGrantDialog
           key={data.id}
@@ -564,8 +651,6 @@ function PersonCard({ id }: Readonly<{ id: string }>) {
           }}
         />
       ) : null}
-
-      {can('access.read') && <PersonHistory personId={data.id} personName={data.display_name} />}
 
       <AccountsPanel
         accounts={data.accounts}

@@ -2017,3 +2017,242 @@ async def test_named_posix_lookup_does_not_hide_duplicate_gid(
     assert groups[0].name == "first"
     assert groups[0].member_dns == []
     assert groups[0].posix_members == []
+
+
+# --- OpenLDAP transactional membership opt-in -------------------------------
+
+
+def _transactional_config(**overrides: object) -> LdapConfig:
+    payload: dict[str, object] = {
+        "dialect": "openldap",
+        "mode": "ldaps",
+        "allow_writes": True,
+        "user_parent_dn": "ou=People,dc=urm,dc=test",
+        "group_parent_dn": "ou=Groups,dc=urm,dc=test",
+        "openldap_transactional_memberships": True,
+    }
+    return _config_with(**{**payload, **overrides})
+
+
+def test_openldap_transactional_memberships_schema_is_strict_false_by_default() -> None:
+    schema = LdapConfig.model_json_schema()["properties"]["openldap_transactional_memberships"]
+    assert schema["type"] == "boolean"
+    assert schema["default"] is False
+
+    assert _config_with().openldap_transactional_memberships is False
+    for invalid in ("true", 1, "false"):
+        with pytest.raises(ValidationError):
+            _transactional_config(openldap_transactional_memberships=invalid)
+
+
+@pytest.mark.parametrize("mode", ["ldaps", "starttls"])
+def test_openldap_transactional_memberships_accepts_safe_openldap_config(mode: str) -> None:
+    config = _transactional_config(mode=mode)
+    assert config.openldap_transactional_memberships is True
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"dialect": "active_directory"},
+        {"mode": "plain"},
+        {"allow_writes": False},
+        {"user_parent_dn": None},
+        {"user_parent_dn": "   "},
+        {"group_parent_dn": None},
+        {"group_parent_dn": "   "},
+    ],
+)
+def test_openldap_transactional_memberships_requires_encryption_writes_and_parents(
+    overrides: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError):
+        _transactional_config(**overrides)
+
+
+def test_openldap_transactional_memberships_requires_explicit_parent_keys() -> None:
+    payload = {
+        **_valid_config_kwargs(),
+        "allow_writes": True,
+        "openldap_transactional_memberships": True,
+    }
+    with pytest.raises(ValidationError):
+        LdapConfig.model_validate(payload)
+    for key in ("user_parent_dn", "group_parent_dn"):
+        missing = {
+            "user_parent_dn": "ou=People,dc=urm,dc=test",
+            "group_parent_dn": "ou=Groups,dc=urm,dc=test",
+        }
+        missing.pop(key)
+        with pytest.raises(ValidationError):
+            LdapConfig.model_validate({**payload, **missing})
+
+
+@pytest.mark.asyncio
+async def test_transactional_dual_group_with_agreeing_identities_is_member_dn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    alice = _alice()
+    bob = _bob()
+    alice_dn = "uid=alice,ou=People,dc=urm,dc=test"
+    bob_dn = "uid=bob,ou=People,dc=urm,dc=test"
+    outsider_dn = "uid=outsider,ou=People,dc=urm,dc=test"
+    connection = _users_then_groups(
+        [alice, bob],
+        [
+            _posix_group(
+                _GROUP_DN,
+                "admins",
+                member_dns=[alice_dn, bob_dn.upper(), outsider_dn],
+                member_uids=["alice", "bob", "ghost"],
+                gid="2002",
+                extra_classes=["extensibleObject"],
+            )
+        ],
+    )
+    _bind_to(monkeypatch, connection)
+
+    group = (await _list_groups(_transactional_config(), "secret", None)).groups[0]
+
+    assert group.membership_support == "member_dn"
+    assert "extensibleObject" in group.object_classes
+    assert group.member_dns == [alice_dn, bob_dn.upper(), outsider_dn]
+    assert [member.uid for member in group.posix_members] == ["alice", "bob", "ghost"]
+    assert all(not member.primary for member in group.posix_members)
+    assert group.unsupported_member_uids == ["ghost"]
+
+
+@pytest.mark.asyncio
+async def test_transactional_dual_group_preserves_primary_posix_provenance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    alice_dn = "uid=alice,ou=People,dc=urm,dc=test"
+    connection = _users_then_groups(
+        [_alice()],
+        [
+            _posix_group(
+                _GROUP_DN,
+                "primary",
+                member_dns=[alice_dn],
+                member_uids=["alice"],
+                gid="1000",
+                extra_classes=["extensibleObject"],
+            )
+        ],
+    )
+    _bind_to(monkeypatch, connection)
+
+    group = (await _list_groups(_transactional_config(), "secret", None)).groups[0]
+
+    assert group.membership_support == "member_dn"
+    assert group.member_dns == [alice_dn]
+    assert group.posix_members[0].uid == "alice"
+    assert group.posix_members[0].primary is True
+    assert group.posix_members[0].gid_number == "1000"
+
+
+@pytest.mark.asyncio
+async def test_transactional_dual_group_with_disagreeing_identities_is_readonly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    alice_dn = "uid=alice,ou=People,dc=urm,dc=test"
+    bob_dn = "uid=bob,ou=People,dc=urm,dc=test"
+    connection = _users_then_groups(
+        [_alice(), _bob()],
+        [
+            _posix_group(
+                _GROUP_DN,
+                "conflict",
+                member_dns=[alice_dn],
+                member_uids=["bob"],
+                gid="2002",
+                extra_classes=["extensibleObject"],
+            )
+        ],
+    )
+    _bind_to(monkeypatch, connection)
+
+    group = (await _list_groups(_transactional_config(), "secret", None)).groups[0]
+
+    assert group.membership_support == "mixed"
+    assert group.member_dns == [alice_dn, bob_dn]
+    assert group.posix_members[0].uid == "bob"
+    assert group.posix_members[0].secondary is True
+
+
+@pytest.mark.asyncio
+async def test_transactional_groupofnames_mirror_mismatch_is_not_member_dn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    alice_dn = "uid=alice,ou=People,dc=urm,dc=test"
+    connection = _users_then_groups(
+        [_alice(), _bob()],
+        [
+            _groupofnames_group(
+                _GROUP_DN,
+                "mirror-conflict",
+                member_dns=[alice_dn],
+                member_uids=["bob"],
+                extra_classes=["extensibleObject"],
+            )
+        ],
+    )
+    _bind_to(monkeypatch, connection)
+
+    group = (await _list_groups(_transactional_config(), "secret", None)).groups[0]
+
+    assert group.membership_support == "mixed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("group", "expected"),
+    [
+        (
+            _posix_group(_GROUP_DN, "pure", member_uids=["alice"], gid="2002"),
+            "posix_member_uid",
+        ),
+        (
+            _groupofnames_group(
+                _GROUP_DN,
+                "mixed",
+                member_dns=["uid=alice,ou=People,dc=urm,dc=test"],
+                extra_classes=["posixGroup"],
+            ),
+            "mixed",
+        ),
+        (
+            _entry(_GROUP_DN, {"objectClass": ["top", "someFutureGroup"], "cn": "weird"}),
+            "unsupported",
+        ),
+        (
+            _groupofnames_group(
+                _GROUP_DN,
+                "mirror",
+                member_dns=["uid=alice,ou=People,dc=urm,dc=test"],
+                member_uids=["alice"],
+                extra_classes=["extensibleObject"],
+            ),
+            "member_dn",
+        ),
+        (
+            _groupofnames_group(
+                _GROUP_DN,
+                "classic",
+                member_dns=["uid=alice,ou=People,dc=urm,dc=test"],
+            ),
+            "member_dn",
+        ),
+    ],
+)
+async def test_transactional_mode_does_not_misreport_non_dual_groups(
+    monkeypatch: pytest.MonkeyPatch,
+    group: dict[str, object],
+    expected: str,
+) -> None:
+    connection = _users_then_groups([_alice()], [group])
+    _bind_to(monkeypatch, connection)
+
+    observed = (await _list_groups(_transactional_config(), "secret", None)).groups[0]
+
+    assert observed.membership_support == expected

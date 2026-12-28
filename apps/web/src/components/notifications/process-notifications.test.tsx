@@ -154,7 +154,8 @@ describe('process notification editor', () => {
     await user.type(screen.getByLabelText('Заголовок'), 'Готово — без SMTP');
     await user.clear(screen.getByLabelText('Текст сообщения'));
     await user.type(screen.getByLabelText('Текст сообщения'), 'Сохранённый текст');
-    await user.click(await screen.findByRole('button', { name: 'Тестовый получатель' }));
+    await user.click(await screen.findByRole('option', { name: 'Тестовый получатель' }));
+    expect(screen.getByText(/Все сотрудники из показанных результатов уже добавлены/)).toBeVisible();
     expect(change).not.toHaveBeenCalled();
     expect(screen.getByText('Канал: портал')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Применить к черновику' }));

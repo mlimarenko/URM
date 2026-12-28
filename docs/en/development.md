@@ -78,7 +78,15 @@ Development and distribution publication are connected to GitLab; the public
 repository receives a verified snapshot, not the private development history.
 
 The internal commit format is `<type>(URM-<n>): <result>`. Ordinary working
-branches and merge requests in this repository do not start CI; pipelines run
-on protected default-branch pushes. Release/build/deploy jobs are not the same
-as the full local check set. The advisory `test:frontend` and `test:worker` jobs run
-product tests. A failed diagnostic keeps its actual status. See [releases](releases.md).
+branches and tags do not start CI. Pipelines run on merge requests into the
+protected default branch (mandatory fast SPA `build:frontend` check) and on
+protected default-branch pushes (version, image builds, RC promotion and
+deployment). The SPA is not rebuilt separately on a protected push because the
+API Dockerfile builds it. Release/build/deploy is not the same as the full local
+check set. Ordinary merge requests and pushes do not run tests, Playwright,
+linters, coverage or SonarQube. Tests and coverage run only from an explicit
+`web`/`api` pipeline on protected develop with input `checks=tests`; a diagnostic
+run does not release or deploy. SonarQube runs only from a protected develop
+schedule whose description is exactly `CI: SonarQube`, without tests. A failed
+diagnostic keeps its actual status. The full local gate is `make verify`.
+See [releases](releases.md).

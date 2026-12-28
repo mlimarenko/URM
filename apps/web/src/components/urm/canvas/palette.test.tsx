@@ -64,12 +64,10 @@ it('writes the urm block payload to dataTransfer on drag', () => {
   });
   expect(transfer.store.get(BLOCK_DRAG_TYPE)).toBe('{"kind":"wait"}');
 
-  fireEvent.dragStart(
-    screen.getByRole('button', { name: /Создаёт учётку.*directory\.ldap\.create_user/ }),
-    {
-      dataTransfer: transfer,
-    },
-  );
+  fireEvent.click(screen.getAllByRole('group')[0]!.querySelector('summary')!);
+  fireEvent.dragStart(screen.getByRole('button', { name: 'Создать пользователя' }), {
+    dataTransfer: transfer,
+  });
   expect(transfer.store.get(BLOCK_DRAG_TYPE)).toBe(
     '{"kind":"action","action":"directory.ldap.create_user"}',
   );
@@ -109,21 +107,25 @@ it('disables subflow addition in read-only mode', async () => {
   expect(button).toHaveAttribute('draggable', 'false');
   await userEvent.click(button);
   expect(onAdd).not.toHaveBeenCalled();
+  expect(screen.queryByRole('button', { name: 'Своё действие' })).not.toBeInTheDocument();
 });
 
-it('shows catalog descriptions with subordinate canonical IDs and still searches by ID', async () => {
+it('adds an expression step from the custom action guide', async () => {
+  const onAdd = vi.fn();
+  renderPalette({ onAdd, selectedId: 'chosen' });
+  await userEvent.click(screen.getByRole('button', { name: 'Своё действие' }));
+  await userEvent.click(screen.getByRole('button', { name: /Добавить «Присваивание»/ }));
+  expect(onAdd).toHaveBeenCalledWith({ kind: 'set', after: 'chosen' });
+});
+
+it('searches by canonical ID while showing a localized action name', async () => {
   const onAdd = vi.fn();
   renderPalette({ onAdd });
-  const action = screen.getByRole('button', {
-    name: /Создаёт учётку.*directory\.ldap\.create_user/,
-  });
-  expect(action).toHaveTextContent('Создаёт учётку');
-  expect(screen.getByText('directory.ldap.create_user')).toHaveClass('font-mono');
   await userEvent.type(screen.getByRole('textbox'), 'directory.ldap.create_user');
+  const action = screen.getByRole('button', { name: 'Создать пользователя' });
   expect(action).toBeInTheDocument();
-  expect(
-    screen.queryByRole('button', { name: 'mail.stalwart.create_mailbox' }),
-  ).not.toBeInTheDocument();
+  expect(screen.queryByText('directory.ldap.create_user')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Создать почтовый ящик' })).not.toBeInTheDocument();
   await userEvent.click(action);
   expect(onAdd).toHaveBeenCalledWith({
     kind: 'action',
@@ -147,7 +149,8 @@ it('activates a catalog action by click, without a selection', async () => {
   const onAdd = vi.fn();
   renderPalette({ onAdd });
 
-  await userEvent.click(screen.getByRole('button', { name: 'mail.stalwart.create_mailbox' }));
+  await userEvent.click(screen.getAllByRole('group')[1]!.querySelector('summary')!);
+  await userEvent.click(screen.getByRole('button', { name: 'Создать почтовый ящик' }));
 
   expect(onAdd).toHaveBeenCalledWith({
     kind: 'action',

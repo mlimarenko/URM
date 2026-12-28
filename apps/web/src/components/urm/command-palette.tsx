@@ -53,7 +53,7 @@ function PaletteRow({
       {item.hint ? (
         <Mono
           className={cn(
-            'ml-auto shrink-0 text-[11px]',
+            'ml-auto shrink-0 text-xs',
             item.hintTone === 'warn' ? 'text-warn' : 'text-muted-foreground',
           )}
         >
@@ -107,7 +107,10 @@ export function CommandPalette({
     enabled: open && debounced.length >= 2 && can('people.read'),
   });
 
-  const people: PaletteItem[] = (peopleQuery.data?.items ?? []).map((person) => ({
+  const search = term.trim().toLowerCase();
+  const currentPeople =
+    debounced === term.trim() && can('people.read') ? peopleQuery.data?.items : undefined;
+  const people: PaletteItem[] = (currentPeople ?? []).map((person) => ({
     key: `person:${person.id}`,
     label: person.display_name,
     hint: person.retired_at ? t('retired') : undefined,
@@ -118,11 +121,7 @@ export function CommandPalette({
   const sections: PaletteItem[] = useMemo(
     () =>
       navigation
-        .filter(
-          (s) =>
-            canOpenSection(s, can) &&
-            (!debounced || s.label[language].toLowerCase().includes(debounced.toLowerCase())),
-        )
+        .filter((s) => canOpenSection(s, can) && s.label[language].toLowerCase().includes(search))
         .map((s) => ({
           key: `section:${s.to}`,
           label: s.label[language],
@@ -130,7 +129,7 @@ export function CommandPalette({
           hintTone: 'muted',
           run: () => navigate({ to: s.to }),
         })),
-    [debounced, can, language, navigate],
+    [search, can, language, navigate],
   );
 
   const items = [...people, ...sections];
@@ -232,10 +231,25 @@ export function CommandPalette({
               {renderRows(people, 0)}
             </>
           ) : null}
-          <p className="px-3 py-2 text-xs font-medium text-muted-foreground">
-            {t('paletteSections')}
-          </p>
+          {sections.length > 0 && (
+            <p className="px-3 py-2 text-xs font-medium text-muted-foreground">
+              {t('paletteSections')}
+            </p>
+          )}
           {renderRows(sections, people.length)}
+          {!items.length && (
+            <p role="status" className="px-3 py-2 text-sm text-muted-foreground">
+              {t(
+                can('people.read') &&
+                  search.length >= 2 &&
+                  (term.trim() !== debounced || peopleQuery.isFetching)
+                  ? 'principalSearchPending'
+                  : peopleQuery.isError && term.trim() === debounced
+                    ? 'pickerPeopleFailed'
+                    : 'paletteSearchEmpty',
+              )}
+            </p>
+          )}
         </div>
       </DialogContent>
     </Dialog>

@@ -13,7 +13,8 @@ export function useCanvasGeometry(doc: CanvasDoc, width: number) {
       setHeights((previous) => {
         let next: Map<string, number> | undefined;
         for (const entry of entries) {
-          const id = entry.target.getAttribute('data-node-id');
+          const target = entry.target;
+          const id = target instanceof HTMLElement ? target.dataset.nodeId : undefined;
           const height = entry.borderBoxSize[0]?.blockSize;
           if (id && height && height !== previous.get(id)) {
             next ??= new Map(previous);

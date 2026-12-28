@@ -92,6 +92,30 @@ function renderShell(ui: React.ReactElement) {
 }
 
 describe('AppShell', () => {
+  it('renders the version and localized documentation in the page footer', async () => {
+    localStorage.setItem('urm.language', 'ru');
+    const user = userEvent.setup();
+    renderShell(
+      <AppShell title="Test">
+        <div>Body</div>
+      </AppShell>,
+    );
+    const footer = screen.getByRole('contentinfo');
+    expect(footer).toHaveAttribute('data-urm-footer');
+    expect(await screen.findByText('v1.0.0')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'GitHub' })).toHaveAttribute(
+      'href',
+      'https://github.com/mlimarenko/URM',
+    );
+    expect(screen.getByRole('link', { name: 'Документация API' })).toHaveAttribute(
+      'href',
+      '/swagger.html',
+    );
+    await user.click(screen.getByRole('button', { name: 'Alice Smith' }));
+    await user.click(screen.getByRole('menuitemradio', { name: 'English' }));
+    expect(screen.getByRole('link', { name: 'API docs' })).toHaveAttribute('href', '/swagger.html');
+  });
+
   it('keeps language and theme in the account menu and persists both choices', async () => {
     localStorage.setItem('urm.language', 'ru');
     localStorage.setItem('urm.theme', 'light');
@@ -156,6 +180,18 @@ describe('AppShell', () => {
     await waitFor(() => {
       expect(other).toHaveFocus();
     });
+  });
+
+  it('uses the current section search on Enter before the directory debounce', async () => {
+    const user = userEvent.setup();
+    renderShell(
+      <AppShell title="Test">
+        <div>Body</div>
+      </AppShell>,
+    );
+    await user.click(screen.getByRole('button', { name: /^Поиск / }));
+    await user.keyboard('Отчёты{Enter}');
+    expect(navigate).toHaveBeenCalledWith({ to: '/reports' });
   });
 
   it('does not restore palette focus over the destination after selection', async () => {

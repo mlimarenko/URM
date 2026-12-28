@@ -291,6 +291,43 @@ async fn managed_only_lists_ready_allowlisted_keycloak_groups_before_count_and_p
 }
 
 #[sqlx::test]
+async fn openldap_managed_group_listing_tracks_live_transactional_opt_in(pool: PgPool) {
+    let router = common::router_with_fixture_pool(pool.clone()).await;
+    sqlx::query(
+        "update plugin_manifest set resource_spec=$1::jsonb \
+         where package='test-source-fixture' and kind='provider' and name='directory.ldap'",
+    )
+    .bind(keycloak_spec())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let cookie = common::authenticated_cookie(&router, &pool, "urm-admin").await;
+    let config = json!({"allow_writes":true,"dialect":"openldap","mode":"ldaps",
+        "user_parent_dn":"ou=people,dc=example","group_parent_dn":"ou=groups,dc=example"});
+    let (source, name) = insert_source(&pool, "directory.ldap", &config).await;
+    insert_group(&pool, source, "supported", Some("member_dn"), false).await;
+    insert_group(&pool, source, "unsupported", Some("member_uid"), false).await;
+    let url = format!("/api/sources/{name}/groups?managed_only=true");
+    let (_, before) = common::request(&router, "GET", &url, Some(&cookie), None).await;
+    assert_eq!(before["total"], 0, "{before}");
+    sqlx::query("update source set config=jsonb_set(config,'{openldap_transactional_memberships}','true'::jsonb) where id=$1")
+        .bind(source).execute(&pool).await.unwrap();
+    let (status, enabled) = common::request(&router, "GET", &url, Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::OK, "{enabled}");
+    assert_eq!(enabled["total"], 1, "{enabled}");
+    assert_eq!(enabled["items"][0]["external_id"], "supported");
+    sqlx::query(
+        "update source set config=jsonb_set(config,'{mode}','\"plain\"'::jsonb) where id=$1",
+    )
+    .bind(source)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_, disabled) = common::request(&router, "GET", &url, Some(&cookie), None).await;
+    assert_eq!(disabled["total"], 0, "{disabled}");
+}
+
+#[sqlx::test]
 async fn managed_group_selection_is_refused_before_runs_schedules_and_live_allowlist_changes(
     pool: PgPool,
 ) {

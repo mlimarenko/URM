@@ -40,14 +40,16 @@ vi.mock('@tanstack/react-router', async () => {
         return Object.fromEntries(new URLSearchParams(search));
       },
     }),
-    useNavigate: () => async ({ search }: { search: Record<string, unknown> }) => {
-      const params = new URLSearchParams();
-      for (const [key, value] of Object.entries(search)) {
-        if (value !== undefined) params.set(key, String(value));
-      }
-      window.history.pushState(null, '', `?${params}`);
-      window.dispatchEvent(new PopStateEvent('popstate'));
-    },
+    useNavigate:
+      () =>
+      async ({ search }: { search: Record<string, unknown> }) => {
+        const params = new URLSearchParams();
+        for (const [key, value] of Object.entries(search)) {
+          if (value !== undefined) params.set(key, String(value));
+        }
+        window.history.pushState(null, '', `?${params}`);
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      },
   };
 });
 vi.mock('@/components/urm/app-shell', () => appShellMock);
@@ -97,6 +99,28 @@ describe('source row actions', () => {
       'true',
     );
     expect(api.syncSource).not.toHaveBeenCalled();
+  });
+
+  it('confirms eligible selected sources and reports individual failures', async () => {
+    vi.mocked(api.listSources).mockResolvedValue([
+      missingProviderSource,
+      { ...missingProviderSource, name: 'second' },
+      { ...missingProviderSource, name: 'queued', sync_requested_at: '2026-01-01T00:00:00Z' },
+    ]);
+    vi.mocked(api.syncSource)
+      .mockResolvedValueOnce(undefined as never)
+      .mockRejectedValueOnce(new Error('failed'));
+    renderRoutePage(RouteModule);
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'legacy' }));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'second' }));
+    expect(screen.getByRole('checkbox', { name: 'queued' })).toBeDisabled();
+    await userEvent.click(screen.getByRole('button', { name: 'Синхронизировать' }));
+    expect(api.syncSource).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('dialog').querySelector('button:last-child')!);
+    await waitFor(() => {
+      expect(api.syncSource).toHaveBeenCalledTimes(2);
+      expect(toasts.error).toHaveBeenCalledWith(expect.stringContaining('second'));
+    });
   });
 
   it('offers resources and a real probe only when the provider supports them', async () => {
@@ -241,29 +265,91 @@ describe('source dialog', () => {
     vi.mocked(api.listSecrets).mockResolvedValue([]);
   });
 
-  it('lets a user choose the connection by its purpose rather than a plugin identifier', async () => {
+  it('lets a user choose the connection by service name rather than a plugin identifier', async () => {
     vi.mocked(api.listProviders).mockResolvedValue([
       { ...provider, kind: 'directory.ldap', package: 'directory-ldap' },
       { ...provider, kind: 'mail.stalwart', package: 'mail-stalwart' },
       { ...provider, kind: 'notify.smtp', package: 'notify-smtp' },
     ]);
     renderDialog();
-    const directory = await screen.findByRole('radio', { name: /Каталог пользователей/ });
+    const directory = await screen.findByRole('radio', { name: 'LDAP / Active Directory' });
     expect(directory).toBeVisible();
     expect(directory).toHaveAttribute('id');
     expect(directory.closest('label')).toHaveAttribute('for', directory.id);
-    expect(directory).toHaveAccessibleDescription('Люди и группы из Active Directory или LDAP.');
-    expect(screen.getByRole('radio', { name: /Почтовые ящики/ })).toBeVisible();
-    expect(screen.getByRole('radio', { name: /Отправка писем/ })).toBeVisible();
+    expect(directory).toHaveAccessibleDescription('Люди и группы из LDAP или AD.');
+    expect(screen.getByRole('radio', { name: 'Stalwart' })).toBeVisible();
+    expect(screen.getByRole('radio', { name: 'SMTP' })).toBeVisible();
     expect(screen.queryByText('directory.ldap · directory-ldap')).not.toBeInTheDocument();
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
-    expect(screen.getByText('Люди и группы из Active Directory или LDAP.')).toBeVisible();
+    expect(screen.getByText('Люди и группы из LDAP или AD.')).toBeVisible();
     expect(api.createSource).not.toHaveBeenCalled();
+  });
+
+  it('shows all built-in services with local logos, friendly names and descriptions', async () => {
+    const services = [
+      ['access.github', 'urm-access-github', 'GitHub', 'Участники и доступы GitHub.'],
+      [
+        'access.google_workspace',
+        'urm-access-google-workspace',
+        'Google Workspace',
+        'Группы и участники Workspace.',
+      ],
+      ['access.miro', 'urm-access-miro', 'Miro', 'Команды и участники Miro.'],
+      [
+        'access.yandex_cloud',
+        'urm-access-yandex-cloud',
+        'Yandex Cloud',
+        'Роли и доступы в Yandex Cloud.',
+      ],
+      ['idp.keycloak', 'urm-idp-keycloak', 'Keycloak', 'Пользователи и группы Keycloak.'],
+      [
+        'directory.ldap',
+        'urm-directory-ldap',
+        'LDAP / Active Directory',
+        'Люди и группы из LDAP или AD.',
+      ],
+      ['mail.stalwart', 'urm-mail-stalwart', 'Stalwart', 'Ящики и учётные записи.'],
+      ['notify.smtp', 'urm-notify-smtp', 'SMTP', 'Отправка писем и напоминаний.'],
+    ] as const;
+    vi.mocked(api.listProviders).mockResolvedValue(
+      services.map(([kind, packageName]) => ({ ...provider, kind, package: packageName })),
+    );
+    renderDialog();
+    for (const [, , title, hint] of services) {
+      const radio = await screen.findByRole('radio', { name: title });
+      expect(radio).toBeVisible();
+      expect(radio).toHaveAccessibleDescription(hint);
+      expect(radio.closest('label')?.querySelector('img')).not.toBeNull();
+    }
+    expect(
+      [...screen.getAllByText('Что подключаем')].filter((node) => node.closest('legend') === null),
+    ).toHaveLength(1);
+    expect(screen.getByRole('dialog').querySelectorAll('img')).toHaveLength(services.length);
+  });
+
+  it('shows a schema-backed fallback card for a custom module', async () => {
+    vi.mocked(api.listProviders).mockResolvedValue([
+      {
+        ...provider,
+        kind: 'example.hr',
+        package: 'example-hr',
+        config_schema: {
+          ...provider.config_schema,
+          title: 'Кадровый учёт',
+          description: 'Обмен с HR.',
+        },
+      },
+    ]);
+    renderDialog();
+    const custom = await screen.findByRole('radio', { name: 'Кадровый учёт' });
+    expect(custom).toHaveAccessibleDescription('Обмен с HR.');
+    expect(custom.closest('label')?.querySelector('img')).toBeNull();
+    expect(custom.closest('label')?.querySelector('svg')).not.toBeNull();
   });
 
   it('shows a neutral hint instead of a blocking error before a type is chosen', async () => {
     renderDialog();
-    expect(await screen.findByRole('radio', { name: /Каталог пользователей/ })).toBeVisible();
+    expect(await screen.findByRole('radio', { name: 'LDAP / Active Directory' })).toBeVisible();
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
@@ -274,20 +360,20 @@ describe('source dialog', () => {
     ]);
     renderDialog();
     await userEvent.type(screen.getByLabelText('Название'), 'Основное подключение');
-    await userEvent.click(await screen.findByRole('radio', { name: /Каталог пользователей/ }));
+    await userEvent.click(await screen.findByRole('radio', { name: 'LDAP / Active Directory' }));
     const summary = screen.getByText('Изменить', { selector: 'summary span' });
     expect(summary.closest('details')).not.toHaveAttribute('open');
     expect(summary.closest('summary')).toHaveFocus();
     expect(screen.getByLabelText('note')).toBeVisible();
     await userEvent.type(screen.getByLabelText('note'), 'Настройки каталога');
     await userEvent.click(summary);
-    await userEvent.click(screen.getByRole('radio', { name: /Отправка писем/ }));
+    await userEvent.click(screen.getByRole('radio', { name: 'SMTP' }));
     expect(summary.closest('details')).not.toHaveAttribute('open');
     expect(screen.getByLabelText('Название')).toHaveValue('Основное подключение');
     expect(screen.getByLabelText('note')).toHaveValue('');
     await userEvent.type(screen.getByLabelText('note'), 'Текущие настройки');
     await userEvent.click(summary);
-    await userEvent.click(screen.getByRole('radio', { name: /Отправка писем/ }));
+    await userEvent.click(screen.getByRole('radio', { name: 'SMTP' }));
     expect(summary.closest('details')).not.toHaveAttribute('open');
     expect(summary.closest('summary')).toHaveFocus();
     expect(screen.getByLabelText('note')).toHaveValue('Текущие настройки');
@@ -314,7 +400,7 @@ describe('source dialog', () => {
   async function openLdapDialog(name = 'ldap') {
     renderDialog();
     await userEvent.type(screen.getByLabelText('Название'), name);
-    await userEvent.click(await screen.findByRole('radio', { name: /Каталог пользователей/ }));
+    await userEvent.click(await screen.findByRole('radio', { name: 'LDAP / Active Directory' }));
   }
 
   it('localizes a duplicate source name instead of the server text', async () => {

@@ -5,7 +5,7 @@
     "schema": {
       "type": "object",
       "title": "Выдача доступа",
-      "required": ["person_id", "account_id", "group_id", "expires_at"],
+      "required": ["person_id", "account_id", "group_id"],
       "x-urm-order": ["person_id", "account_id", "group_id", "expires_at"],
       "additionalProperties": false,
       "properties": {
@@ -42,7 +42,7 @@
         "person_id": "{{ form.person_id }}",
         "account_id": "{{ form.account_id }}",
         "group_id": "{{ form.group_id }}",
-        "expires_at": "{{ form.expires_at }}",
+        "expires_at": "{{ form.expires_at | default(none, true) }}",
         "notice_policy": { "stages": [] }
       }
     }

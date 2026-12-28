@@ -973,10 +973,12 @@ def _structural_dominators(graph: Graph) -> dict[str, set[str]]:
     if not join_extras:
         return dominators
     for dom_set in dominators.values():
-        for ancestor in list(dom_set):
+        inherited: set[str] = set()
+        for ancestor in dom_set:
             bonus = join_extras.get(ancestor)
             if bonus:
-                dom_set.update(bonus)
+                inherited.update(bonus)
+        dom_set.update(inherited)
     return dominators
 
 

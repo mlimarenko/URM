@@ -31,12 +31,12 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { UserAvatar } from '@/components/urm/avatar';
-import { Pill } from '@/components/urm/primitives';
 import { cn } from '@/lib/utils';
-import { formatDate, formatDays } from '@/lib/format';
+import { formatDate, formatDateTime, formatDays } from '@/lib/format';
 import { useText } from '@/i18n/messages';
+import { useLanguage } from '@/i18n/context';
 import { sourceKindMatches } from '@/lib/source-kind';
-import { accountLoginLabel } from '@/lib/account-label';
+import { accountLoginLabel, humanText } from '@/lib/account-label';
 import type { FieldControlProps } from './schema-form';
 
 interface PickerListState {
@@ -104,18 +104,53 @@ export function PickerFeedback({
   );
 }
 
+const ACCOUNT_STATE = {
+  ru: {
+    loading: 'Загрузка учётной записи…',
+    unavailable: 'Учётная запись недоступна',
+    removeUnavailable: 'недоступную учётную запись',
+  },
+  en: {
+    loading: 'Loading account…',
+    unavailable: 'Account unavailable',
+    removeUnavailable: 'unavailable account',
+  },
+} as const;
+
+const GROUP_STATE = {
+  ru: {
+    loading: 'Загрузка группы доступа…',
+    unavailable: 'Группа доступа недоступна',
+    removeUnavailable: 'недоступную группу',
+    removeLoading: 'группу доступа',
+  },
+  en: {
+    loading: 'Loading access group…',
+    unavailable: 'Access group unavailable',
+    removeUnavailable: 'unavailable group',
+    removeLoading: 'access group',
+  },
+} as const;
+
 function cleanGroupDisplay(
-  externalId: string,
+  externalId: string | null | undefined,
   displayName?: string | null,
-): { name: string; detail?: string | undefined } {
-  if (displayName && displayName !== externalId) {
-    return { name: displayName, detail: externalId };
+): { name?: string | undefined; detail?: string | undefined } {
+  const identifier = humanText(externalId);
+  const name = humanText(displayName);
+  if (name && name !== identifier) {
+    return { name, detail: identifier };
   }
-  const match = /^CN=([^,]+)(?:,(.*))?$/i.exec(externalId);
-  if (match) {
-    return { name: match[1] ?? externalId, detail: match[2] };
+  if (identifier) {
+    const match = /^CN=([^,]+)(?:,(.*))?$/i.exec(identifier);
+    if (match) {
+      const cn = humanText(match[1]);
+      const detail = humanText(match[2]);
+      if (cn) return detail ? { name: cn, detail } : { name: cn };
+    }
+    return { name: identifier };
   }
-  return { name: externalId };
+  return name ? { name } : {};
 }
 
 function selectionIds(value: unknown): string[] {
@@ -259,7 +294,9 @@ export function PersonPickerField({
           <div className="flex flex-col gap-1.5">
             {selectedPersonIds.map((pid) => {
               const p = selectedPeople[pid] ?? items.find((item) => item.id === pid);
-              const nameText = p?.display_name ?? pid;
+              const nameText =
+                humanText(p?.display_name) ??
+                (peopleQuery.isPending ? t('loading') : t('tablePerson'));
               return (
                 <div
                   key={pid}
@@ -273,18 +310,18 @@ export function PersonPickerField({
                           {nameText}
                         </span>
                         {p?.login ? (
-                          <span className="font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
+                          <span className="font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">
                             @{p.login}
                           </span>
                         ) : null}
                         {p?.primary_source_name ? (
-                          <Pill tone="unknown" className="h-3.5 px-1.5 py-0 text-[9px]">
+                          <span className="text-xs text-muted-foreground wrap-anywhere">
                             {p.primary_source_name}
-                          </Pill>
+                          </span>
                         ) : null}
                       </div>
                       {p?.email ? (
-                        <p className="mt-0.5 text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
+                        <p className="mt-0.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">
                           {p.email}
                         </p>
                       ) : null}
@@ -367,27 +404,22 @@ export function PersonPickerField({
           <span className="flex min-w-0 items-center gap-2">
             <User className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             <span id={triggerTextId} className="truncate">
-              {t('pickerPeoplePlaceholder')}
+              {t(multiple ? 'pickerPeoplePlaceholder' : 'pickerSinglePerson')}
             </span>
           </span>
-          <Search className="size-4 shrink-0 opacity-50" aria-hidden="true" />
+          <Search className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
         </Button>
       )}
       {help}
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-h-[85dvh] max-w-lg p-0 overflow-hidden flex flex-col">
-          <DialogHeader className="p-4 pb-2 border-b border-border">
+          <DialogHeader className="p-4 pb-2 border-b border-border [&>h2]:pr-8">
             <DialogTitle className="text-base font-semibold">
               {t('pickerPeopleDialogTitle')}
             </DialogTitle>
-            <DialogDescription className="text-xs text-muted-foreground">
+            <DialogDescription className="sr-only">
               {t(multiple ? 'pickerPeopleDialogHintMultiple' : 'pickerPeopleDialogHintSingle')}
-              {selectedPersonIds.length > 0 ? (
-                <span className="block mt-1 font-medium text-foreground">
-                  {t('pickerPeopleSelectedCount', { count: selectedPersonIds.length })}
-                </span>
-              ) : null}
             </DialogDescription>
             <div className="relative mt-2">
               <Search
@@ -442,21 +474,21 @@ export function PersonPickerField({
                   <div className="flex min-w-0 items-center gap-2.5">
                     <UserAvatar name={person.display_name} className="size-8" />
                     <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-xs font-semibold text-foreground [overflow-wrap:anywhere]">
+                      <div className="flex flex-wrap items-center gap-x-1.5">
+                        <span className="w-full text-sm font-medium text-foreground wrap-anywhere">
                           {person.display_name}
                         </span>
                         {person.login ? (
-                          <span className="font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
+                          <span className="font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">
                             @{person.login}
                           </span>
                         ) : null}
-                        <Pill tone="unknown" className="h-4 px-1 py-0 text-[9px]">
+                        <span className="text-xs text-muted-foreground wrap-anywhere">
                           {person.primary_source_name}
-                        </Pill>
+                        </span>
                       </div>
                       {person.email ? (
-                        <p className="mt-0.5 text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
+                        <p className="mt-0.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">
                           {person.email}
                         </p>
                       ) : null}
@@ -498,7 +530,9 @@ export function PersonPickerField({
 }
 
 function selectedAccountIds(value: unknown): string[] {
-  if (Array.isArray(value)) return value.filter((id): id is string => typeof id === 'string');
+  if (Array.isArray(value)) {
+    return [...new Set(value.filter((id): id is string => typeof id === 'string' && Boolean(id)))];
+  }
   return typeof value === 'string' && value ? [value] : [];
 }
 
@@ -508,15 +542,72 @@ function emptyAccountsMessage(pending: boolean, error: boolean): string {
   return 'У сотрудника нет учётных записей в каталоге';
 }
 
+function accountLabelText(account: Account | undefined): string | undefined {
+  return account ? accountLoginLabel(account) : undefined;
+}
+
 function AccountOption({ account }: Readonly<{ account: Account }>) {
+  const { language } = useLanguage();
+  const label = accountLabelText(account);
   return (
     <SelectItem value={account.id} className="text-xs">
-      <span className="font-semibold text-foreground">[{account.source_name}]</span>{' '}
-      <span>{accountLoginLabel(account)}</span>
+      <span className="font-semibold text-foreground">
+        {label ?? ACCOUNT_STATE[language].unavailable}
+      </span>
+      {account.source_name ? (
+        <span className="ml-1.5 text-muted-foreground">· {account.source_name}</span>
+      ) : null}
       {account.attributes.disabled === true ? (
         <span className="ml-2 text-danger">· отключён</span>
       ) : null}
     </SelectItem>
+  );
+}
+
+function SelectedAccount({
+  account,
+  loading,
+  onRemove,
+}: Readonly<{
+  account: Account | undefined;
+  loading: boolean;
+  onRemove: () => void;
+}>) {
+  const t = useText();
+  const { language } = useLanguage();
+  const text = ACCOUNT_STATE[language];
+  const label = accountLabelText(account);
+  const state = loading ? text.loading : text.unavailable;
+  const removeName = label ?? text.removeUnavailable;
+  return (
+    <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card p-2.5 shadow-xs">
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        <span
+          className={cn(
+            'text-xs font-semibold [overflow-wrap:anywhere]',
+            label ? 'text-foreground' : 'text-muted-foreground',
+          )}
+        >
+          {label ?? state}
+        </span>
+        {account?.source_name ? (
+          <span className="text-xs text-muted-foreground wrap-anywhere">{account.source_name}</span>
+        ) : null}
+        {account?.attributes.disabled === true ? (
+          <span className="text-xs text-danger">· отключён</span>
+        ) : null}
+      </div>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        className="size-7 text-muted-foreground hover:text-foreground shrink-0"
+        aria-label={t('pickerRemoveItem', { name: removeName })}
+        onClick={onRemove}
+      >
+        <X className="size-3.5" aria-hidden="true" />
+      </Button>
+    </div>
   );
 }
 
@@ -564,26 +655,47 @@ export function AccountPickerField({
     enabled: Boolean(singlePersonId),
   });
 
-  const accounts: Account[] = personQuery.data?.accounts ?? [];
+  const t = useText();
+  const { language } = useLanguage();
+  const accounts = useMemo(() => personQuery.data?.accounts ?? [], [personQuery.data?.accounts]);
+  const accountById = useMemo(
+    () => new Map(accounts.map((account) => [account.id, account])),
+    [accounts],
+  );
+  const selected = selectedIds.map((id) => ({ id, account: accountById.get(id) }));
+  const loadingAccounts = Boolean(singlePersonId) && personQuery.isPending;
+  const canChooseAccount = Boolean(singlePersonId) && accounts.length > 0;
+  const singleSelected = multiple ? undefined : selected[0];
+
+  const removeAccount = (id: string) => {
+    const next = selectedIds.filter((item) => item !== id);
+    onChange(multiple ? next : undefined);
+  };
 
   return (
     <div className="space-y-1 sm:col-span-2">
       {label}
-      {selectedIds.map((id) => (
-        <div key={id} className="flex items-center gap-2 text-xs">
-          <span>{accounts.find((account) => account.id === id)?.external_id ?? id}</span>
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={() => {
-              const next = selectedIds.filter((item) => item !== id);
-              onChange(multiple ? next : undefined);
-            }}
-          >
-            Удалить
-          </Button>
-        </div>
-      ))}
+      {multiple
+        ? selected.map(({ id, account }) => (
+            <SelectedAccount
+              key={id}
+              account={account}
+              loading={loadingAccounts}
+              onRemove={() => {
+                removeAccount(id);
+              }}
+            />
+          ))
+        : null}
+      {singleSelected && !singleSelected.account ? (
+        <SelectedAccount
+          account={undefined}
+          loading={loadingAccounts}
+          onRemove={() => {
+            removeAccount(singleSelected.id);
+          }}
+        />
+      ) : null}
       {linkedPerson ? null : (
         <PersonPickerField
           name={`${name}-person-filter`}
@@ -596,31 +708,54 @@ export function AccountPickerField({
         />
       )}
       {!singlePersonId ? (
-        <div className="flex h-10 w-full items-center rounded-md border border-dashed border-border bg-muted/20 px-3 text-xs text-muted-foreground">
-          Сначала выберите сотрудника выше
-        </div>
+        <p className="text-sm text-muted-foreground">{t('pickerPersonFirst')}</p>
       ) : null}
       {singlePersonId && accounts.length === 0 ? (
         <div className="flex h-10 w-full items-center rounded-md border border-border bg-muted/20 px-3 text-xs text-muted-foreground">
           {emptyAccountsMessage(personQuery.isPending, personQuery.isError)}
         </div>
       ) : null}
-      {singlePersonId && accounts.length > 0 ? (
-        <Select
-          value={multiple ? '' : (selectedIds[0] ?? '')}
-          onValueChange={(val) => {
-            onChange(multiple ? [...new Set([...selectedIds, val])] : val || undefined);
-          }}
-        >
-          <SelectTrigger className="h-10 text-xs" {...attributes}>
-            <SelectValue placeholder="Выберите учётную запись…" />
-          </SelectTrigger>
-          <SelectContent>
-            {accounts.map((account) => (
-              <AccountOption key={account.id} account={account} />
-            ))}
-          </SelectContent>
-        </Select>
+      {canChooseAccount ? (
+        <div className="flex items-center gap-1.5">
+          <Select
+            value={multiple ? '' : singleSelected?.account ? singleSelected.id : ''}
+            onValueChange={(val) => {
+              if (!val) return;
+              if (multiple) {
+                if (!selectedIds.includes(val)) onChange([...selectedIds, val]);
+              } else if (val !== selectedIds[0]) {
+                onChange(val);
+              }
+            }}
+          >
+            <SelectTrigger className="h-10 min-w-0 flex-1 text-xs" {...attributes}>
+              <SelectValue placeholder="Выберите учётную запись…" />
+            </SelectTrigger>
+            <SelectContent>
+              {accounts.map((account) => (
+                <AccountOption key={account.id} account={account} />
+              ))}
+            </SelectContent>
+          </Select>
+          {!multiple && singleSelected?.account ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-8 shrink-0 text-muted-foreground hover:text-foreground"
+              aria-label={t('pickerRemoveItem', {
+                name:
+                  accountLabelText(singleSelected.account) ??
+                  ACCOUNT_STATE[language].removeUnavailable,
+              })}
+              onClick={() => {
+                removeAccount(singleSelected.id);
+              }}
+            >
+              <X className="size-3.5" aria-hidden="true" />
+            </Button>
+          ) : null}
+        </div>
       ) : null}
       {help}
     </div>
@@ -668,19 +803,25 @@ async function findRoleGroups(
 function SelectedGroup({
   id,
   group,
+  loading,
   onRemove,
   buttonRef,
 }: Readonly<{
   id: string;
   group: DirectoryGroup | undefined;
+  loading: boolean;
   onRemove: (id: string) => void;
   buttonRef: (element: HTMLButtonElement | null) => void;
 }>) {
   const t = useText();
-  const info = cleanGroupDisplay(
-    group?.locator_dn ?? group?.external_id ?? id,
-    group?.display_name,
-  );
+  const { language } = useLanguage();
+  const text = GROUP_STATE[language];
+  const info = group
+    ? cleanGroupDisplay(group.locator_dn ?? group.external_id, group.display_name)
+    : {};
+  const state = loading ? text.loading : text.unavailable;
+  const label = info.name ?? state;
+  const removeName = info.name ?? (loading ? text.removeLoading : text.removeUnavailable);
   return (
     <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card p-2.5 shadow-xs">
       <div className="flex min-w-0 items-center gap-2.5">
@@ -689,19 +830,25 @@ function SelectedGroup({
         </span>
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-xs font-semibold text-foreground [overflow-wrap:anywhere]">
-              {info.name}
+            <span
+              className={cn(
+                'text-xs font-semibold [overflow-wrap:anywhere]',
+                info.name ? 'text-foreground' : 'text-muted-foreground',
+              )}
+            >
+              {label}
             </span>
             {group?.source_name ? (
-              <Pill tone="unknown" className="h-3.5 px-1.5 py-0 text-[9px]">
+              <span className="text-xs text-muted-foreground wrap-anywhere">
                 {group.source_name}
-              </Pill>
+              </span>
             ) : null}
           </div>
           {info.detail ? (
-            <p className="mt-0.5 text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
+            <details className="mt-0.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+              <summary className="cursor-pointer">{t('runTechnicalDetails')}</summary>
               {info.detail}
-            </p>
+            </details>
           ) : null}
         </div>
       </div>
@@ -711,7 +858,7 @@ function SelectedGroup({
         variant="ghost"
         size="icon"
         className="size-7 text-muted-foreground hover:text-foreground shrink-0"
-        aria-label={t('pickerRemoveItem', { name: info.name })}
+        aria-label={t('pickerRemoveItem', { name: removeName })}
         onClick={() => {
           onRemove(id);
         }}
@@ -880,6 +1027,7 @@ function SelectedGroupsSummary({
   single,
   open,
   groupFor,
+  loading,
   onRemove,
   onClear,
   onOpen,
@@ -895,6 +1043,7 @@ function SelectedGroupsSummary({
   single: boolean;
   open: boolean;
   groupFor: (id: string) => DirectoryGroup | undefined;
+  loading: boolean;
   onRemove: (id: string) => void;
   onClear: () => void;
   onOpen: () => void;
@@ -915,6 +1064,7 @@ function SelectedGroupsSummary({
             key={gid}
             id={gid}
             group={groupFor(gid)}
+            loading={loading}
             buttonRef={registerRemoveButton(gid)}
             onRemove={onRemove}
           />
@@ -993,7 +1143,7 @@ function EmptyGroupTrigger({
           {t(single ? 'pickerGroupPlaceholderSingle' : 'pickerGroupPlaceholderMultiple')}
         </span>
       </span>
-      <Search className="size-4 shrink-0 opacity-50" aria-hidden="true" />
+      <Search className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
     </Button>
   );
 }
@@ -1008,7 +1158,16 @@ function GroupPickerRow({
   onToggle: (id: string) => void;
 }>) {
   const t = useText();
+  const { language } = useLanguage();
   const info = cleanGroupDisplay(group.locator_dn ?? group.external_id, group.display_name);
+  const detail = info.detail
+    ?.split(',')
+    .flatMap((part) => {
+      const [key, value] = part.trim().split('=');
+      return key?.toLowerCase() === 'ou' && value ? [value] : [];
+    })
+    .reverse()
+    .join(' / ');
   return (
     <button
       type="button"
@@ -1036,21 +1195,28 @@ function GroupPickerRow({
         </span>
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-xs font-semibold text-foreground [overflow-wrap:anywhere]">
-              {info.name}
+            <span
+              className={cn(
+                'text-xs font-semibold [overflow-wrap:anywhere]',
+                info.name ? 'text-foreground' : 'text-muted-foreground',
+              )}
+            >
+              {info.name ?? GROUP_STATE[language].unavailable}
             </span>
-            <span className="text-[10px] text-muted-foreground">
+            {group.source_name ? (
+              <span className="text-xs text-muted-foreground wrap-anywhere">
+                {group.source_name}
+              </span>
+            ) : null}
+            <span className="text-xs text-muted-foreground">
               {t('pickerGroupMembersCount', { count: group.members_count })}
             </span>
           </div>
-          {info.detail ? (
-            <p className="mt-0.5 text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
-              {info.detail}
+          {detail ? (
+            <p className="mt-0.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+              {detail}
             </p>
           ) : null}
-          <p className="text-xs [overflow-wrap:anywhere]">
-            External ID: {group.external_id} · Locator DN: {group.locator_dn ?? '—'}
-          </p>
         </div>
       </div>
       {selected ? (
@@ -1164,17 +1330,12 @@ function GroupPickerDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[85dvh] max-w-lg p-0 overflow-hidden flex flex-col">
-        <DialogHeader className="p-4 pb-2 border-b border-border">
+        <DialogHeader className="p-4 pb-2 border-b border-border [&>h2]:pr-8">
           <DialogTitle className="text-base font-semibold">
             {t(single ? 'pickerGroupDialogTitleSingle' : 'pickerGroupDialogTitleMultiple')}
           </DialogTitle>
-          <DialogDescription className="text-xs text-muted-foreground">
+          <DialogDescription className="sr-only">
             {t(single ? 'pickerGroupDialogHintSingle' : 'pickerGroupDialogHintMultiple')}
-            {selectedIds.length > 0 ? (
-              <span className="block mt-1 font-medium text-foreground">
-                {t('pickerGroupsSelectedCount', { count: selectedIds.length })}
-              </span>
-            ) : null}
           </DialogDescription>
           {managed ? (
             <p className="text-sm break-all">{targetSource}</p>
@@ -1356,6 +1517,10 @@ export function GroupPickerField({
   };
 
   const triggerLabelledBy = label ? `${labelId} ${triggerTextId}` : undefined;
+  const selectedGroupPending =
+    Boolean(sourceId) &&
+    (sourcesQuery.isPending ||
+      (Boolean(targetSource) && (groupsQuery.isPending || groupsQuery.isFetching)));
 
   return (
     <div
@@ -1382,6 +1547,7 @@ export function GroupPickerField({
           single={single}
           open={open}
           groupFor={(id) => selectedGroups[id] ?? groups.find((item) => item.id === id)}
+          loading={selectedGroupPending}
           onRemove={(id) => {
             const nextIds = selectedGroupIds.filter((selected) => selected !== id);
             scheduleRemoveFocus(id, nextIds);
@@ -1437,6 +1603,7 @@ export function GroupPickerField({
 }
 
 export function DateTimePickerField({
+  name,
   value,
   label,
   help,
@@ -1471,9 +1638,9 @@ export function DateTimePickerField({
 
   const t = useText();
 
-  return (
+  const optionalTerm = name === 'expires_at' && !required;
+  const controls = (
     <div className="min-w-0 space-y-1.5">
-      {label}
       <div className="flex flex-wrap items-center gap-1.5 pb-1">
         {!required && (
           <Button
@@ -1524,6 +1691,21 @@ export function DateTimePickerField({
       </p>
       {help}
     </div>
+  );
+  if (!optionalTerm)
+    return (
+      <div className="min-w-0 space-y-1.5">
+        {label}
+        {controls}
+      </div>
+    );
+  return (
+    <details className="min-w-0 space-y-2 sm:col-span-2" open={Boolean(isoValue)}>
+      <summary className="cursor-pointer rounded-sm py-2 text-sm focus-visible:outline-ring">
+        {t('accessDuration')} · {isoValue ? formatDateTime(isoValue) : t('grantIndefiniteOption')}
+      </summary>
+      {controls}
+    </details>
   );
 }
 
@@ -1616,7 +1798,7 @@ export function SourcePickerField({
         </SelectContent>
       </Select>
       {mismatch ? (
-        <div className="flex flex-wrap items-center gap-2 rounded border border-danger/30 bg-danger/5 px-2 py-1.5 text-[11px] text-danger">
+        <div className="flex flex-wrap items-center gap-2 rounded border border-danger/30 bg-danger/5 px-2 py-1.5 text-xs text-danger">
           <span>
             {managed
               ? t('managedGroupSourceMissing')
@@ -1632,7 +1814,7 @@ export function SourcePickerField({
             type="button"
             variant="ghost"
             size="sm"
-            className="h-6 px-1.5 text-[11px] text-danger hover:text-danger"
+            className="h-6 px-1.5 text-xs text-danger hover:text-danger"
             onClick={() => {
               onChange(undefined);
             }}
@@ -1691,11 +1873,7 @@ export function GrantPickerField({
       className="space-y-1 sm:col-span-2 focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
     >
       <div id={labelId}>{label}</div>
-      {!personId ? (
-        <div className="flex h-10 w-full items-center rounded-md border border-dashed border-border bg-muted/20 px-3 text-xs text-muted-foreground">
-          Сначала выберите сотрудника выше
-        </div>
-      ) : null}
+      {!personId ? <p className="text-sm text-muted-foreground">{t('pickerPersonFirst')}</p> : null}
       {personId ? (
         <div id={feedbackId}>
           <div role="status" aria-atomic="true">

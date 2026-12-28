@@ -129,6 +129,64 @@ async function restoreCleanDraft(input: HTMLElement, original: string, onDirtyCh
 }
 
 describe('ProcessWorkspace', () => {
+  it.each([false, true])(
+    'seeds and preserves palette action inputs (narrow=%s)',
+    async (narrow) => {
+      stubMatchMedia(narrow);
+      vi.mocked(api.listActions).mockResolvedValue([
+        {
+          ...mockPluginIdentity,
+          name: 'onboarding.prepare',
+          package: 'mounted.onboarding',
+          form_check: false,
+          provider_kinds: [],
+          inputs_schema: {
+            type: 'object',
+            required: ['login'],
+            properties: {
+              login: { type: 'string', title: 'Login' },
+              department: { type: 'string', title: 'Department', default: 'IT' },
+            },
+          },
+          outputs_schema: { type: 'object', properties: { handle: { type: 'string' } } },
+        },
+      ]);
+      const onSave = vi.fn();
+      const workspace = renderWorkspace({
+        body: {
+          schema_version: 1,
+          start: 'a',
+          launch_form: {
+            kind: 'inline',
+            schema: { type: 'object', properties: { login: { type: 'string' } } },
+          },
+          nodes: [{ id: 'a', type: 'set', values: {} }],
+          edges: [],
+        },
+        onSave,
+      });
+      await userEvent.click(screen.getByRole('button', { name: 'Добавить блок' }));
+      await userEvent.click(await screen.findByText('onboarding'));
+      await userEvent.click(screen.getByRole('button', { name: 'onboarding.prepare' }));
+      expect(await screen.findByRole('textbox', { name: 'Department' })).toHaveValue('IT');
+      await userEvent.click(screen.getAllByRole('button', { name: 'Ссылка / выражение' })[0]!);
+      await userEvent.click(screen.getByRole('button', { name: 'Вставить ссылку' }));
+      await userEvent.click(screen.getByRole('button', { name: 'form.login' }));
+      const department = screen.getByRole('textbox', { name: 'Department' });
+      await userEvent.clear(department);
+      await userEvent.type(department, 'HR');
+      const saved = await saveAndReadBody(onSave);
+      expect(saved.nodes.find((node) => node.action === 'onboarding.prepare')?.inputs).toEqual({
+        login: '{{ form.login }}',
+        department: 'HR',
+      });
+      workspace.unmount();
+      renderWorkspace({ body: saved, onSave: vi.fn() });
+      await userEvent.click(screen.getByTestId('canvas-node-action_1'));
+      expect(await screen.findByRole('textbox', { name: 'Login' })).toHaveValue('{{ form.login }}');
+      expect(screen.getByRole('textbox', { name: 'Department' })).toHaveValue('HR');
+    },
+  );
   it('guides a fresh draft from its starter block to the block palette', async () => {
     stubMatchMedia(false);
     const starter: ProcessBody = {

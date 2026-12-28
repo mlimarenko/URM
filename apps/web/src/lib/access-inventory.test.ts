@@ -8,12 +8,16 @@ describe('access observation and management are independent', () => {
       'accessReasonProvider',
     );
   });
-  it('explains the OpenLDAP membership safety restriction', () => {
+  it('explains the OpenLDAP transactional opt-in restriction', () => {
     expect(
       managementReasonLabel(
-        'OpenLDAP membership writes are unavailable because member DNs can be reused',
+        'OpenLDAP membership writes require transactional opt-in, encryption and explicit parent DNs',
       ),
     ).toBe('accessReasonOpenLdap');
+  });
+  it('uses the generic fallback for unrelated provider reasons', () => {
+    expect(managementReasonLabel('an unrelated provider refusal')).toBe('accessWriteUnavailable');
+    expect(managementReasonLabel(null)).toBe('accessWriteUnavailable');
   });
   it('does not convert observed memberships into managed grants', () => {
     expect(observationLabel(OBSERVED_ACCESS)).toBe('accessPresent');
@@ -51,6 +55,10 @@ describe('access filters and expiry instants', () => {
       accessSearch({ filters: '{"status":{"values":["present","absent","present"]}}' }).filters,
     ).toBe('{"status":{"values":["absent","present"]}}');
     expect(accessSearch({ filters: '{' }).filters).toBeUndefined();
+    expect(
+      accessSearch({ filters: '{"management":{"values":["managed"]},"access":{"text":"git"}}' })
+        .filters,
+    ).toBe('{"access":{"text":"git"}}');
   });
   it('validates route state, bounds search and resets invalid pagination', () => {
     expect(accessSearch({ view: 'invalid', source: 'private', page: -1, q: ' a ' })).toEqual({

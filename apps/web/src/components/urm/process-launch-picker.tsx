@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Search, X } from 'lucide-react';
-import { api } from '@/api';
+import { api, type TemplateListItem } from '@/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -9,6 +9,30 @@ import { useSession } from '@/hooks/use-session';
 import { useText } from '@/i18n/messages';
 import { ProcessLaunchDialog, type LaunchContext } from './process-launch-dialog';
 import { ErrorState, NoPermission, SkeletonRows } from './states';
+
+/** A resource launch keeps only the choices that accept its resource type. */
+function acceptsContext(item: TemplateListItem, context: LaunchContext | undefined): boolean {
+  if (context?.kind !== 'resource') return true;
+  const accepts = item.resource_context?.accepts;
+  return (
+    Array.isArray(accepts) &&
+    accepts.some((accept) => accept.resource_type === context.ref.resource_type)
+  );
+}
+
+function publishedChoices(
+  items: readonly TemplateListItem[] | undefined,
+  context: LaunchContext | undefined,
+): TemplateListItem[] {
+  return (items ?? []).filter((item) => item.published && acceptsContext(item, context));
+}
+
+function matchesQuery(item: TemplateListItem, query: string): boolean {
+  return (
+    item.name.toLocaleLowerCase().includes(query) ||
+    (item.display_title || item.name).toLocaleLowerCase().includes(query)
+  );
+}
 
 /** Launching uses the existing pinned form. Reading published choices is not
  * permission to edit a process or a shortcut to an access mutation. */
@@ -47,22 +71,9 @@ export function ProcessLaunchPicker({
       }),
     enabled: permitted && open,
   });
-  const published =
-    choices.data?.filter(
-      (item) =>
-        item.published &&
-        (context?.kind !== 'resource' ||
-          (Array.isArray(item.resource_context?.accepts) &&
-            item.resource_context.accepts.some(
-              (accept) => accept.resource_type === context.ref.resource_type,
-            ))),
-    ) ?? [];
+  const published = publishedChoices(choices.data, context);
   const query = search.trim().toLocaleLowerCase();
-  const filtered = published.filter(
-    (item) =>
-      item.name.toLocaleLowerCase().includes(query) ||
-      (item.display_title || item.name).toLocaleLowerCase().includes(query),
-  );
+  const filtered = published.filter((item) => matchesQuery(item, query));
   const launchDialog =
     selected && permitted ? (
       <ProcessLaunchDialog

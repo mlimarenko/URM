@@ -33,7 +33,7 @@
             }
             if (rules.length > 0) {
               const style = document.createElement('style');
-              style.setAttribute('data-urm-branding-boot', '');
+              style.dataset.urmBrandingBoot = '';
               style.textContent = rules.join('\n');
               document.head.appendChild(style);
             }

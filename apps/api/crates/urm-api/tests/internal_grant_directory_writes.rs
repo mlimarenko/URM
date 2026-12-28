@@ -1198,6 +1198,58 @@ async fn directory_write_endpoints_reject_unknown_and_malformed_grants(pool: PgP
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
 
+#[sqlx::test]
+async fn openldap_pending_directory_writes_follow_live_transactional_opt_in(pool: PgPool) {
+    let router = common::router_with_fixture_pool(pool.clone()).await;
+    let internal = common::internal_router(pool.clone(), INTERNAL_TOKEN);
+    let (cookie, actor) =
+        common::authenticated_cookie_and_principal(&router, &pool, "urm-admin").await;
+    let fixture = seed_person(&pool, true).await;
+    let transactional = json!({"allow_writes":true,"dialect":"openldap","mode":"ldaps",
+        "openldap_transactional_memberships":true,
+        "user_parent_dn":"ou=People,dc=test","group_parent_dn":"ou=Groups,dc=test"});
+    let mut plain = transactional.clone();
+    plain["mode"] = json!("plain");
+    let source: sqlx::types::Uuid = sqlx::query_scalar("select source_id from account where id=$1")
+        .bind(fixture.account)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("update source set config=$2 where id=$1")
+        .bind(source)
+        .bind(&transactional)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let created = create_grant(&pool, actor, &router, &cookie, &fixture, Duration::days(5)).await;
+    let grant_id = created["id"].as_str().expect("id is a string");
+    assert!(find(&pending_apply(&internal).await, grant_id).is_some());
+    sqlx::query("update source set config=$2 where id=$1")
+        .bind(source)
+        .bind(&plain)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(find(&pending_apply(&internal).await, grant_id).is_none());
+    sqlx::query("update source set config=$2 where id=$1")
+        .bind(source)
+        .bind(&transactional)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(find(&pending_apply(&internal).await, grant_id).is_some());
+    assert_eq!(apply_result(&pool, &internal, grant_id, true, None).await.0, StatusCode::OK);
+    manual_revoke(&pool, actor, &router, &cookie, &fixture, grant_id).await;
+    assert!(find(&pending_remove(&internal).await, grant_id).is_some());
+    sqlx::query("update source set config=$2 where id=$1")
+        .bind(source)
+        .bind(&plain)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(find(&pending_remove(&internal).await, grant_id).is_none());
+}
+
 #[tokio::test]
 async fn provider_config_schema_accepts_and_validates_allow_writes() {
     let (router, pool) = common::router_and_pool().await;

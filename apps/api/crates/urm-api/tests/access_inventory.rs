@@ -733,8 +733,10 @@ async fn filters_and_pagination_apply(pool: PgPool) {
     assert_eq!(body["limit"], 1, "{body}");
     assert_eq!(body["offset"], 1, "{body}");
 
-    let (status, body) = get_access(&router, &cookie, "view=nonsense").await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    for view in ["nonsense", "managed", "observed"] {
+        let (status, body) = get_access(&router, &cookie, &format!("view={view}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{view}: {body}");
+    }
 
     let (status, body) = get_access(&router, &cookie, "offset=10001").await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -747,7 +749,7 @@ async fn access_inventory_requires_access_read(pool: PgPool) {
     let cookie = common::authenticated_cookie(&router, &pool, NO_PERMISSIONS_ROLE).await;
     common::assert_forbidden(&router, &cookie, "GET", "/api/access").await;
     // A column filter narrows rows; it never stands in for the guard.
-    let filtered = access_path(&json!({"management": {"values": ["managed"]}}), &[]);
+    let filtered = access_path(&json!({"status": {"values": ["present"]}}), &[]);
     common::assert_forbidden(&router, &cookie, "GET", &filtered).await;
 }
 
@@ -1003,7 +1005,7 @@ async fn openldap_dn_membership_remains_observable_but_cannot_be_managed(pool: P
         get_access(&router, &cookie, &format!("person_id={}", fixture.person_id)).await;
     assert_eq!(
         inventory["items"][0]["management_unavailable_reason"],
-        "OpenLDAP membership writes are unavailable because member DNs can be reused"
+        "OpenLDAP membership writes require transactional opt-in, encryption and explicit parent DNs"
     );
     for action in ["access.grant", "access.adopt"] {
         let (status, body) = create_grant(&pool, actor, &router, &cookie, &fixture, action).await;
@@ -1223,7 +1225,7 @@ async fn column_filters_combine_with_q_view_person_and_source(pool: PgPool) {
     let matching = [
         ("person_id", person.as_str()),
         ("source_id", source.as_str()),
-        ("view", "observed"),
+        ("view", "all"),
         ("q", marker.as_str()),
     ];
     let (status, body) =
@@ -1239,7 +1241,7 @@ async fn column_filters_combine_with_q_view_person_and_source(pool: PgPool) {
     let other_person = other.person_id.to_string();
     let other_source = other.source_id.to_string();
     for (key, value) in [
-        ("view", "managed".to_owned()),
+        ("view", "history".to_owned()),
         ("person_id", other_person),
         ("source_id", other_source),
         ("q", "no-such-token".to_owned()),
@@ -1270,6 +1272,7 @@ async fn column_filters_reject_unknown_columns_and_bind_values_literally(pool: P
     for refused in [
         // A column the table does not have.
         json!({"nope": {"text": "x"}}),
+        json!({"management": {"values": ["managed"]}}),
         json!({"person; drop table person --": {"text": "x"}}),
         // An operator the column's kind does not take.
         json!({"access": {"values": ["x"]}}),
@@ -1394,79 +1397,65 @@ async fn term_filter_uses_the_utc_day_of_the_grant_expiry(pool: PgPool) {
     );
 }
 
-/// `management` filters on the capability cell the table renders: the source's
-/// validated config, the group's observed model and the resolved identity,
-/// with the nested grant deciding managed over observed.
 #[sqlx::test]
-async fn management_filter_matches_the_capability_cell(pool: PgPool) {
+async fn inventory_date_filters_use_utc_days_and_page_totals(pool: PgPool) {
     let router = common::router_with_fixture_pool(pool.clone()).await;
     let cookie = common::authenticated_cookie(&router, &pool, "urm-admin").await;
-
-    // The process fixture installs the provider's managed group facet, so the
-    // `allow_writes` sources below become writable capability-wise.
-    let managed = seed(&pool, json!({"allow_writes": true})).await;
-    observe_membership(&pool, &managed).await;
-    insert_grant(
-        &pool,
-        &managed,
-        &GrantRow {
-            apply_state: "applied",
-            ownership: "urm",
-            revoked: false,
-            membership_removed: false,
-        },
-    )
-    .await;
-    let writable = seed(&pool, json!({"allow_writes": true})).await;
-    observe_membership(&pool, &writable).await;
-    let posix = seed(&pool, json!({"allow_writes": true})).await;
-    sqlx::query("update directory_group set attributes = $2 where id = $1")
-        .bind(posix.group_id)
-        .bind(json!({"membership_support": "posix_member_uid"}))
-        .execute(&pool)
-        .await
-        .unwrap();
-    observe_membership(&pool, &posix).await;
-    let read_only = seed(&pool, json!({})).await;
-    observe_membership(&pool, &read_only).await;
-
-    let id = |fixture: &Fixture| format!("{}:{}", fixture.account_id, fixture.group_id);
-    let (status, all) = get_access(&router, &cookie, "").await;
-    assert_eq!(status, StatusCode::OK, "{all}");
-    assert_eq!(all["total"], 4, "{all}");
-
-    // Each selection names exactly the entries whose cell shows it: the
-    // writable source with a grant is `managed`, the same capability without a
-    // grant is `observed`, and both unmanageable shapes are `read_only` — the
-    // source that refuses writes and the writable source with a POSIX group.
-    let mut covered = 0;
-    for (selection, cells, available) in [
-        ("managed", vec![id(&managed)], true),
-        ("observed", vec![id(&writable)], true),
-        ("read_only", vec![id(&posix), id(&read_only)], false),
-    ] {
-        let filters = json!({"management": {"values": [selection]}});
-        let (status, body) =
-            common::request(&router, "GET", &access_path(&filters, &[]), Some(&cookie), None).await;
-        assert_eq!(status, StatusCode::OK, "{selection}: {body}");
-        let items = body["items"].as_array().expect("items is an array");
-        let mut listed: Vec<String> = items
-            .iter()
-            .map(|item| item["id"].as_str().expect("id is a string").to_owned())
-            .collect();
-        listed.sort_unstable();
-        let mut cells = cells;
-        cells.sort_unstable();
-        assert_eq!(listed, cells, "{selection} selects exactly its cells: {body}");
-        assert!(
-            items.iter().all(|item| item["management_available"].as_bool() == Some(available)),
-            "{selection} must agree with the cell it filters: {body}"
-        );
-        covered += body["total"].as_i64().expect("total is a number");
+    let mut ids = Vec::new();
+    for day in [1, 1, 2] {
+        let fixture = seed(&pool, json!({"allow_writes": true})).await;
+        observe_membership(&pool, &fixture).await;
+        let grant = insert_grant(
+            &pool,
+            &fixture,
+            &GrantRow {
+                apply_state: "applied",
+                ownership: "urm",
+                revoked: true,
+                membership_removed: false,
+            },
+        )
+        .await;
+        let instant = if day == 1 {
+            datetime!(2026-03-01 23:30:00 UTC)
+        } else {
+            datetime!(2026-03-02 00:30:00 UTC)
+        };
+        sqlx::query("update source set memberships_observed_at = $2 where id = $1")
+            .bind(fixture.source_id)
+            .bind(instant)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("update access_grant set granted_at = $2, revoked_at = $2 where id = $1")
+            .bind(grant)
+            .bind(instant)
+            .execute(&pool)
+            .await
+            .unwrap();
+        ids.push(format!("{}:{}", fixture.account_id, fixture.group_id));
     }
-    // The three selections partition the inventory: no entry is dropped or
-    // counted under two cells.
-    assert_eq!(covered, all["total"].as_i64().expect("total is a number"), "{all}");
+    for key in ["observed", "granted", "revoked"] {
+        let filters = json!({key: {"from": "2026-03-01", "to": "2026-03-01"}});
+        let mut found = Vec::new();
+        for offset in ["0", "1"] {
+            let (status, body) = common::request(
+                &router,
+                "GET",
+                &access_path(&filters, &[("limit", "1"), ("offset", offset)]),
+                Some(&cookie),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{key}: {body}");
+            assert_eq!(body["total"], 2, "{key}: {body}");
+            found.push(body["items"][0]["id"].as_str().unwrap().to_owned());
+        }
+        found.sort();
+        let mut expected = ids[..2].to_vec();
+        expected.sort();
+        assert_eq!(found, expected, "{key}");
+    }
 }
 
 /// The inventory narrowed to one person and one rendered status pill.

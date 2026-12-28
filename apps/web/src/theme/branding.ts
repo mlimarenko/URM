@@ -28,18 +28,31 @@ export function isBrandColor(value: string): boolean {
 /** Preview only; the API still validates contrast and owns saved foregrounds. */
 export function brandColorForeground(color: string): string | undefined {
   if (!isBrandColor(color)) return undefined;
-  const luminance = (
+  return luminance(color) > 0.179 ? '#000000' : '#ffffff';
+}
+
+function luminance(color: string, surface?: number) {
+  return (
     [
       [1, 0.2126],
       [3, 0.7152],
       [5, 0.0722],
     ] as const
   ).reduce((sum, [offset, weight]) => {
-    const value = Number.parseInt(color.slice(offset, offset + 2), 16) / 255;
+    const channel = Number.parseInt(color.slice(offset, offset + 2), 16) / 255;
+    const value = surface === undefined ? channel : channel * 0.9 + surface * 0.1;
     const linear = value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
     return sum + linear * weight;
   }, 0);
-  return luminance > 0.179 ? '#000000' : '#ffffff';
+}
+
+export function readableAccent(mode: 'light' | 'dark', color: string) {
+  if (!isBrandColor(color)) return false;
+  return mode === 'light'
+    ? (luminance('#f5f5f5') + 0.05) / (luminance(color) + 0.05) >= 4.5 &&
+        1.05 / (luminance(color, 1) + 0.05) >= 4.5
+    : (luminance(color) + 0.05) / (luminance('#262626') + 0.05) >= 4.5 &&
+        (luminance(color, 0) + 0.05) / 0.05 >= 4.5;
 }
 
 /** Cached accent pairs let the boot script paint the stored branding before the API answers. */

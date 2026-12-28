@@ -21,7 +21,7 @@ export function ApprovalInspector({
     <div className="space-y-3">
       <div className="space-y-1">
         <span className="block text-xs text-foreground">{t('inspectorApprovalAssignees')}</span>
-        <p className="text-[11px] text-muted-foreground">{t('inspectorApprovalAssigneesHint')}</p>
+        <p className="text-xs text-muted-foreground">{t('inspectorApprovalAssigneesHint')}</p>
         <BindingField
           label={t('inspectorApprovalAssignees')}
           mode="template"
@@ -39,7 +39,7 @@ export function ApprovalInspector({
       </div>
       <label className="block space-y-1">
         <span className="block text-xs text-foreground">{t('inspectorApprovalTimeout')}</span>
-        <p className="text-[11px] text-muted-foreground">{t('inspectorApprovalTimeoutHint')}</p>
+        <p className="text-xs text-muted-foreground">{t('inspectorApprovalTimeoutHint')}</p>
         <Input
           value={node.timeout ?? ''}
           placeholder="PT1H"

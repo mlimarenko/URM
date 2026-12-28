@@ -19,6 +19,7 @@ import {
 } from '@/components/ui/dialog';
 import { DataTable, type DataColumn } from './data-table';
 import { RowActionBar } from './row-actions';
+import { ListTabs } from './list-controls';
 import { PermissionCheckbox } from './permission-checkbox';
 import { InlineError, QueryBoundary } from './states';
 import { usePermissionSelection } from './use-permission-selection';
@@ -107,6 +108,7 @@ export function ApiTokensSettings() {
   const {
     selected,
     toggle,
+    select,
     clear: clearSelection,
   } = usePermissionSelection([], () => {
     setError(null);
@@ -174,21 +176,50 @@ export function ApiTokensSettings() {
     create.mutate();
   };
 
-  const copy = () => {
-    if (!created) return;
+  const copy = (value: string, token = false) => {
     const clipboard: Clipboard | undefined = (navigator as { clipboard?: Clipboard }).clipboard;
     if (!clipboard) {
-      toast.error(t('apiTokensCopyFailed'));
+      toast.error(t(token ? 'apiTokensCopyFailed' : 'apiTokensExampleCopyFailed'));
       return;
     }
-    void clipboard.writeText(created.token).then(
-      () => toast.success(t('apiTokensCopied')),
-      () => toast.error(t('apiTokensCopyFailed')),
+    void clipboard.writeText(value).then(
+      () => toast.success(t(token ? 'apiTokensCopied' : 'apiTokensExampleCopied')),
+      () => toast.error(t(token ? 'apiTokensCopyFailed' : 'apiTokensExampleCopyFailed')),
     );
   };
 
+  const [exampleIndex, setExampleIndex] = useState('0');
+  const mcpUrl = `${window.location.origin}/api/v1/mcp`;
+  const examples: [{ name: string; value: string }, ...{ name: string; value: string }[]] = [
+    {
+      name: 'Codex CLI',
+      value: `codex mcp add urm --url '${mcpUrl}' --bearer-token-env-var URM_API_TOKEN`,
+    },
+    {
+      name: 'VS Code',
+      value: JSON.stringify(
+        {
+          servers: {
+            urm: {
+              type: 'http',
+              url: mcpUrl,
+              headers: { Authorization: 'Bearer ${env:URM_API_TOKEN}' },
+            },
+          },
+        },
+        null,
+        2,
+      ),
+    },
+    {
+      name: 'curl',
+      value: `curl -X POST '${mcpUrl}' \\\n  -H "Authorization: Bearer $URM_API_TOKEN" \\\n  -H 'Content-Type: application/json' \\\n  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'`,
+    },
+  ];
+  const example = examples[Number(exampleIndex)] ?? examples[0];
+
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex min-w-0 flex-col gap-3">
       <Dialog
         open={createOpen}
         onOpenChange={(open) => {
@@ -213,6 +244,7 @@ export function ApiTokensSettings() {
               label={t('apiTokensTitle')}
               data={items}
               rowKey={(token) => token.id}
+              rowLabel={(token) => token.name}
               emptyState={t('apiTokensEmpty')}
               columns={tokenColumns(t, setRevoking)}
             />
@@ -239,6 +271,20 @@ export function ApiTokensSettings() {
 
             <fieldset className="flex flex-col gap-2">
               <legend className="text-sm font-medium">{t('apiTokensPermissions')}</legend>
+              <p className="text-sm text-muted-foreground">{t('apiTokensPermissionsHint')}</p>
+              <div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  type="button"
+                  disabled={available.length === 0}
+                  onClick={() => {
+                    select(available);
+                  }}
+                >
+                  {t('apiTokensSelectAll')}
+                </Button>
+              </div>
               <div className="grid max-h-56 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
                 {available.map((permission) => (
                   <PermissionCheckbox
@@ -278,6 +324,38 @@ export function ApiTokensSettings() {
           </form>
         </DialogContent>
       </Dialog>
+      <section
+        className="mt-3 min-w-0 space-y-3 border-t border-border pt-4"
+        aria-labelledby="mcp-title"
+      >
+        <h3 id="mcp-title" className="font-medium">
+          {t('apiTokensMcpTitle')}
+        </h3>
+        <p className="text-sm text-muted-foreground wrap-anywhere">{t('apiTokensMcpHint')}</p>
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <ListTabs
+            className="mb-0 pb-0"
+            ariaLabel={t('apiTokensMcpTitle')}
+            value={exampleIndex}
+            onChange={setExampleIndex}
+            items={examples.map(({ name }, index) => ({ value: String(index), label: name }))}
+          />
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              copy(example.value);
+            }}
+            aria-label={t('apiTokensCopyExample', { name: example.name })}
+          >
+            <Copy />
+            {t('apiTokensCopy')}
+          </Button>
+        </div>
+        <pre className="max-w-full whitespace-pre-wrap wrap-anywhere rounded-md bg-muted p-3 text-xs">
+          <code>{example.value}</code>
+        </pre>
+      </section>
 
       <Dialog
         open={created !== null}
@@ -294,7 +372,13 @@ export function ApiTokensSettings() {
             {created?.token}
           </code>
           <DialogFooter>
-            <Button variant="outline" size="sm" onClick={copy}>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                if (created) copy(created.token, true);
+              }}
+            >
               <Copy /> {t('apiTokensCopy')}
             </Button>
             <Button

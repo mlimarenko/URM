@@ -189,15 +189,13 @@ async function selectEntity(
     .getByRole('button', {
       name:
         field === 'person_id'
-          ? /^(Выберите сотрудников…|Добавить сотрудника)$/
+          ? /^(Выберите сотрудника|Выберите сотрудников…|Добавить сотрудника)$/
           : /^(Выберите группу доступа…|Выберите группы доступа…|Добавить группу доступа)$/,
     })
     .click();
   const picker = page.getByRole('dialog').last();
   await picker
-    .getByPlaceholder(
-      field === 'person_id' ? 'Поиск по имени, логину, почте…' : 'Поиск группы по названию…',
-    )
+    .getByPlaceholder(field === 'person_id' ? 'Имя, логин или почта' : 'Поиск группы по названию…')
     .fill(query);
   const row = picker.getByRole('button').filter({ has: page.getByText(display, { exact: true }) });
   await expect(row).toHaveCount(1);

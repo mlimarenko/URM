@@ -46,7 +46,7 @@ pub(crate) async fn resolve_role(
 }
 
 /// One request's immutable authorization snapshot, not a cached capability.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct PrincipalAuthorization {
     /// Stable identity/provenance key.
     pub principal_id: Uuid,

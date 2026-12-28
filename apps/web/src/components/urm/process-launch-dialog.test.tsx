@@ -10,6 +10,9 @@ import { ProcessLaunchDialog } from './process-launch-dialog';
 import type { LaunchContext } from './process-launch-dialog';
 import { ProcessLaunchPicker } from './process-launch-picker';
 import { SessionContext, type SessionValue } from '@/hooks/use-session';
+import { MANAGED_GRANT, OBSERVED_ACCESS } from '@/test/access-fixtures';
+import adoptTemplate from '../../../../../templates/access-adopt.json';
+import revokeTemplate from '../../../../../templates/access-revoke.json';
 
 const {
   getRunForm,
@@ -23,6 +26,8 @@ const {
   listPeople,
   listGroupSources,
   listSourceGroups,
+  listAccess,
+  checkAccessEligibility,
 } = vi.hoisted(() => ({
   getRunForm: vi.fn(),
   getPerson: vi.fn(),
@@ -35,6 +40,8 @@ const {
   listPeople: vi.fn(),
   listGroupSources: vi.fn(),
   listSourceGroups: vi.fn(),
+  listAccess: vi.fn(),
+  checkAccessEligibility: vi.fn(),
 }));
 vi.mock('@/api', (original) =>
   createApiMock(original, {
@@ -48,6 +55,8 @@ vi.mock('@/api', (original) =>
     listPeople,
     listGroupSources,
     listSourceGroups,
+    listAccess,
+    checkAccessEligibility,
   }),
 );
 vi.mock('@tanstack/react-router', () => ({
@@ -257,7 +266,7 @@ async function expectRejectedResourceContext() {
 /** Renders a registry-object context and waits until the matching field shows its id. */
 async function expectPrefilledSubject(kind: 'account' | 'group') {
   renderHarness({ context: { kind, id: personUuid, label: 'Registry object' } });
-  expect(await screen.findByLabelText('Subject')).toHaveValue(personUuid);
+  expect(await screen.findByLabelText('Subject')).toHaveValue('Registry object');
 }
 
 function mockGroupDirectory(groups: GroupFixture[]) {
@@ -626,6 +635,119 @@ it('returns to the catalog and retains process A draft after visiting B', async 
 
 const personUuid = '11111111-1111-4111-8111-111111111111';
 
+it('requires explicit consent again after unchecking access adoption', async () => {
+  mockLaunchForm(adoptTemplate.launch_form.schema);
+  listTemplates.mockResolvedValue([
+    { name: 'access-adopt', revision: 7, is_system: true, published: true },
+  ]);
+  renderWithProviders(
+    <ProcessLaunchDialog
+      open
+      name="access-adopt"
+      intent={{ kind: 'run' }}
+      onOpenChange={vi.fn()}
+    />,
+  );
+  const consent = await screen.findByRole('checkbox', { name: 'Разрешаю URM отозвать доступ' });
+  expect(consent).toHaveAccessibleDescription(/По запросу/);
+  expect(consent).not.toBeChecked();
+  await userEvent.click(consent);
+  expect(consent).toBeChecked();
+  await userEvent.click(consent);
+  await userEvent.click(screen.getByRole('button', { name: 'Запустить' }));
+  expect(consent).toBeInvalid();
+  expect(preflightTemplate).not.toHaveBeenCalled();
+  expect(runTemplate).not.toHaveBeenCalled();
+});
+
+it('uses the inventory and shared confirmation for mixed stock revoke selections', async () => {
+  const items = ['Managed', 'Observed'].map((group_name, index) => ({
+    ...OBSERVED_ACCESS,
+    id: `row-${String(index)}`,
+    person_id: personUuid,
+    group_name,
+    source_name: 'Directory',
+    account_id: '550e8400-e29b-41d4-a716-446655440011',
+    group_id: `550e8400-e29b-41d4-a716-44665544001${String(index)}`,
+    grant: index === 0 ? MANAGED_GRANT : null,
+  }));
+  mockLaunchForm(revokeTemplate.launch_form.schema);
+  listTemplates.mockResolvedValue([
+    ...['access-revoke', 'access-remove-observed'].map((name) => ({
+      name,
+      revision: 7,
+      is_system: true,
+      published: true,
+    })),
+  ]);
+  listAccess.mockResolvedValue({ items, total: 2, limit: 25, offset: 0, sources: [] });
+  checkAccessEligibility.mockResolvedValue({ eligible: true, reason: null });
+  renderWithProviders(
+    <ProcessLaunchDialog
+      open
+      name="access-revoke"
+      intent={{ kind: 'run' }}
+      context={{ kind: 'person', id: personUuid, label: 'Alice' }}
+      onOpenChange={vi.fn()}
+    />,
+  );
+  await userEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать все на странице' }));
+  expect(screen.getByText('Managed')).toBeVisible();
+  expect(screen.getByText('Observed')).toBeVisible();
+  expect(listAccess).toHaveBeenCalledWith(expect.objectContaining({ person_id: personUuid }));
+  await userEvent.click(screen.getByRole('button', { name: 'Отозвать доступ' }));
+  expect(runTemplate).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole('button', { name: 'Отозвать доступ (2)' }));
+  await waitFor(() => {
+    expect(runTemplate).toHaveBeenCalledTimes(2);
+  });
+  expect(runTemplate).toHaveBeenCalledWith(
+    'access-revoke',
+    { person_id: personUuid, grant_id: MANAGED_GRANT.id },
+    7,
+  );
+  expect(runTemplate).toHaveBeenCalledWith(
+    'access-remove-observed',
+    {
+      person_id: personUuid,
+      account_id: items[1]?.account_id,
+      group_id: items[1]?.group_id,
+      accept_management: true,
+    },
+    7,
+  );
+});
+
+it.each(['custom', 'revision', 'schema', 'schedule'] as const)(
+  'keeps the published form for %s instead of the stock revoke selector',
+  async (kind) => {
+    mockLaunchForm(
+      kind === 'schema'
+        ? { ...revokeTemplate.launch_form.schema, title: 'Custom revoke' }
+        : revokeTemplate.launch_form.schema,
+    );
+    listTemplates.mockResolvedValue([
+      {
+        name: 'access-revoke',
+        revision: kind === 'revision' ? 8 : 7,
+        is_system: kind !== 'custom',
+        published: true,
+      },
+    ]);
+    renderWithProviders(
+      <ProcessLaunchDialog
+        open
+        name="access-revoke"
+        intent={kind === 'schedule' ? { kind: 'schedule', everySeconds: 3600 } : { kind: 'run' }}
+        context={{ kind: 'person', id: personUuid, label: 'Alice' }}
+        onOpenChange={vi.fn()}
+      />,
+    );
+    expect(await screen.findByRole('dialog', { name: /access-revoke/ })).toBeVisible();
+    expect(listAccess).not.toHaveBeenCalled();
+  },
+);
+
 it.each(['back', 'close'] as const)(
   'restores two independent automatic group fields after %s',
   async (path) => {
@@ -852,7 +974,10 @@ it.each([false, true])(
       additionalProperties: false,
     });
     renderHarness();
-    await userEvent.click(await screen.findByRole('button', { name: `Удалить ${personUuid}` }));
+    expect(screen.queryByText(personUuid)).toBeNull();
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Удалить недоступную группу' }),
+    );
     await checkForm({ group: [] });
   },
 );
@@ -977,12 +1102,12 @@ it('isolates drafts by context kind and id and retains them on refetch', async (
   expect(screen.getByLabelText('Note')).toHaveValue('manual');
   fireEvent.click(screen.getByText('Group context switch'));
   await waitFor(() => {
-    expect(screen.getByLabelText('Group')).toHaveValue(personUuid);
+    expect(screen.getByLabelText('Group')).toHaveValue('Group context');
   });
   expect(screen.getByLabelText('Note')).toHaveValue('');
   fireEvent.click(screen.getByText('Other account switch'));
   await waitFor(() => {
-    expect(screen.getByLabelText('Account')).toHaveValue(second);
+    expect(screen.getByLabelText('Account')).toHaveValue('Other account');
   });
   expect(screen.getByLabelText('Note')).toHaveValue('');
   fireEvent.click(screen.getByText('Original account'));
@@ -1010,7 +1135,7 @@ it.each(['account', 'group'] as const)(
     expect(preflightTemplate).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole('button', { name: 'Second' }));
     expect(screen.getByLabelText('First')).toHaveValue('');
-    expect(screen.getByLabelText('Second')).toHaveValue(personUuid);
+    expect(screen.getByLabelText('Second')).toHaveValue('Object');
     expect(screen.getByLabelText('Person')).toHaveValue('');
     await checkForm({ second: personUuid });
   },
@@ -1056,7 +1181,7 @@ it('passes the person context to a single typed launch field', async () => {
     additionalProperties: false,
   });
   renderHarness({ context: { kind: 'person', id: personUuid, label: 'Alice' } });
-  expect(await screen.findByLabelText('Subject')).toHaveValue(personUuid);
+  expect(await screen.findByLabelText('Subject')).toHaveValue('Alice');
   await checkForm({ subject: personUuid });
   await approveLaunch(await openLaunchConfirmation());
   await waitFor(() => {
@@ -1080,7 +1205,7 @@ it('preserves a singleton typed person array in the launch request', async () =>
     additionalProperties: false,
   });
   renderHarness({ context: { kind: 'person', id: personUuid, label: 'Alice' } });
-  expect(await screen.findByLabelText('Сотрудник')).toHaveValue(personUuid);
+  expect(await screen.findByLabelText('Сотрудник')).toHaveValue('Alice');
   await checkForm({ person_id: [personUuid] });
 });
 
@@ -1101,7 +1226,7 @@ it('asks which person field receives the context when several are declared', asy
   expect(dryRunTemplate).not.toHaveBeenCalled();
   expect(runTemplate).not.toHaveBeenCalled();
   await userEvent.click(await screen.findByRole('button', { name: 'Subject' }));
-  expect(screen.getByLabelText('Subject')).toHaveValue(personUuid);
+  expect(screen.getByLabelText('Subject')).toHaveValue('Alice');
   expect(screen.getByLabelText('Requester')).toHaveValue('');
   await checkForm({ subject: personUuid });
 });
@@ -1123,7 +1248,7 @@ it('ignores array-level person format and never prefills it', async () => {
   });
   renderHarness({ context: { kind: 'person', id: personUuid, label: 'Alice' } });
   expect(await screen.findByText(/нет совместимого поля человека/)).toBeVisible();
-  expect(screen.queryByRole('button', { name: /Выберите сотрудников/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: /Выберите сотрудник(?:а|ов)/ })).toBeNull();
   await checkForm({});
 });
 
@@ -1161,12 +1286,11 @@ it.each(['scalar', 'list'] as const)(
       limit: 100,
     });
     renderHarness();
-    await userEvent.click(await screen.findByRole('button', { name: /Выберите сотрудников/ }));
-    const picker = screen.getByRole('dialog', { name: 'Выбор сотрудников' });
-    await userEvent.type(
-      within(picker).getByPlaceholderText('Поиск по имени, логину, почте…'),
-      'alice',
+    await userEvent.click(
+      await screen.findByRole('button', { name: /Выберите сотрудник(?:а|ов)/ }),
     );
+    const picker = screen.getByRole('dialog', { name: 'Выбор сотрудников' });
+    await userEvent.type(within(picker).getByPlaceholderText('Имя, логин или почта'), 'alice');
     await userEvent.click(await within(picker).findByRole('button', { name: /Alice Example/ }));
     await userEvent.click(within(picker).getByRole('button', { name: 'Готово' }));
     await checkForm({ subject: kind === 'scalar' ? personUuid : [personUuid] });
@@ -1522,8 +1646,7 @@ describe('process launch form', () => {
   it('uses schema controls and preserves typed false/zero with the loaded concurrency token', async () => {
     renderHarness();
     expect(await screen.findByLabelText('Enabled')).not.toBeChecked();
-    expect(screen.getByText(/«Проверить» не меняет данные/)).toBeVisible();
-    expect(screen.getByText(/«Запустить» выполняет процесс после подтверждения/)).toBeVisible();
+    expect(screen.getByText('Проверьте параметры перед запуском.')).toBeVisible();
     expect(screen.getByLabelText('Count')).toHaveValue(0);
     expect(screen.getByLabelText('Token')).toHaveAttribute('type', 'password');
     await checkForm({ enabled: false, count: 0 });

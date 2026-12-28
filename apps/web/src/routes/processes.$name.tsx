@@ -1,4 +1,5 @@
-import { ChevronRight, Clock, Play, Send } from 'lucide-react';
+import { RowActionBar } from '@/components/urm/row-actions';
+import { ChevronRight, Clock, Play, Send, Pause, Trash2 } from 'lucide-react';
 import {
   Select,
   SelectContent,
@@ -174,7 +175,7 @@ function buildScheduleColumns({
           <Link
             to="/runs/$id"
             params={{ id: schedule.last_run.id }}
-            className="text-[11px] text-primary hover:underline"
+            className="text-xs text-primary hover:underline"
           >
             {t('processLastRun', { status: runStatusLabel(schedule.last_run.status, language) })}
           </Link>
@@ -186,28 +187,30 @@ function buildScheduleColumns({
       id: 'actions',
       header: t('tableActions'),
       required: true,
-      className: 'whitespace-nowrap',
+      className: 'w-px whitespace-nowrap text-right',
       cell: (schedule) => (
-        <div className="flex justify-end gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              onToggle(schedule);
-            }}
-          >
-            {schedule.enabled ? t('processDisable') : t('processEnable')}
-          </Button>
-          <Button
-            variant="destructive"
-            size="sm"
-            onClick={() => {
-              onDelete(schedule);
-            }}
-          >
-            {t('delete')}
-          </Button>
-        </div>
+        <RowActionBar
+          menuLabel={t('entityActions', { name: formatInterval(schedule.every_seconds) })}
+          inline={[
+            {
+              id: 'toggle',
+              label: schedule.enabled ? t('processDisable') : t('processEnable'),
+              icon: schedule.enabled ? <Pause /> : <Play />,
+              onSelect: () => {
+                onToggle(schedule);
+              },
+            },
+            {
+              id: 'delete',
+              label: t('delete'),
+              icon: <Trash2 />,
+              destructive: true,
+              onSelect: () => {
+                onDelete(schedule);
+              },
+            },
+          ]}
+        />
       ),
     },
   ];

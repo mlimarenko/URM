@@ -252,7 +252,9 @@ LDAP Add, and operations without a provable server-side check are not declared
 atomic; explicit `*_observed` variants appear only with
 `allow_observed_writes`. In OpenLDAP a move is one RFC 5805 transaction with a
 container check by immutable ID and an intentional change of the parent's
-service metadata.
+service metadata. OpenLDAP membership writes are opt-in and use one RFC 5805
+transaction with UUID/CSN assertions, the `memberOf` overlay and readback; the
+empty asserted `Modify` also intentionally changes operational metadata.
 
 An installable example of the same interface is the
 `apps/worker/plugins/urm-inventory-netbox` package

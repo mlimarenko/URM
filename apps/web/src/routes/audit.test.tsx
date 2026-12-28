@@ -47,6 +47,32 @@ describe('audit export menu', () => {
     vi.restoreAllMocks();
   });
 
+  it('keeps sign-in evidence and actor identifiers behind the row disclosure', async () => {
+    const subject = 'f2aca9a8-223d-4d0f-902d-cafa3389dfad';
+    const target = `${subject}:revision=12:group_count=21:outcome=granted`;
+    vi.mocked(api.listAuditEvents).mockResolvedValueOnce({
+      items: [
+        {
+          id: 'event-one',
+          action: 'auth.evidence',
+          target,
+          actor: { subject, display_name: 'Reader' },
+          occurred_at: '2026-12-28T08:38:00Z',
+        },
+      ],
+      total: 1,
+    });
+    renderRoutePage(RouteModule);
+    expect(await screen.findByText('Вход разрешён · Групп: 21')).toBeVisible();
+    expect(screen.queryByText(target)).toBeNull();
+    expect(screen.queryByText('auth.evidence')).toBeNull();
+    await userEvent.click(
+      screen.getByRole('button', { name: /Подробности: Проверка прав при входе/ }),
+    );
+    expect(screen.getByText(target)).toBeVisible();
+    expect(screen.getByText('auth.evidence')).toBeVisible();
+  });
+
   it('filters event by canonical action while retaining the legacy constraint', async () => {
     renderRoutePage(RouteModule);
     await userEvent.click(await screen.findByRole('button', { name: 'Фильтр: Событие' }));

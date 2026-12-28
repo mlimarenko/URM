@@ -157,7 +157,7 @@ export function GraphSearch({
                     {nodeDisplayLabel(node, language, catalog)}
                   </span>
                   <span
-                    className="block truncate font-mono text-[10px] text-muted-foreground"
+                    className="block truncate font-mono text-xs text-muted-foreground"
                     title={node.id}
                   >
                     {node.id}

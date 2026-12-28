@@ -165,7 +165,7 @@ function roleColumns(
         <div className="flex min-w-0 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-medium text-foreground">{roleName(role, language)}</span>
-            <span className="rounded border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground">
+            <span className="rounded border border-border px-1.5 py-0.5 text-xs text-muted-foreground">
               {t(role.builtin ? 'settingsRoleBuiltin' : 'settingsRoleCustom')}
             </span>
             {currentRole === role.name ? (
@@ -318,6 +318,7 @@ export function RolesSettings() {
               label={t('settingsRolesRightsTitle')}
               data={sortedRoles}
               rowKey={(role) => role.name}
+              rowLabel={(role) => roleName(role, language)}
               columns={roleColumns(
                 t,
                 language,
@@ -456,19 +457,17 @@ function RoleEditorDialog({
   };
   const groups = groupPermissions(permissions);
   const invalidName = mode === 'create' && (name.length < 2 || !ROLE_NAME_PATTERN.test(name));
-  const nameError =
-    attempt && invalidName
-      ? t('settingsRoleNameInvalid')
-      : failure?.target === 'name'
-        ? t(failure.message)
-        : null;
+  const localNameError = attempt && invalidName ? t('settingsRoleNameInvalid') : null;
+  const remoteNameError = failure?.target === 'name' ? t(failure.message) : null;
+  const nameError = localNameError !== null ? localNameError : remoteNameError;
+  const nameHelp = nameError ? `${id}-hint ${id}-error` : `${id}-hint`;
+  const nameDescribedBy = mode === 'create' ? nameHelp : undefined;
   const missingPermissions = attempt > 0 && !selected.length;
+  const localPermissionsError =
+    missingPermissions && groups.length > 0 ? t('settingsRolePermissionsRequired') : null;
+  const remotePermissionsError = failure?.target === 'permissions' ? t(failure.message) : null;
   const permissionsError =
-    missingPermissions && groups.length > 0
-      ? t('settingsRolePermissionsRequired')
-      : failure?.target === 'permissions'
-        ? t(failure.message)
-        : null;
+    localPermissionsError !== null ? localPermissionsError : remotePermissionsError;
   const scopeDescription = [
     `${id}-scope-hint`,
     selection.removed && `${id}-scope-change`,
@@ -521,9 +520,7 @@ function RoleEditorDialog({
               id={`${id}-name`}
               aria-required={mode === 'create'}
               aria-invalid={Boolean(nameError)}
-              aria-describedby={
-                mode === 'create' ? `${id}-hint${nameError ? ` ${id}-error` : ''}` : undefined
-              }
+              aria-describedby={nameDescribedBy}
               value={name}
               onChange={(event) => {
                 feedback.clear('name');
@@ -544,13 +541,12 @@ function RoleEditorDialog({
             </p>
           ) : null}
 
-          <div
-            role="group"
+          <fieldset
             tabIndex={-1}
             aria-labelledby={`${id}-scopes`}
             aria-invalid={missingPermissions || Boolean(permissionsError)}
             aria-describedby={scopeDescription}
-            className="flex shrink-0 flex-col gap-3 rounded-sm focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+            className="m-0 flex min-w-0 shrink-0 flex-col gap-3 rounded-sm border-0 p-0 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
           >
             <p id={`${id}-scopes`} className="text-sm font-medium">
               {t('settingsRoleScopes')}
@@ -563,9 +559,9 @@ function RoleEditorDialog({
               {t(groups.length ? 'settingsRoleScopesHint' : 'settingsRoleNoScopes')}
             </p>
             {selection.removed ? (
-              <p id={`${id}-scope-change`} role="status" className="text-sm">
+              <output id={`${id}-scope-change`} className="text-sm">
                 {t('rolesPermissionsDeselected')}
-              </p>
+              </output>
             ) : null}
             {permissionsError ? (
               <p
@@ -599,7 +595,7 @@ function RoleEditorDialog({
                 </fieldset>
               ))}
             </div>
-          </div>
+          </fieldset>
 
           {failure?.target === 'form' ? (
             <p

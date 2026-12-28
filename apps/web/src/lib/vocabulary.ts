@@ -1,9 +1,9 @@
-// Сопоставление кодов бэкенда с ключами i18n/messages.ts. Неизвестные коды
-// остаются как есть. Тексты живут только в messages.ts — читать их отсюда
-// нельзя, иначе появится второй словарь.
+// Сопоставление кодов бэкенда с ключами i18n/messages.ts и метаданными
+// сервисов источников. Неизвестные коды остаются как есть.
 import { translate, type MessageKey } from '@/i18n/messages';
 import type { Language } from '@/i18n/context';
 import type { AccessGrant, AccessGrantReportItem, ProcessNode, RunStatus } from '@/api/types';
+import { servicePresentation } from '@/lib/source-presentation';
 
 /** Wire identifiers may match Object.prototype names; only our own entries are translations. */
 function ownEntry<T>(dictionary: Readonly<Record<string, T>>, code: string): T | undefined {
@@ -32,23 +32,17 @@ export function workflowTypeOptions(language: Language): { value: string; label:
   }));
 }
 
-const SOURCE_KIND_KEYS: Record<string, { title: MessageKey; hint: MessageKey }> = {
-  'directory.ldap': { title: 'sourceDirectoryTitle', hint: 'sourceDirectoryHint' },
-  'mail.stalwart': { title: 'sourceMailTitle', hint: 'sourceMailHint' },
-  'notify.smtp': { title: 'sourceSmtpTitle', hint: 'sourceSmtpHint' },
-};
-
 export function sourceTypeLabel(kind: string, language: Language, schemaTitle?: string): string {
-  const keys = ownEntry(SOURCE_KIND_KEYS, kind);
-  if (keys) return translate(keys.title, language);
+  const service = servicePresentation(kind);
+  if (service) return service.title[language];
   const title = schemaTitle?.trim();
   if (title?.length) return title;
   return kind;
 }
 
 export function sourceTypeHint(kind: string, language: Language, description?: string): string {
-  const keys = ownEntry(SOURCE_KIND_KEYS, kind);
-  if (keys) return translate(keys.hint, language);
+  const service = servicePresentation(kind);
+  if (service) return service.description[language];
   const hint = description?.trim();
   if (hint?.length) return hint;
   return translate('sourceCustomHint', language);
@@ -292,6 +286,17 @@ export function permissionGroupLabel(group: string, language: Language = 'ru'): 
 }
 
 const AUDIT_ACTION_KEYS: Record<string, MessageKey> = {
+  'auth.evidence': 'auditEvidence',
+  'api_token.create': 'auditTokenCreate',
+  'api_token.revoke': 'auditTokenRevoke',
+  'settings.retention.updated': 'auditRetention',
+  'run.data.cleaned': 'auditDataCleaned',
+  'resource.grant.set': 'auditResourceGrant',
+  'resource.grant.deleted': 'auditResourceRemoved',
+  'resource.operation.running': 'auditResourceRunning',
+  'resource.operation.succeeded': 'auditResourceSuccess',
+  'resource.operation.failed': 'auditResourceFailed',
+  'resource.operation.unknown': 'auditResourceUnknown',
   'auth.login': 'auditAuthLogin',
   'auth.local_admin.configure': 'auditLocalAdminConfigure',
   'auth.local_admin.disable': 'auditLocalAdminDisable',
@@ -351,7 +356,7 @@ const AUDIT_ACTION_KEYS: Record<string, MessageKey> = {
 
 export function auditActionLabel(action: string, language: Language = 'ru'): string {
   const key = ownEntry(AUDIT_ACTION_KEYS, action);
-  return key ? translate(key, language) : action;
+  return translate(key ?? 'auditOther', language);
 }
 
 export function auditActionOptions(language: Language): { value: string; label: string }[] {

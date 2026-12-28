@@ -160,7 +160,8 @@ for (const theme of ['light', 'dark'] as const) {
 
     await applyTextFilter(page, 'Логин', 'no-match');
     await expect(page.getByRole('button', { name: 'Фильтр: Логин', exact: true })).toBeVisible();
-    await expect(page.getByText('0–0 из 0', { exact: true })).toBeVisible();
+    await expect(page.locator('tbody tr[data-entity-id]')).toHaveCount(0);
+    await expect(page.getByRole('table')).toBeVisible();
     await page.getByRole('button', { name: 'Сбросить фильтры', exact: true }).click();
     await expect(page.getByText('1–25 из 55', { exact: true })).toBeVisible();
 
@@ -193,7 +194,8 @@ for (const theme of ['light', 'dark'] as const) {
       .click();
     await page.getByRole('checkbox', { name: 'В очереди', exact: true }).click();
     await page.getByRole('button', { name: 'Применить', exact: true }).click();
-    await expect(page.getByText('0–0 из 0', { exact: true })).toBeVisible();
+    await expect(page.locator('tbody tr[data-entity-id]')).toHaveCount(0);
+    await expect(page.getByRole('table')).toBeVisible();
     await page.getByRole('button', { name: 'Сбросить фильтры', exact: true }).click();
     await expect(page.getByText('1–25 из 55', { exact: true })).toBeVisible();
     await page.getByRole('combobox', { name: 'На странице:', exact: true }).click();
@@ -203,7 +205,10 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(page.getByRole('main')).toBeVisible();
     const viewport = page.getByRole('group', { name: 'Источники', exact: true });
     expect(
-      await viewport.evaluate((element) => element.clientHeight <= window.innerHeight * 0.6 + 1),
+      await viewport.evaluate(
+        (element) =>
+          element.clientHeight < window.innerHeight && element.scrollHeight > element.clientHeight,
+      ),
     ).toBe(true);
     await viewport.evaluate((element) => {
       element.scrollTop = element.scrollHeight;
@@ -267,7 +272,7 @@ for (const theme of ['light', 'dark'] as const) {
   }, info) => {
     const requests = await fixture(page, theme);
     await page.goto('/runs');
-    await expect(page.getByRole('link', { name: /Синхронизация источника/ })).toBeVisible();
+    await expect(page.getByRole('link', { name: /^Синхронизация источника/ })).toBeVisible();
     await page.getByRole('button', { name: 'Фильтр: Процесс', exact: true }).click();
     await expect(page.getByRole('dialog')).toHaveAccessibleDescription(
       'Название процесса или источник. Тип процесса выбирается над таблицей.',

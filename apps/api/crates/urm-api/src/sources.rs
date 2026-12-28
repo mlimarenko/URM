@@ -146,37 +146,44 @@ const SOURCE_GROUPS_FROM: &str = "from (select id, external_id, locator_dn, attr
    where ($2::text is null or position(lower($2) in lower(g.external_id)) > 0 or \
     position(lower($2) in lower(g.locator_dn)) > 0 or \
     position(lower($2) in lower(g.display_name)) > 0) \
-    and ($4::text[] is null or (g.absent_since is null and g.directory_retired_at is null \
-         and g.attributes->>'membership_support' = 'keycloak_direct' \
-         and g.external_id = any($4::text[])))";
+    and (not $4::bool or ($5::bool \
+        and g.absent_since is null and g.directory_retired_at is null \
+        and case when $3 = 'idp.keycloak' \
+            then g.attributes->>'membership_support' = 'keycloak_direct' \
+                 and g.external_id = any($6::text[]) \
+            else g.attributes->>'membership_support' = 'member_dn' end))";
 
-fn managed_group_filter_ids(
+struct ManagedGroupFilter {
+    active: bool,
+    source_available: bool,
+    keycloak_ids: Vec<String>,
+}
+
+fn managed_group_filter(
     managed_only: bool,
     source_kind: &str,
     source_config: &Value,
     source_management_reason: Option<&'static str>,
-) -> Option<Vec<String>> {
-    if !managed_only {
-        return None;
-    }
-    if source_kind != "idp.keycloak" || source_management_reason.is_some() {
-        return Some(Vec::new());
-    }
-    Some(
+) -> ManagedGroupFilter {
+    let source_available = managed_only && source_management_reason.is_none();
+    let keycloak_ids = if source_available && source_kind == "idp.keycloak" {
         source_config
             .get("managed_group_ids")
             .and_then(Value::as_array)
             .map_or_else(Vec::new, |items| {
                 items.iter().filter_map(Value::as_str).map(str::to_owned).collect()
-            }),
-    )
+            })
+    } else {
+        Vec::new()
+    };
+    ManagedGroupFilter { active: managed_only, source_available, keycloak_ids }
 }
 
 struct SourceGroupQuery<'a> {
     source_id: sqlx::types::Uuid,
     source_kind: &'a str,
     search: Option<&'a str>,
-    managed_ids: &'a Option<Vec<String>>,
+    managed_filter: &'a ManagedGroupFilter,
     limit: i64,
     offset: i64,
 }
@@ -190,7 +197,9 @@ async fn query_source_groups(
             .bind(query.source_id)
             .bind(query.search)
             .bind(query.source_kind)
-            .bind(query.managed_ids)
+            .bind(query.managed_filter.active)
+            .bind(query.managed_filter.source_available)
+            .bind(&query.managed_filter.keycloak_ids)
             .fetch_one(&mut **tx)
             .await
             .map_err(|error| SourcesError::Database(error.to_string()))?;
@@ -198,12 +207,14 @@ async fn query_source_groups(
         "select g.id, g.external_id, g.locator_dn, g.display_name, \
          g.attributes->>'membership_support' as membership_support, \
          (select count(*) from group_membership m where m.group_id = g.id) as members_count \
-         {SOURCE_GROUPS_FROM} order by g.external_id, g.id limit $5 offset $6"
+         {SOURCE_GROUPS_FROM} order by g.external_id, g.id limit $7 offset $8"
     )))
     .bind(query.source_id)
     .bind(query.search)
     .bind(query.source_kind)
-    .bind(query.managed_ids)
+    .bind(query.managed_filter.active)
+    .bind(query.managed_filter.source_available)
+    .bind(&query.managed_filter.keycloak_ids)
     .bind(query.limit)
     .bind(query.offset)
     .fetch_all(&mut **tx)
@@ -475,7 +486,7 @@ pub(crate) async fn list_source_groups(
         .map_err(|error| SourcesError::Database(error.to_string()))?;
     let source_management_reason =
         catalog.membership_unavailable_reason(&source_kind, &source_config);
-    let managed_ids = managed_group_filter_ids(
+    let managed_filter = managed_group_filter(
         query.managed_only.unwrap_or(false),
         &source_kind,
         &source_config,
@@ -487,7 +498,7 @@ pub(crate) async fn list_source_groups(
             source_id,
             source_kind: &source_kind,
             search,
-            managed_ids: &managed_ids,
+            managed_filter: &managed_filter,
             limit,
             offset,
         },
@@ -736,9 +747,18 @@ impl CapabilityCatalog {
     ) -> Option<&'static str> {
         if kind == "directory.ldap"
             && config.get("dialect").and_then(Value::as_str) == Some("openldap")
+            && (config.get("openldap_transactional_memberships").and_then(Value::as_bool)
+                != Some(true)
+                || !matches!(
+                    config.get("mode").and_then(Value::as_str),
+                    Some("ldaps" | "starttls")
+                )
+                || ["user_parent_dn", "group_parent_dn"].iter().any(|key| {
+                    config.get(*key).and_then(Value::as_str).is_none_or(|dn| dn.trim().is_empty())
+                }))
         {
             return Some(
-                "OpenLDAP membership writes are unavailable because member DNs can be reused",
+                "OpenLDAP membership writes require transactional opt-in, encryption and explicit parent DNs",
             );
         }
         if !source_allows_writes(config) {
@@ -1447,7 +1467,7 @@ mod tests {
     }
 
     #[test]
-    fn openldap_membership_is_read_only_without_disabling_person_creation() {
+    fn openldap_membership_requires_explicit_transactional_configuration() {
         let providers = HashMap::from([(
             "directory.ldap".to_owned(),
             vec![provider("provider", json!({"type":"object"}), Some(managed_descriptor()))],
@@ -1466,10 +1486,32 @@ mod tests {
             catalog.membership_unavailable_reason("directory.ldap", &openldap)
         );
         assert!(!catalog.can_manage_membership("directory.ldap", &openldap));
-        assert_eq!(
-            catalog.membership_unavailable_reason("directory.ldap", &openldap),
-            Some("OpenLDAP membership writes are unavailable because member DNs can be reused")
-        );
+        let valid = json!({"allow_writes":true,"dialect":"openldap",
+            "openldap_transactional_memberships":true,"mode":"ldaps",
+            "user_parent_dn":"ou=people,dc=example","group_parent_dn":"ou=groups,dc=example"});
+        assert!(catalog.can_manage_membership("directory.ldap", &valid));
+        for (key, value) in [
+            ("allow_writes", json!(false)),
+            ("openldap_transactional_memberships", json!(false)),
+            ("openldap_transactional_memberships", json!("true")),
+            ("mode", json!("plain")),
+            ("user_parent_dn", json!(" ")),
+            ("group_parent_dn", Value::Null),
+        ] {
+            let mut invalid = valid.clone();
+            invalid[key] = value;
+            assert!(!catalog.can_manage_membership("directory.ldap", &invalid), "{key}");
+        }
+        let mut starttls = valid.clone();
+        starttls["mode"] = json!("starttls");
+        assert!(catalog.can_manage_membership("directory.ldap", &starttls));
+        for key in
+            ["openldap_transactional_memberships", "mode", "user_parent_dn", "group_parent_dn"]
+        {
+            let mut missing = valid.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            assert!(!catalog.can_manage_membership("directory.ldap", &missing), "{key}");
+        }
         assert!(catalog.can_manage_membership("directory.ldap", &ad));
     }
 

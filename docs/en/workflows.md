@@ -385,3 +385,60 @@ published text. SMTP delivery is at-least-once, not exactly-once: the worker
 polls due deliveries every 60 seconds and stops after five exhausted attempts.
 Delivery failure does not change an accepted run outcome, an expiry window or a
 revocation.
+
+## Custom action
+
+1. In **Processes** choose **New process**, enter a name and create the draft.
+   In the block palette choose **Custom action** and download the example with
+   **Download Python example**
+   ([`apps/web/public/examples/onboarding/__init__.py`](../../apps/web/public/examples/onboarding/__init__.py)).
+   This is trusted Python without external calls or secrets: action
+   `onboarding.prepare` takes required `login`, optional `department` defaulting
+   to `IT` and returns `handle` (`it/ada` for `login: ada`).
+2. Save the file as `onboarding/__init__.py` in the worker plugin directory
+   (default `/opt/urm/plugins`, variable `URM_WORKER_PLUGIN_DIR`). The loader
+   reads each subdirectory containing `__init__.py` as `mounted.<name>`; an
+   import error or an action-name collision prevents the worker from starting.
+   The code runs with the worker's privileges, so review it before mounting.
+   In Compose add a read-only volume to the `worker` service (paths are relative
+   to `deploy/compose/docker-compose.yml`):
+
+   ```yaml
+   volumes:
+     - ../../apps/web/public/examples/onboarding:/opt/urm/plugins/onboarding:ro
+   ```
+
+   Use an absolute path or a path relative to the Compose file for your own
+   directory. After changing volumes, recreate the worker with
+   `docker compose --env-file deploy/compose/.env -f deploy/compose/docker-compose.yml up -d worker`;
+   if the volume is already mounted and only files changed, restarting the
+   worker is enough. Without a restart the changed package is not executed: the
+   loader does not reload code and rejects an identity mismatch.
+3. After the restart reload the page, search the palette for
+   `onboarding.prepare` (group `mounted.onboarding`) and add the action block
+   after **Initial values** or connect it to the start. In the inspector switch
+   `login` to **Reference / expression** and enter `{{ form.login }}`; leave
+   `department` at its default `IT` or set a literal or reference. In **Launch
+   form** add the required text field `login` (and `department` if needed).
+   Later blocks read the output as `{{ steps.<id>.output.handle }}`.
+4. Save and publish the draft. In the **Run** dialog fill the form and choose
+   **Check**: the dry run does not call the handler or resolve secrets and uses
+   `example_output` (`{"handle":"it/ada"}`), so it checks the graph and form,
+   not the handler result. **Run** calls the handler after confirmation; for
+   `login: " Ada "` and `department: Finance` the result is `finance/ada`.
+5. After changing `onboarding/__init__.py`, restart the worker and refresh the
+   published process pins: in **Pinned dependencies** choose **Check
+   dependencies**, then **Update pins** and confirm the update. Publication pins
+   the new digest for future runs; already accepted run and schedule snapshots
+   do not change. Editing the graph body clears publication and needs a normal
+   publish.
+6. To call your own external system, replace the example with a
+   [connector](connectors.md): a package with a `Provider` and configuration
+   schema using `SecretRef`, installed as a wheel or mounted as source. Create
+   the secret in **Secrets** (`secrets.manage`), store its **name** in the source
+   configuration, and read the value in `ctx.secret` without returning or
+   logging it. Declare a launch-form source field with `x-urm-source-kind` and
+   bind the reserved action input `source` to `{{ form.<field> }}`. Limit
+   `sources.manage`, `templates.publish`, `runs.start` and `secrets.manage` by
+   role, worker network egress and the external service account; see
+   [security](security.md) and [forms](forms.md).

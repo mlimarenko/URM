@@ -17,7 +17,7 @@ export function WaitInspector({
   return (
     <div className="space-y-1">
       <span className="block text-xs text-foreground">{t('inspectorWaitUntil')}</span>
-      <p className="text-[11px] text-muted-foreground">{t('inspectorWaitHint')}</p>
+      <p className="text-xs text-muted-foreground">{t('inspectorWaitHint')}</p>
       <BindingField
         label={t('inspectorWaitUntil')}
         mode="template"

@@ -6,7 +6,8 @@ import { useSession } from '@/hooks/use-session';
 import { useLanguage } from '@/i18n/context';
 import { useText } from '@/i18n/messages';
 import { directoryLabel } from '@/lib/directory-label';
-import { formatDateTime, formatNumber } from '@/lib/format';
+import { formatDateTime } from '@/lib/format';
+import { auditActor } from '@/lib/audit-target';
 import { auditActionLabel, directoryState } from '@/lib/vocabulary';
 import { DataTable, type DataColumn } from './data-table';
 import { Mono, Panel, PanelHeader, Pill } from './primitives';
@@ -27,41 +28,6 @@ function descendingEvents(items: readonly AuditEvent[]): AuditEvent[] {
     }
     return right.id.localeCompare(left.id);
   });
-}
-
-function SummaryCount({ label, value }: Readonly<{ label: string; value: string }>) {
-  return (
-    <div className="min-w-0 rounded-md border border-border bg-muted/20 px-3 py-2">
-      <dt className="truncate text-xs font-medium text-muted-foreground first-letter:uppercase">
-        {label}
-      </dt>
-      <dd className="mt-1 text-lg font-semibold tabular-nums text-foreground">{value}</dd>
-    </div>
-  );
-}
-
-function GrantSummary({
-  grants,
-  language,
-}: Readonly<{
-  grants: readonly AccessGrant[];
-  language: ReturnType<typeof useLanguage>['language'];
-}>) {
-  const t = useText();
-  const outcomes = new Map<string, number>();
-  for (const grant of grants) {
-    const outcome = directoryState(grant, language).label;
-    outcomes.set(outcome, (outcomes.get(outcome) ?? 0) + 1);
-  }
-  const entries = [...outcomes.entries()].sort(([left], [right]) => left.localeCompare(right));
-  return (
-    <dl className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
-      <SummaryCount label={t('grantsTitle')} value={formatNumber(grants.length)} />
-      {entries.map(([label, count]) => (
-        <SummaryCount key={label} label={label} value={formatNumber(count)} />
-      ))}
-    </dl>
-  );
 }
 
 function grantGroupLabel(grant: AccessGrant) {
@@ -236,25 +202,10 @@ function buildAuditColumns({
       id: 'actor',
       header: t('columnActor'),
       className: 'whitespace-nowrap',
-      cell: (event) =>
-        event.actor ? (
-          <Pill tone="neutral">{event.actor.display_name}</Pill>
-        ) : (
-          <Pill tone="unknown">{t(systemActions.has(event.action) ? 'system' : 'unknown')}</Pill>
-        ),
+      cell: (event) => auditActor(event, language),
     },
   ];
 }
-
-const systemActions = new Set([
-  'access.grant.write_claimed',
-  'access.grant.expired',
-  'access.grant.applied',
-  'access.grant.apply_failed',
-  'access.grant.apply_preexisting',
-  'access.grant.membership_removed',
-  'access.grant.membership_remove_failed',
-]);
 
 export function PersonHistory({
   personId,
@@ -317,7 +268,7 @@ export function PersonHistory({
   else if (grants.error)
     grantContent = <ErrorState error={grants.error} onRetry={grants.refetch} />;
   else if (grants.data.length === 0)
-    grantContent = <EmptyState title={t('accessNoMatches')} hint={t('accessNoMatchesHint')} />;
+    grantContent = canReadAudit ? null : <EmptyState title={t('eventsEmpty')} />;
   else
     grantContent = (
       <DataTable
@@ -363,10 +314,11 @@ export function PersonHistory({
     <div id="person-history">
       <Panel ariaLabel={t('accessHistory')}>
         <PanelHeader title={t('accessHistory')} />
-        {grants.isSuccess ? <GrantSummary grants={grants.data} language={language} /> : null}
+
         {grantContent}
-        {canReadAudit ? (
-          <section aria-label={personEventsLabel} className="mt-6 min-w-0">
+        {canReadAudit &&
+        (targetEvents.data?.items.length || !grants.data?.length || targetEvents.error) ? (
+          <section aria-label={personEventsLabel} className="min-w-0">
             <h3 className="mb-2 text-sm font-semibold text-foreground [overflow-wrap:anywhere]">
               {personEventsLabel}
             </h3>

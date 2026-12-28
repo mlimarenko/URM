@@ -1,6 +1,6 @@
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
-import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
+import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
@@ -11,63 +11,17 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { api, type ApiError, type AuditEvent } from '@/api';
+import { api, type ApiError } from '@/api';
 import { AppShell } from '@/components/urm/app-shell';
-import { DataTable, type DataColumn } from '@/components/urm/data-table';
-import { Mono, Panel, PanelHeader, Pill } from '@/components/urm/primitives';
-import { EmptyState, NoPermission, QueryBoundary } from '@/components/urm/states';
+import { AuditTable } from '@/components/urm/audit-table';
+import { Panel, PanelHeader } from '@/components/urm/primitives';
+import { NoPermission, QueryBoundary } from '@/components/urm/states';
 import { useSession } from '@/hooks/use-session';
-import { useLanguage, type Language } from '@/i18n/context';
+import { useLanguage } from '@/i18n/context';
 import { translate, documentLanguage, useText } from '@/i18n/messages';
-import { formatDateTime } from '@/lib/format';
 import { DEFAULT_PAGE_SIZE } from '@/lib/pagination';
 import { canonicalTableSearch, serverTableState } from '@/lib/table-filters';
-import { auditTarget } from '@/lib/audit-target';
-import { auditActionLabel, auditActionOptions } from '@/lib/vocabulary';
-
-function AuditTargetCell({ event }: Readonly<{ event: AuditEvent }>) {
-  const target = auditTarget(event);
-  const className = 'block max-w-64 truncate font-mono text-[11px]';
-  if (target.kind === 'person')
-    return (
-      <Link
-        to="/people/$id"
-        params={{ id: target.id }}
-        hash="person-history"
-        title={target.full}
-        className={`${className} text-primary hover:underline`}
-      >
-        {target.label}
-      </Link>
-    );
-  if (target.kind === 'run')
-    return (
-      <Link
-        to="/runs/$id"
-        params={{ id: target.id }}
-        title={target.full}
-        className={`${className} text-primary hover:underline`}
-      >
-        {target.label}
-      </Link>
-    );
-  if (target.kind === 'process')
-    return (
-      <Link
-        to="/processes/$name"
-        params={{ name: target.name }}
-        title={target.full}
-        className={`${className} text-primary hover:underline`}
-      >
-        {target.label}
-      </Link>
-    );
-  return (
-    <Mono className="basis-56 truncate" title={target.full}>
-      {target.label}
-    </Mono>
-  );
-}
+import { auditActionLabel } from '@/lib/vocabulary';
 
 export const Route = createFileRoute('/audit')({
   validateSearch: (
@@ -101,49 +55,6 @@ export const Route = createFileRoute('/audit')({
   }),
   component: AuditPage,
 });
-
-function buildAuditColumns({
-  t,
-  language,
-}: Readonly<{ t: ReturnType<typeof useText>; language: Language }>): DataColumn<AuditEvent>[] {
-  return [
-    {
-      id: 'time',
-      header: t('columnTime'),
-      required: true,
-      filter: { kind: 'date' },
-      className: 'whitespace-nowrap tabular-nums',
-      cell: (event) => <Mono>{formatDateTime(event.occurred_at)}</Mono>,
-    },
-    {
-      id: 'event',
-      header: t('columnEvent'),
-      filter: { kind: 'select', options: auditActionOptions(language) },
-      cell: (event) => (
-        <span className="text-sm text-foreground">{auditActionLabel(event.action, language)}</span>
-      ),
-    },
-    {
-      id: 'object',
-      header: t('columnObject'),
-      required: true,
-      filter: { kind: 'text' },
-      cell: (event) => <AuditTargetCell event={event} />,
-    },
-    {
-      id: 'actor',
-      header: t('columnActor'),
-      filter: { kind: 'text' },
-      className: 'whitespace-nowrap',
-      cell: (event) =>
-        event.actor ? (
-          <Pill tone="neutral">{event.actor.display_name}</Pill>
-        ) : (
-          <Pill tone="unknown">{t('system')}</Pill>
-        ),
-    },
-  ];
-}
 
 function AuditPage() {
   const t = useText();
@@ -214,8 +125,6 @@ function AuditPage() {
     );
   }
 
-  const columns = buildAuditColumns({ t, language });
-
   return (
     <AppShell
       title={t('auditTitle')}
@@ -284,18 +193,7 @@ function AuditPage() {
               pageSize,
               total: collection.total,
             });
-            return (
-              <DataTable
-                id="audit"
-                label={t('auditEventsTitle')}
-                columns={columns}
-                data={collection.items}
-                rowKey={(event) => event.id}
-                rowLabel={(event) => auditActionLabel(event.action, language)}
-                emptyState={<EmptyState title={t('auditEmptyTitle')} hint={t('auditEmptyHint')} />}
-                {...tableState}
-              />
-            );
+            return <AuditTable collection={collection} tableState={tableState} />;
           }}
         </QueryBoundary>
       </Panel>

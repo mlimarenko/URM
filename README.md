@@ -14,11 +14,11 @@
 </p>
 
 <p align="center">
-  <a href="./apps/api/Cargo.toml"><img src="https://img.shields.io/badge/API-Rust-b84f2b?style=flat-square&amp;logo=rust" alt="Rust API"></a>
-  <a href="./apps/worker/pyproject.toml"><img src="https://img.shields.io/badge/Worker-Python_Temporal-0f9d58?style=flat-square&amp;logo=temporal" alt="Python Temporal worker"></a>
-  <a href="./apps/web/package.json"><img src="https://img.shields.io/badge/Portal-React_TypeScript-3178c6?style=flat-square&amp;logo=react" alt="React and TypeScript"></a>
-  <a href="./deploy/compose/docker-compose.yml"><img src="https://img.shields.io/badge/PostgreSQL-19-4169e1?style=flat-square&amp;logo=postgresql" alt="PostgreSQL"></a>
-  <a href="./docs/en/providers.md"><img src="https://img.shields.io/badge/LDAP-Keycloak-385a92?style=flat-square&amp;logo=keycloak&amp;logoColor=white" alt="LDAP and Keycloak connectors"></a>
+  <a href="./apps/api/Cargo.toml"><img src="https://img.shields.io/badge/API-Rust_1.101.0-b84f2b?style=flat-square&amp;logo=rust" alt="Rust API 1.101.0 (MSRV 1.99)"></a>
+  <a href="./apps/worker/pyproject.toml"><img src="https://img.shields.io/badge/Worker-Python_3.13_%7C_Temporal_1.35.0-0f9d58?style=flat-square&amp;logo=temporal" alt="Python 3.13 Temporal worker (Temporal SDK 1.35.0 locked; server 1.29.3)"></a>
+  <a href="./apps/web/package.json"><img src="https://img.shields.io/badge/Portal-React_19.3.1_%7C_TypeScript_5.9.3-3178c6?style=flat-square&amp;logo=react" alt="React 19.3.1 and TypeScript 5.9.3 portal"></a>
+  <a href="./deploy/compose/docker-compose.yml"><img src="https://img.shields.io/badge/PostgreSQL-19-4169e1?style=flat-square&amp;logo=postgresql" alt="PostgreSQL 19 runtime image"></a>
+  <a href="./docs/en/providers.md"><img src="https://img.shields.io/badge/LDAP-Keycloak_26.7.3-385a92?style=flat-square&amp;logo=keycloak&amp;logoColor=white" alt="LDAP connectors and Keycloak 26.7.3"></a>
 </p>
 
 <p align="center">
@@ -36,7 +36,7 @@
 
 ## Grant access and follow the outcome
 
-Open **People**, select a person and choose **Grant access**. Pick groups from one or more accounts, set a shared expiry and confirm once. URM checks each group separately. **History** shows who granted or revoked access, what changed in the directory and which run handled the request.
+Open **People**, select a person and choose **Grant access**. Pick groups from one or more accounts, optionally set an expiry and confirm once. URM checks each group separately. **History** shows who granted or revoked access, what changed in the directory and which run handled the request.
 
 - Delegate specific accounts and groups without giving operators control of the source. See [access permissions](docs/en/access.md).
 - Use the published onboarding and offboarding processes for Active Directory and Keycloak. Offboarding revokes managed grants across all sources but disables only the selected account. Unmanaged memberships and roles remain intact.
@@ -120,7 +120,7 @@ docker compose --env-file deploy/compose/.env -f deploy/compose/docker-compose.y
 
 ## Provider boundaries
 
-Windows AD account creation requires ADWS and Kerberos. OpenLDAP supports account operations, but group membership is read-only. For Keycloak, enable membership sync and reserve the managed groups for URM. See [provider requirements](docs/en/providers.md) before enabling writes. Keep the synthetic `harness` separate from organizational directories.
+Windows AD account creation requires ADWS and Kerberos. OpenLDAP group membership is read-only by default; writing it requires explicit transactional opt-in (`openldap_transactional_memberships`), `allow_writes`, explicit user and group parent DNs, LDAPS or STARTTLS, RFC 5805 transactions, UUID/CSN assertions, the `memberOf` overlay and readback. Only eligible groups with verified mirrors are writable. For Keycloak, enable membership sync and reserve the managed groups for URM. See [provider requirements](docs/en/providers.md) before enabling writes. Keep the synthetic `harness` separate from organizational directories.
 
 ## Development
 

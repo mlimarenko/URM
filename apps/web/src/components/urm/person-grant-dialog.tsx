@@ -1,9 +1,8 @@
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { api, ApiError, type Account, type DirectoryGroup, type PersonDetail } from '@/api';
+import { api, type Account, type DirectoryGroup, type PersonDetail } from '@/api';
 import { DateTimePickerField, PickerFeedback } from '@/components/forms/entity-pickers';
-import { launchFormAnswers } from '@/components/forms/launch-form-model';
 import { usePickerList } from '@/components/forms/use-picker-list';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -17,68 +16,27 @@ import {
 import { Input } from '@/components/ui/input';
 import { useSession } from '@/hooks/use-session';
 import { useText, type MessageKey } from '@/i18n/messages';
-import { managementReasonLabel } from '@/lib/access-inventory';
-import { directoryLabel } from '@/lib/directory-label';
+import { canGrantToAccount, managementReasonLabel } from '@/lib/access-inventory';
 import { formatDateTime } from '@/lib/format';
+import {
+  accountLabel,
+  canSelect,
+  choiceKey,
+  groupLabel,
+  submitGrantChoice,
+  type Choice,
+} from './people-grant';
 import { FilterSelect } from './list-controls';
 import { ErrorState, SkeletonRows } from './states';
 
 const processName = 'access-grant';
-interface Choice {
-  account: Account;
-  group: DirectoryGroup;
-}
 interface Result {
   choice: Choice;
+  sent: boolean;
+  until: string | undefined;
   status: MessageKey;
   requestId?: string;
 }
-
-function accountLabel(account: Account) {
-  const login = [account.attributes.login, account.attributes.mail, account.locator_dn].find(
-    (value): value is string => typeof value === 'string' && !!value.trim(),
-  );
-  return `${account.source_name} · ${directoryLabel(login, account.external_id, account.locator_dn)}`;
-}
-
-function choiceKey({ account, group }: Choice) {
-  return `${account.id}:${group.id}`;
-}
-
-function groupLabel(group: DirectoryGroup) {
-  return directoryLabel(group.display_name, group.external_id, group.locator_dn);
-}
-
-function usable(account: Account) {
-  return (
-    account.management_available && !account.absent_since && account.attributes.disabled !== true
-  );
-}
-
-function canSelect({ account, group }: Choice) {
-  return (
-    usable(account) &&
-    account.source_id === group.source_id &&
-    group.management_available &&
-    !account.groups.some(({ id }) => id === group.id)
-  );
-}
-
-async function checkChoice(
-  personId: string,
-  choice: Choice,
-  expiry: string,
-  form: Awaited<ReturnType<typeof api.getRunForm>>,
-) {
-  const ids = { person_id: personId, account_id: choice.account.id, group_id: choice.group.id };
-  const variables = launchFormAnswers({ ...ids, expires_at: expiry }, form.schema);
-  if (!variables || !canSelect(choice)) return null;
-  const check = await api.checkAccessEligibility({ action: 'access.grant', ...ids });
-  if (!check.eligible) return null;
-  const validation = await api.preflightTemplate(processName, variables, form.revision);
-  return validation.valid && !validation.issues.length ? variables : null;
-}
-
 function GroupList({
   account,
   blocked,
@@ -86,7 +44,7 @@ function GroupList({
   toggle,
 }: Readonly<{
   account: Account;
-  blocked: ReadonlySet<string>;
+  blocked: ReadonlyMap<string, MessageKey>;
   selected: Choice[];
   toggle: (item: Choice) => void;
 }>) {
@@ -115,8 +73,8 @@ function GroupList({
         {list.items.map((group) => {
           const choice = { account, group };
           const present = account.groups.some((item) => item.id === group.id);
-          const managed = blocked.has(choiceKey(choice));
-          const allowed = !managed && canSelect(choice);
+          const reason = blocked.get(choiceKey(choice));
+          const allowed = !reason && canSelect(choice);
           return (
             <label
               key={group.id}
@@ -139,13 +97,7 @@ function GroupList({
                   )}
                 {!allowed && (
                   <span className="block text-xs text-muted-foreground">
-                    {t(
-                      managed
-                        ? 'grantAlreadyManaged'
-                        : present
-                          ? 'accessAlreadyPresent'
-                          : managementReasonLabel(group.management_unavailable_reason),
-                    )}
+                    {t(reason ?? groupReasonKey(present, group))}
                   </span>
                 )}
               </span>
@@ -162,6 +114,36 @@ function GroupList({
   );
 }
 
+function groupReasonKey(present: boolean, group: DirectoryGroup): MessageKey {
+  if (present) return 'accessAlreadyPresent';
+  return managementReasonLabel(group.management_unavailable_reason);
+}
+
+type GrantStage =
+  'noAccounts' | 'grantError' | 'loading' | 'formError' | 'formUnavailable' | 'ready';
+
+/** The body shows one settled state: nothing renders before its data is proven. */
+function grantDialogStage(
+  accounts: number,
+  review: boolean,
+  grants: { isError: boolean; isPending: boolean },
+  grantForm: { isPending: boolean; isError: boolean; data: unknown },
+): GrantStage {
+  if (accounts === 0) return 'noAccounts';
+  if (grants.isError && !review) return 'grantError';
+  if (grantForm.isPending || grants.isPending) return 'loading';
+  if (grantForm.isError) return 'formError';
+  if (!grantForm.data) return 'formUnavailable';
+  return 'ready';
+}
+
+/** The dialog title names the step the person is in. */
+function grantDialogTitleKey(submitted: boolean, review: boolean): MessageKey {
+  if (submitted) return 'grantResults';
+  if (review) return 'grantReview';
+  return 'grantAccess';
+}
+
 export function PersonGrantDialog({
   person,
   onClose,
@@ -169,7 +151,7 @@ export function PersonGrantDialog({
   const t = useText();
   const { can } = useSession();
   const client = useQueryClient();
-  const accounts = person.accounts.filter(usable);
+  const accounts = person.accounts.filter(canGrantToAccount);
   const unavailable = new Set(
     person.accounts
       .filter((item) => !item.management_available && item.management_unavailable_reason)
@@ -189,11 +171,13 @@ export function PersonGrantDialog({
     enabled: accounts.length > 0,
     retry: false,
   });
-  const blocked = new Set(
+  const blocked = new Map<string, MessageKey>(
     grants.data
       ?.filter((g) => !g.revoked_at || g.write_in_flight || !!g.remove_error)
-      .map((g) => `${g.account_id}:${g.group_id}`),
+      .map((g) => [`${g.account_id}:${g.group_id}`, 'grantAlreadyManaged'] as const),
   );
+  for (const result of results)
+    if (result.sent) blocked.set(choiceKey(result.choice), result.status);
   const grantForm = useQuery({
     queryKey: ['grant-process', person.id],
     enabled: accounts.length > 0,
@@ -216,44 +200,30 @@ export function PersonGrantDialog({
     );
   };
   const expiry = new Date(deadline);
-  const validDeadline = expiry.getTime() > now && expiry.getTime() <= now + 3650 * 86400000;
+  const validDeadline =
+    !deadline || (expiry.getTime() > now && expiry.getTime() <= now + 3650 * 86400000);
   const submit = useMutation({
     retry: false,
     mutationFn: async () => {
       const form = grantForm.data;
       if (!form || !review || !selected.length || !validDeadline) return;
-      const until = expiry.toISOString();
+      const until = deadline ? expiry.toISOString() : undefined;
       const record = (row: Result) => {
         setResults((rows) => [...rows, row]);
       };
       // Each accepted request is independent. Never replay a POST whose outcome is unknown.
       for (const choice of selected) {
-        let sent = false;
-        try {
-          const current = accounts.find((a) => a.id === choice.account.id);
-          const variables =
-            current &&
-            !blocked.has(choiceKey(choice)) &&
-            (await checkChoice(person.id, { account: current, group: choice.group }, until, form));
-          if (!variables) {
-            record({ choice, status: 'grantNotEligible' });
-            continue;
-          }
-          sent = true;
-          const request = await api.runTemplate(processName, variables, form.revision);
-          record({ choice, status: 'processRequestAccepted', requestId: request.id });
-        } catch (error) {
-          const rejected = error instanceof ApiError && error.status >= 400 && error.status < 500;
-          record({
-            choice,
-            status:
-              sent && !rejected
-                ? 'grantRequestUnknown'
-                : error instanceof ApiError && error.status === 409
-                  ? 'processLaunchConflict'
-                  : 'grantNotSent',
-          });
-        }
+        const current = accounts.find((a) => a.id === choice.account.id);
+        const result =
+          current && !blocked.has(choiceKey(choice))
+            ? await submitGrantChoice(
+                person.id,
+                { account: current, group: choice.group },
+                until,
+                form,
+              )
+            : { sent: false, status: 'grantNotEligible' as const };
+        record({ choice, until, ...result });
       }
     },
     onSettled: () => {
@@ -271,6 +241,22 @@ export function PersonGrantDialog({
   const pending = submit.isPending;
   const reviewing = review && !pending && !submit.isSuccess;
   const edits = !review;
+  const stage = submit.isSuccess
+    ? 'ready'
+    : grantDialogStage(accounts.length, review, grants, grantForm);
+  const rows = submit.isSuccess ? results.map((row) => row.choice) : selected;
+  const unsent = results.filter((row) => !row.sent);
+  const editUnsent = () => {
+    if (!submit.isSuccess || !unsent.length) return;
+    setSelected(unsent.map((row) => row.choice));
+    setAccountId(unsent[0]?.choice.account.id);
+    setResults(results.filter((row) => row.sent));
+    setNow(Date.now);
+    setReview(false);
+    submit.reset();
+    lock.current = false;
+    if (unsent.some((row) => row.status === 'processLaunchConflict')) void grantForm.refetch();
+  };
   return (
     <Dialog
       open
@@ -280,13 +266,11 @@ export function PersonGrantDialog({
     >
       <DialogContent className="min-w-0 grid-cols-[minmax(0,1fr)] sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle>
-            {t(submit.isSuccess ? 'grantResults' : review ? 'grantReview' : 'grantAccess')}
-          </DialogTitle>
+          <DialogTitle>{t(grantDialogTitleKey(submit.isSuccess, review))}</DialogTitle>
           <DialogDescription className="wrap-anywhere">{person.display_name}</DialogDescription>
         </DialogHeader>
-        {accounts.length === 0 ? (
-          unavailable.size ? (
+        {stage === 'noAccounts' &&
+          (unavailable.size > 0 ? (
             <div className="space-y-2 text-sm">
               {[...unavailable].map((reason) => (
                 <p key={reason}>{t(reason)}</p>
@@ -294,16 +278,14 @@ export function PersonGrantDialog({
             </div>
           ) : (
             <p>{t('grantNoAccounts')}</p>
-          )
-        ) : grants.isError && !review ? (
-          <ErrorState error={grants.error} onRetry={grants.refetch} />
-        ) : grantForm.isPending || grants.isPending ? (
-          <SkeletonRows rows={3} />
-        ) : grantForm.isError ? (
+          ))}
+        {stage === 'grantError' && <ErrorState error={grants.error} onRetry={grants.refetch} />}
+        {stage === 'loading' && <SkeletonRows rows={3} />}
+        {stage === 'formError' && (
           <ErrorState error={grantForm.error} onRetry={grantForm.refetch} />
-        ) : !grantForm.data ? (
-          <p role="alert">{t('launchFormUnavailable')}</p>
-        ) : (
+        )}
+        {stage === 'formUnavailable' && <p role="alert">{t('launchFormUnavailable')}</p>}
+        {stage === 'ready' && (
           <>
             {edits && (
               <>
@@ -331,13 +313,13 @@ export function PersonGrantDialog({
                 )}
               </>
             )}
-            {selected.length > 0 && (
+            {rows.length > 0 && (
               <div className="grid min-w-0 gap-2 text-sm">
                 <p className="font-medium">
-                  {t('pickerGroupsSelectedCount', { count: selected.length })}
+                  {t('pickerGroupsSelectedCount', { count: rows.length })}
                 </p>
                 <ul className="divide-y">
-                  {selected.map((choice) => {
+                  {rows.map((choice) => {
                     const result = results.find((r) => choiceKey(r.choice) === choiceKey(choice));
                     return (
                       <li
@@ -361,7 +343,18 @@ export function PersonGrantDialog({
                               )}
                             </details>
                           )}
-                          {result && <p role="status">{t(result.status)}</p>}
+                          {result && (
+                            <>
+                              <output>{t(result.status)}</output>
+                              {submit.isSuccess && result.requestId && (
+                                <p>
+                                  {result.until
+                                    ? t('expiresOn', { date: formatDateTime(result.until) })
+                                    : t('grantIndefiniteOption')}
+                                </p>
+                              )}
+                            </>
+                          )}
                         </div>
                         {edits && (
                           <Button
@@ -382,9 +375,9 @@ export function PersonGrantDialog({
                 {edits ? (
                   <DateTimePickerField
                     name="expires_at"
-                    required
+                    required={false}
                     value={deadline}
-                    label={<span>{t('accessDeadline')}</span>}
+                    label={<span>{t('accessDuration')}</span>}
                     attributes={{
                       'data-form-field': 'expires_at',
                       'aria-label': t('accessDeadline'),
@@ -401,11 +394,17 @@ export function PersonGrantDialog({
                     }
                   />
                 ) : (
-                  <p>{t('expiresOn', { date: formatDateTime(expiry.toISOString()) })}</p>
+                  !submit.isSuccess && (
+                    <p>
+                      {deadline
+                        ? t('expiresOn', { date: formatDateTime(expiry.toISOString()) })
+                        : t('grantIndefiniteOption')}
+                    </p>
+                  )
                 )}
               </div>
             )}
-            {reviewing && (
+            {reviewing && grantForm.data && (
               <p className="text-sm">
                 {t('grantSeparateRequests', { revision: grantForm.data.revision })}
               </p>
@@ -416,7 +415,7 @@ export function PersonGrantDialog({
             <div className="flex flex-wrap justify-end gap-2">
               {edits && (
                 <Button
-                  disabled={!selected.length || !validDeadline}
+                  disabled={!selected.length || !validDeadline || grantForm.isFetching}
                   onClick={() => {
                     setReview(true);
                   }}
@@ -437,7 +436,7 @@ export function PersonGrantDialog({
                   <Button
                     disabled={!validDeadline || grants.isError || grants.isFetching}
                     onClick={() => {
-                      if (expiry.getTime() <= Date.now()) {
+                      if (deadline && expiry.getTime() <= Date.now()) {
                         setNow(Date.now());
                         setReview(false);
                       } else if (!lock.current) {
@@ -455,7 +454,12 @@ export function PersonGrantDialog({
               {pending && <output>{t('launchSubmitting')}</output>}
               {submit.isSuccess && (
                 <>
-                  {can('runs.read') && (
+                  {unsent.length > 0 && (
+                    <Button variant="outline" onClick={editUnsent}>
+                      {t('grantEditUnsent', { count: unsent.length })}
+                    </Button>
+                  )}
+                  {can('runs.read') && results.some((row) => row.sent) && (
                     <Button asChild variant="outline">
                       <Link to="/runs">{t('grantViewRuns')}</Link>
                     </Button>

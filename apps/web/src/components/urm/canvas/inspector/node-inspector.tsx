@@ -424,7 +424,7 @@ export function NodeInspector({
           <p className="truncate text-sm font-medium text-foreground">
             {nodeDisplayLabel(node, language, catalog.options)}
           </p>
-          <p className="truncate font-mono text-[11px] text-muted-foreground">
+          <p className="truncate font-mono text-xs text-muted-foreground">
             {node.id} · {blockTypeLabel(node.type, language)}
           </p>
         </div>

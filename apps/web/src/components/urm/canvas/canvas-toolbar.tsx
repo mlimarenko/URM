@@ -103,10 +103,9 @@ export function CanvasViewModeToggle({
 }: Readonly<{ viewMode: 'diagram' | 'list'; onChange: (mode: 'diagram' | 'list') => void }>) {
   const t = useText();
   return (
-    <div
-      role="group"
+    <fieldset
       aria-label={t('canvasViewDiagram')}
-      className="inline-flex rounded-md border border-border p-0.5"
+      className="m-0 inline-flex min-w-0 rounded-md border border-border p-0.5"
     >
       <Button
         type="button"
@@ -132,7 +131,7 @@ export function CanvasViewModeToggle({
         <List className="size-3.5" aria-hidden="true" />
         {t('canvasViewList')}
       </Button>
-    </div>
+    </fieldset>
   );
 }
 
@@ -228,7 +227,7 @@ export function CanvasToolbar({
       </DropdownMenu>
       <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1 [&>button]:h-auto [&>button]:min-h-8 [&>button]:max-w-full [&>button]:wrap-anywhere [&>button]:whitespace-normal">
         {readOnly ? (
-          <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+          <span className="rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
             {t('canvasReadOnly')}
           </span>
         ) : null}

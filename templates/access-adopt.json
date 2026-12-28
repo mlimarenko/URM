@@ -4,8 +4,8 @@
     "kind": "inline",
     "schema": {
       "type": "object",
-      "title": "Взять доступ под управление",
-      "required": ["person_id", "account_id", "group_id", "expires_at", "accept_management"],
+      "title": "Настроить срок существующего доступа",
+      "required": ["person_id", "account_id", "group_id", "accept_management"],
       "x-urm-order": [
         "person_id",
         "account_id",
@@ -32,11 +32,12 @@
         },
         "expires_at": {
           "type": "string",
-          "title": "Срок доступа"
+          "title": "Срок доступа",
+          "description": "Дата и время в RFC 3339. Оставьте пустым для бессрочного доступа."
         },
         "accept_management": {
           "type": "boolean",
-          "title": "Разрешаю будущий отзыв этого членства"
+          "title": "Разрешаю отзыв доступа при истечении срока или по запросу"
         }
       }
     }
@@ -45,14 +46,14 @@
   "nodes": [
     {
       "id": "adopt_access",
-      "name": "Взять доступ под управление",
+      "name": "Настроить срок существующего доступа",
       "type": "action",
       "action": "access.adopt",
       "inputs": {
         "person_id": "{{ form.person_id }}",
         "account_id": "{{ form.account_id }}",
         "group_id": "{{ form.group_id }}",
-        "expires_at": "{{ form.expires_at }}",
+        "expires_at": "{{ form.expires_at | default(none, true) }}",
         "notice_policy": { "stages": [] },
         "accept_management": "{{ form.accept_management }}"
       }

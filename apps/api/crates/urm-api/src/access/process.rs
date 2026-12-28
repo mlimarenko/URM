@@ -264,6 +264,9 @@ pub(crate) fn validate_policy(body: &Value) -> Result<(), String> {
         let policy = inputs
             .get("notice_policy")
             .ok_or_else(|| "access action requires a complete literal notice_policy".to_owned())?;
+        if action == "access.renew" && policy == "retain" {
+            continue;
+        }
         let policy: GrantNoticePolicy = serde_json::from_value(policy.clone())
             .map_err(|_| "access action requires a complete literal notice_policy".to_owned())?;
         policy.validate().map_err(|_| "access action notice_policy is invalid".to_owned())?;
@@ -461,7 +464,11 @@ pub(crate) fn validate_command_inputs(
     crate::sources::providers::validate_instance(&validator, inputs).map_err(|_| {
         InternalError::InvalidInput("access inputs do not match the pinned schema".to_owned())
     })?;
-    if requires_notice_policy(&proof.action) {
+    if requires_notice_policy(&proof.action)
+        && !(proof.action == "access.renew"
+            && proof.node_inputs["notice_policy"] == "retain"
+            && inputs["notice_policy"] == "retain")
+    {
         let authored: GrantNoticePolicy = serde_json::from_value(
             proof.node_inputs.get("notice_policy").cloned().unwrap_or(Value::Null),
         )
@@ -635,6 +642,11 @@ mod tests {
         let mut expression = body.clone();
         expression["nodes"][0]["inputs"]["notice_policy"] = json!("{{ form.policy }}");
         assert!(validate_policy(&expression).is_err());
+        let mut retain = body.clone();
+        retain["nodes"][0]["inputs"]["notice_policy"] = json!("retain");
+        assert!(validate_policy(&retain).is_err());
+        retain["nodes"][0]["action"] = json!("access.renew");
+        assert!(validate_policy(&retain).is_ok());
         let mut absent = body;
         absent["nodes"][0]["inputs"].as_object_mut().unwrap().remove("notice_policy");
         assert!(validate_policy(&absent).is_err());

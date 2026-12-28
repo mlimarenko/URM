@@ -185,7 +185,7 @@ export function NodeList({
                       onItemKeyDown(event, indexInList);
                     }}
                   >
-                    <span className="w-5 shrink-0 text-right text-[11px] tabular-nums text-muted-foreground">
+                    <span className="w-5 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
                       {indexInList + 1}.
                     </span>
                     <BlockTypeIcon
@@ -199,13 +199,13 @@ export function NodeList({
                       >
                         {nodeDisplayLabel(node, language, catalog)}
                       </span>
-                      <span className="block truncate font-mono text-[10px] text-muted-foreground">
+                      <span className="block truncate font-mono text-xs text-muted-foreground">
                         {node.name ? `${node.id} · ` : ''}
                         {nodeSummary(node, t, language)}
                       </span>
                     </span>
                     {errors > 0 ? (
-                      <span className="shrink-0 text-[11px] text-danger">
+                      <span className="shrink-0 text-xs text-danger">
                         {t('nodeListErrors', { count: errors })}
                       </span>
                     ) : null}
@@ -313,7 +313,7 @@ export function NodeList({
                         <li key={candidate.id}>
                           <button
                             type="button"
-                            className="w-full rounded px-2 py-1 text-left font-mono text-[11px] hover:bg-muted"
+                            className="w-full rounded px-2 py-1 text-left font-mono text-xs hover:bg-muted"
                             onClick={() => {
                               const refusal = connectRefusal(body, node.id, candidate.id);
                               if (refusal !== null) {
@@ -348,7 +348,7 @@ export function NodeList({
                             key={`${String(edgeIndex)}-${edge.to ?? 'null'}`}
                             className="flex items-center gap-1"
                           >
-                            <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+                            <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
                               → {targetLabel}
                               {nonEmpty(edge.when) ? ` · ${edge.when ?? ''}` : ''}
                             </span>
@@ -372,7 +372,7 @@ export function NodeList({
                       })}
                     </ul>
                   ) : (
-                    <p className="text-[11px] text-muted-foreground">{t('nodeListNoOutgoing')}</p>
+                    <p className="text-xs text-muted-foreground">{t('nodeListNoOutgoing')}</p>
                   )}
                 </div>
               </li>

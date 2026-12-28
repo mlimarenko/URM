@@ -278,6 +278,11 @@ fn normalize(action: &str, inputs: &Value) -> Result<Value, InternalError> {
         return Err(invalid());
     }
     if action != "access.revoke" {
+        if action == "access.renew" && inputs["notice_policy"] == "retain" {
+            let at = expiry(inputs, false)?.ok_or_else(invalid)?;
+            normalized["expires_at"] = Value::String(at.format(&Rfc3339).map_err(|_| invalid())?);
+            return Ok(normalized);
+        }
         let policy: GrantNoticePolicy =
             serde_json::from_value(inputs["notice_policy"].clone()).map_err(|_| invalid())?;
         policy.validate().map_err(domain_error)?;
@@ -503,10 +508,15 @@ async fn mutate(
                 person_id,
                 grant_id: uuid(inputs, "grant_id")?,
                 expires_at: expiry(inputs, false)?.ok_or_else(invalid)?,
-                notice_policy: Some(
-                    serde_json::from_value(inputs["notice_policy"].clone())
-                        .map_err(|_| invalid())?,
-                ),
+                // The built-in date-only action retains the policy under the grant lock.
+                notice_policy: if inputs["notice_policy"] == "retain" {
+                    None
+                } else {
+                    Some(
+                        serde_json::from_value(inputs["notice_policy"].clone())
+                            .map_err(|_| invalid())?,
+                    )
+                },
             };
             let result = mutations::renew(tx, proof.actor_id, &input, command)
                 .await

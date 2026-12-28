@@ -182,8 +182,20 @@ test('conditional fields round-trip, stay frozen and submit without hidden secre
   await page.getByRole('button', { name: 'Форма запуска' }).click();
   const editor = page.getByRole('dialog');
   await editor.getByRole('button', { name: 'Настроить поле «Note»' }).click();
-  await expect(editor.getByRole('combobox', { name: 'Видимость' })).toHaveValue('when');
-  await expect(editor.getByRole('combobox', { name: 'Значение', exact: true })).toHaveValue('True');
+  await expect(editor.getByRole('combobox', { name: 'Видимость' })).toHaveText('Показать, если');
+  const literal = editor.getByRole('combobox', { name: 'Значение', exact: true });
+  await expect(literal).toHaveText('True');
+  await literal.scrollIntoViewIfNeeded();
+  await expect(literal).toBeInViewport({ ratio: 1 });
+  expect(
+    await literal.evaluate((element) => {
+      for (let node = element.parentElement; node; node = node.parentElement) {
+        if (node.scrollWidth > node.clientWidth + 1) return false;
+        if (node.getAttribute('role') === 'dialog') break;
+      }
+      return true;
+    }),
+  ).toBe(true);
   await editor.getByRole('button', { name: 'Применить к черновику' }).click();
   const saved = page.waitForResponse(
     (response) =>

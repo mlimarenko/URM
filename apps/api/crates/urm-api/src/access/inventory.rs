@@ -22,10 +22,7 @@
 //! `management_available` is derived server-side per entry from the owning
 //! source's validated config and the provider actions registered in the
 //! manifest (`sources::CapabilityCatalog`); the stale `source.capabilities`
-//! column and any trial write are never consulted. `filters` is that same
-//! entry-level vocabulary handed to the database before the page: the
-//! `management` column filters on `CapabilityCatalog`'s decision resolved over
-//! the bounded source list, never on a second interpretation of it.
+//! column and any trial write are never consulted.
 
 use axum::{
     Json,
@@ -52,8 +49,7 @@ use super::{
 };
 
 /// The views the inventory serves. `all` is the default current projection.
-const ACCESS_VIEWS: [&str; 6] =
-    ["all", "managed", "observed", "approaching", "attention", "history"];
+const ACCESS_VIEWS: [&str; 4] = ["all", "approaching", "attention", "history"];
 const DEFAULT_VIEW: &str = "all";
 /// Upper bound on `q`, in characters after trimming — the same boundary
 /// `people.rs` applies to its search.
@@ -223,18 +219,27 @@ const ACCESS_FILTER_FIELDS: &[Field] = &[
     Field { name: "account", expression: "e.account_label", kind: Kind::Text },
     Field { name: "source", expression: "e.source_id", kind: Kind::Uuid },
     Field { name: "term", expression: "(e.expires_at at time zone 'UTC')::date", kind: Kind::Date },
-    Field { name: "status", expression: ENTRY_STATUS_EXPRESSION, kind: Kind::Enum(ENTRY_STATUSES) },
     Field {
-        name: "management",
-        expression: "case when not e.manageable then 'read_only' \
-            when e.id is not null then 'managed' else 'observed' end",
-        kind: Kind::Enum(&["read_only", "managed", "observed"]),
+        name: "observed",
+        expression: "(e.observed_at at time zone 'UTC')::date",
+        kind: Kind::Date,
     },
+    Field {
+        name: "granted",
+        expression: "(e.granted_at at time zone 'UTC')::date",
+        kind: Kind::Date,
+    },
+    Field {
+        name: "revoked",
+        expression: "(e.revoked_at at time zone 'UTC')::date",
+        kind: Kind::Date,
+    },
+    Field { name: "status", expression: ENTRY_STATUS_EXPRESSION, kind: Kind::Enum(ENTRY_STATUSES) },
 ];
 
 /// Builds one statement over the shared `INVENTORY_CTE`: the fixed predicate
-/// arrives as pre-bound `$1`..`$5` arguments, the column filters are appended
-/// by `Filters::push` (so their placeholders follow at `$6`), and `tail`
+/// arrives as pre-bound `$1`..`$4` arguments, the column filters are appended
+/// by `Filters::push` (so their placeholders follow at `$5`), and `tail`
 /// closes the CTE and adds the projection.
 fn inventory_query(
     arguments: PgArguments,
@@ -251,32 +256,6 @@ fn inventory_query(
     builder
 }
 
-/// Source ids whose validated provider config allows managed membership writes.
-/// This is the same `CapabilityCatalog` decision the page applies per entry;
-/// resolving it once over the bounded source list lets the `management` column
-/// filter before the page exists, without a second interpretation of it.
-async fn resolve_manageable_sources(
-    connection: &mut sqlx::PgConnection,
-    catalog: &CapabilityCatalog,
-) -> Result<Vec<sqlx::types::Uuid>, AccessError> {
-    let rows = sqlx::query("select id, kind, config from source")
-        .fetch_all(&mut *connection)
-        .await
-        .map_err(|error| AccessError::Database(error.to_string()))?;
-    Ok(rows
-        .into_iter()
-        .filter(|row| {
-            catalog
-                .membership_unavailable_reason(
-                    &row.get::<String, _>("kind"),
-                    &row.get::<Value, _>("config"),
-                )
-                .is_none()
-        })
-        .map(|row| row.get::<sqlx::types::Uuid, _>("id"))
-        .collect())
-}
-
 #[utoipa::path(
     get,
     path = "/api/access",
@@ -286,8 +265,8 @@ async fn resolve_manageable_sources(
         ("person_id" = Option<String>, Query, description = "Restrict to one person's UUID"),
         ("source_id" = Option<String>, Query, description = "Restrict to one source's UUID"),
         ("q" = Option<String>, Query, description = "Substring match on person/account/source/group"),
-        ("view" = Option<String>, Query, description = "all (default) | managed | observed | approaching | attention | history"),
-        ("filters" = Option<String>, Query, description = "Column filters as a JSON object keyed by the table's column ids (`access`, `person`, `account`, `source`, `term`, `status`, `management`) with optional `text`, `values`, `from` and `to` members; ANDed with `q`/`view`/`person_id`/`source_id` and applied to `total` as well as the page; at most 8192 bytes. `status` selections are the rendered pill: `write_in_flight`, `added`, `recorded`, `write_failed`, `writing`, `unknown`, `removed`, `nothing_to_remove`, `removal_failed`, `awaiting_removal`, `account_absent`, `observation_unknown`, `unverified`, `present`, `absent`"),
+        ("view" = Option<String>, Query, description = "all (default) | approaching | attention | history"),
+        ("filters" = Option<String>, Query, description = "Column filters as a JSON object keyed by the table's column ids (`access`, `person`, `account`, `source`, `term`, `observed`, `granted`, `revoked`, `status`) with optional `text`, `values`, `from` and `to` members. Date bounds are inclusive UTC calendar days and filter current inventory rows, not historical snapshots; ANDed with `q`/`view`/`person_id`/`source_id` and applied to `total` as well as the page; at most 8192 bytes. `status` selections are the rendered pill: `write_in_flight`, `added`, `recorded`, `write_failed`, `writing`, `unknown`, `removed`, `nothing_to_remove`, `removal_failed`, `awaiting_removal`, `account_absent`, `observation_unknown`, `unverified`, `present`, `absent`"),
         ("limit" = Option<i64>, Query, minimum = 1, maximum = 100, description = "Defaults to 50; the server clamps all values to 1..=100"),
         ("offset" = Option<i64>, Query, minimum = 0, maximum = 10000, description = "Defaults to 0; negative values become 0; values above 10000 are rejected with 400"),
     ),
@@ -346,18 +325,11 @@ pub(crate) async fn list_access_inventory(
         .await
         .map_err(|error| AccessError::Database(error.to_string()))?;
 
-    // The same decision the page derives per entry, resolved once over the
-    // bounded source list so the `management` column can filter before the page
-    // exists. `Guard<AccessRead>` still admits the request and the CTE is
-    // unchanged: this narrows rows, it never widens a permission boundary.
-    let manageable_sources = resolve_manageable_sources(&mut tx, &catalog).await?;
-
     let mut arguments = PgArguments::default();
     arguments.add(person_id).map_err(|error| AccessError::Database(error.to_string()))?;
     arguments.add(source_id).map_err(|error| AccessError::Database(error.to_string()))?;
     arguments.add(search).map_err(|error| AccessError::Database(error.to_string()))?;
     arguments.add(view).map_err(|error| AccessError::Database(error.to_string()))?;
-    arguments.add(manageable_sources).map_err(|error| AccessError::Database(error.to_string()))?;
 
     let mut count_query = inventory_query(arguments.clone(), COUNT_TAIL, &filters);
     let total: i64 = count_query

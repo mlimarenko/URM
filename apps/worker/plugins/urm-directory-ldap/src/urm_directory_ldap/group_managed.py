@@ -11,6 +11,10 @@ proves the provider-assigned immutable identity of the new entry: RFC 4527
 post-read for OpenLDAP, and the WS-Transfer ``ResourceCreated`` GUID for AD.
 AD create without an explicit ADWS endpoint is refused as ``unsupported``
 before the secret; LDAP Add is never used as an identity fallback.
+OpenLDAP ``groupOfNames`` create is enabled only by the explicit
+``openldap_transactional_memberships`` opt-in, uses the explicit configured
+``group_parent_dn``, and starts with only the inert Keycloak placeholder member
+``cn=empty-membership-placeholder`` after proving no principal occupies it.
 
 Update and rename need RFC 4528 in the server's ``supportedControl``; the check
 runs on the bound connection before the target is read, so a server without
@@ -51,6 +55,7 @@ from urm_directory_ldap.adws_create import build_create
 from urm_directory_ldap.adws_transport import AdwsTransport
 from urm_directory_ldap.effect_phase import EffectPhase, run_effect_async
 from urm_directory_ldap.group_ou import (
+    CreateGroupInput,
     CreateOuInput,
     DirectoryError,
     ExpectedEntry,
@@ -62,6 +67,9 @@ from urm_directory_ldap.group_ou import (
     _root,
     rename_entry,
     update_entry,
+)
+from urm_directory_ldap.group_ou import (
+    create_group as create_group_native,
 )
 from urm_directory_ldap.group_ou import (
     create_ou as create_ou_native,
@@ -126,6 +134,7 @@ _REFUSALS: dict[str, ResourceErrorCode] = {
     "not_found_or_ambiguous": "not_found",
     "out_of_scope": "invalid_request",
     "permission_denied": "permission_denied",
+    "placeholder_occupied": "conflict",
     "protected_dn": "permission_denied",
     "protected_object": "permission_denied",
     "stale_entry": "conflict",
@@ -257,11 +266,14 @@ def _create_fields(
         # honest create guarantee, so refuse before any secret or effect.
         raise ResourceError("unsupported")
     if resource_type == "group":
-        # groupOfNames/groupOfUniqueNames need an initial member that only the
-        # access lifecycle may supply; POSIX group mutation stays read-only.
-        if config.dialect != "active_directory":
+        if config.dialect == "active_directory":
+            allowed = {"name", "description", "sam_account_name", "group_type"}
+        elif config.dialect == "openldap" and config.openldap_transactional_memberships:
+            # OpenLDAP groupOfNames creation uses the inert placeholder member;
+            # AD-only identity attributes never belong to an LDAP create.
+            allowed = {"name", "description"}
+        else:
             raise ResourceError("unsupported")
-        allowed = {"name", "description", "sam_account_name", "group_type"}
     else:
         allowed = {"name", "description"}
     if set(values) - allowed or "name" not in values:
@@ -270,7 +282,7 @@ def _create_fields(
     description = _description(values.get("description", []))
     _create_parent(config, resource_type)
     fields = _CreateFields(name=name, description=description)
-    if resource_type == "group":
+    if resource_type == "group" and config.dialect == "active_directory":
         if "sam_account_name" not in values or "group_type" not in values:
             raise ResourceError("invalid_request")
         raw_type = values["group_type"]
@@ -340,6 +352,14 @@ def _group_type(value: object) -> tuple[Literal["global", "domain_local", "unive
 def _create_parent(config: LdapConfig, resource_type: ResourceType) -> str:
     """The configured container for a new object; no organizational default."""
     parent = config.group_parent_dn if resource_type == "group" else config.ou_parent_dn
+    if (
+        resource_type == "group"
+        and config.dialect == "openldap"
+        and config.openldap_transactional_memberships
+        and (parent is None or not parent.strip())
+    ):
+        # Transactional OpenLDAP group create never falls back to base_dn.
+        raise ResourceError("invalid_request")
     parent = parent or config.base_dn
     try:
         if not _inside(parent, config.base_dn):
@@ -592,6 +612,52 @@ def _create_sync(
     )
 
 
+def _create_group_sync(
+    config: LdapConfig,
+    password: str,
+    request: ResourceOperationRequest,
+    fields: _CreateFields,
+    phase: EffectPhase,
+) -> ResourceObject:
+    connection = _connect(config, password)
+    try:
+        _prepare(connection)
+        entry = create_group_native(
+            config,
+            connection,
+            CreateGroupInput(
+                parent_dn=_create_parent(config, "group"),
+                name=fields["name"],
+                description=fields["description"],
+            ),
+            phase=phase,
+        )
+        raw = bytes.fromhex(entry.identity)
+        external = str(UUID(raw.decode("ascii")))
+        if not entry.revision:
+            raise ResourceError("effect_unknown")
+    finally:
+        _unbind(connection)
+    attributes_out: dict[str, Any] = {
+        "id": external,
+        "dn": entry.dn,
+        "name": fields["name"],
+        "description": entry.description,
+        "object_classes": entry.object_classes,
+        "membership_support": "member_dn",
+    }
+    return ResourceObject(
+        ref=ResourceRef(
+            source_id=request.target.ref.source_id,
+            resource_type="group",
+            external_id=external,
+        ),
+        attributes=attributes_out,
+        version=entry.revision,
+        freshness=ResourceFreshness(origin="live", observed_at=datetime.now(UTC)),
+    )
+
+
 def _update_sync(
     config: LdapConfig,
     password: str,
@@ -728,8 +794,13 @@ async def _managed_call[T](call: Callable[[], T]) -> T:
         raise ResourceError("timeout") from None
     except LDAPOperationResult as failure:
         raise _result_error({"result": failure.result}) from None
-    except asyncio.CancelledError:
-        raise ResourceError("effect_unknown") from None
+    except BaseException as failure:
+        # The thread cannot be stopped: a cancellation while the managed write is
+        # in flight keeps the conservative effect_unknown outcome, everything else
+        # keeps propagating unchanged.
+        if isinstance(failure, asyncio.CancelledError):
+            raise ResourceError("effect_unknown") from None
+        raise
 
 
 async def _run_create(
@@ -761,6 +832,10 @@ async def _run_create(
                 resource_type,
                 fields,
                 phase,
+            )
+        if resource_type == "group":
+            return await asyncio.to_thread(
+                _create_group_sync, config, password, request, fields, phase
             )
         return await asyncio.to_thread(_create_sync, config, password, request, fields, phase)
 

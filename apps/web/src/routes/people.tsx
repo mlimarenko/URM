@@ -12,7 +12,7 @@ import { createFileRoute, Link, Outlet, useNavigate, useRouterState } from '@tan
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
-import { Check, Plus, Search, UserPlus, X } from 'lucide-react';
+import { Check, Plus, Search, UserPlus, X, History, KeyRound, ArrowUpRight } from 'lucide-react';
 import {
   api,
   ApiError,
@@ -27,6 +27,7 @@ import { avatarTone, getInitials } from '@/lib/avatar';
 import { AppShell } from '@/components/urm/app-shell';
 import { FilterSelect, ListTabs } from '@/components/urm/list-controls';
 import { DataTable, type DataColumn } from '@/components/urm/data-table';
+import { PeopleBulkGrantDialog } from '@/components/urm/people-bulk-grant-dialog';
 import { RowActionBar } from '@/components/urm/row-actions';
 import { isSourceId } from '@/lib/sourceOptions';
 import { Panel, PanelHeader, Pill, FormActions } from '@/components/urm/primitives';
@@ -313,7 +314,7 @@ export function CreatePersonDialog({
         <span
           id={`create-${name}-error`}
           role="alert"
-          className="mt-1 block text-[11px] text-danger"
+          className="mt-1 block text-xs text-danger"
         >
           {fieldErrors[name]}
         </span>
@@ -468,7 +469,7 @@ function RejectRequestDialog({
             }}
             className="mt-1 text-sm"
           />
-          <span id="reject-reason-hint" className="mt-1 block text-[11px] text-muted-foreground">
+          <span id="reject-reason-hint" className="mt-1 block text-xs text-muted-foreground">
             {t('requestsRejectReasonRequired')}
           </span>
         </label>
@@ -580,6 +581,7 @@ export function PersonRequests({
         label={t('tableRequests')}
         data={requests.data.items}
         rowKey={(request) => request.id}
+        rowLabel={(request) => request.login}
         emptyState={<EmptyState title={t('requestsEmptyTitle')} hint={t('requestsEmptyHint')} />}
         columnFilters={parseTableFilters(filters)}
         onColumnFiltersChange={(next) => {
@@ -789,7 +791,13 @@ function buildRequestColumns({
 
 function buildPeopleColumns({
   t,
-}: Readonly<{ t: ReturnType<typeof useText> }>): DataColumn<PersonSummary>[] {
+  onGrant,
+  history,
+}: Readonly<{
+  t: ReturnType<typeof useText>;
+  onGrant: ((person: PersonSummary) => void) | undefined;
+  history: boolean;
+}>): DataColumn<PersonSummary>[] {
   return [
     {
       id: 'name',
@@ -847,6 +855,50 @@ function buildPeopleColumns({
         ],
       },
       cell: (person) => <PersonStatusPill person={person} t={t} />,
+    },
+    {
+      id: 'actions',
+      header: t('tableActions'),
+      required: true,
+      className: 'w-px whitespace-nowrap text-right',
+      cell: (person) => (
+        <RowActionBar
+          menuLabel={t('entityActions', { name: person.display_name })}
+          inline={[
+            {
+              id: 'open',
+              label: t('personCardTitle'),
+              icon: <ArrowUpRight />,
+              link: <Link to="/people/$id" params={{ id: person.id }} />,
+            },
+            ...(onGrant && !person.retired_at && !person.disabled
+              ? [
+                  {
+                    id: 'grant',
+                    label: t('grantAccess'),
+                    ariaLabel: `${t('grantAccess')}: ${person.display_name}`,
+                    icon: <KeyRound />,
+                    onSelect: () => {
+                      onGrant(person);
+                    },
+                  },
+                ]
+              : []),
+            ...(history
+              ? [
+                  {
+                    id: 'history',
+                    label: t('accessHistory'),
+                    icon: <History />,
+                    link: (
+                      <Link to="/people/$id" params={{ id: person.id }} hash="person-history" />
+                    ),
+                  },
+                ]
+              : []),
+          ]}
+        />
+      ),
     },
   ];
 }
@@ -1054,6 +1106,7 @@ function PeoplePage() {
     setTerm(search.q ?? '');
   }
   const [createOpen, setCreateOpen] = useState(false);
+  const [grantPeople, setGrantPeople] = useState<PersonSummary[] | null>(null);
   const selectSource = (source: string | undefined) => {
     void navigate({ search: { ...search, source, page: undefined } });
   };
@@ -1102,7 +1155,17 @@ function PeoplePage() {
     retry: false,
     placeholderData: keepPreviousData,
   });
-  const columns = buildPeopleColumns({ t });
+  const mayGrant =
+    can('runs.start') && can('access.manage') && can('access.read') && !people.isFetching;
+  const columns = buildPeopleColumns({
+    t,
+    history: can('access.read'),
+    onGrant: mayGrant
+      ? (person) => {
+          setGrantPeople([person]);
+        }
+      : undefined,
+  });
   const clearQuery = () => {
     setTerm('');
     void navigate({ search: { ...search, q: undefined, page: undefined } });
@@ -1132,6 +1195,34 @@ function PeoplePage() {
         label={t('tablePeople')}
         data={people.data.items}
         rowKey={(person) => person.id}
+        rowLabel={(person) => person.display_name}
+        selection={
+          mayGrant
+            ? {
+                scope: JSON.stringify([
+                  view,
+                  page,
+                  pageSize,
+                  search.q,
+                  search.source,
+                  search.status,
+                  filters,
+                ]),
+                eligible: (person) => !person.retired_at && !person.disabled,
+                label: (person) => person.display_name,
+                actions: (rows, clear) => (
+                  <Button
+                    onClick={() => {
+                      setGrantPeople(rows);
+                      clear();
+                    }}
+                  >
+                    {t('grantAccess')}
+                  </Button>
+                ),
+              }
+            : undefined
+        }
         emptyState={<EmptyState title={t('peopleEmptyTitle')} hint={t('peopleEmptyHint')} />}
         {...serverColumnFilters(search, navigate)}
         pagination={{
@@ -1229,6 +1320,14 @@ function PeoplePage() {
           onOpenChange={setCreateOpen}
         />
       ) : null}
+      {grantPeople && (
+        <PeopleBulkGrantDialog
+          people={grantPeople}
+          onClose={() => {
+            setGrantPeople(null);
+          }}
+        />
+      )}
     </AppShell>
   );
 }

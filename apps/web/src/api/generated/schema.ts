@@ -1601,7 +1601,7 @@ export interface Paths {
     /** @description MCP Streamable HTTP is POST-only; GET (SSE) is not offered by this MVP. */
     get: Operations['method_not_allowed'];
     put?: never;
-    /** @description One JSON-RPC 2.0 request: initialize, tools/list or tools/call. A request without `id` is a notification and answers 202. */
+    /** @description One JSON-RPC 2.0 request: initialize, ping, tools/list or tools/call. A request without `id` is a notification and answers 202. */
     post: Operations['rpc'];
     delete?: never;
     options?: never;
@@ -1922,6 +1922,8 @@ export interface Components {
        */
       run_id?: string | null;
       target: string;
+      /** @description Readable target when the caller can read the referenced object. */
+      target_label?: string | null;
     };
     AuthMethods: {
       end_session_endpoint?: string | null;
@@ -2013,6 +2015,7 @@ export interface Components {
       source_id: string;
     };
     Branding: {
+      custom_favicon: boolean;
       custom_logo: boolean;
       dark_foreground: string;
       dark_primary: string;
@@ -2025,10 +2028,15 @@ export interface Components {
     };
     BrandingInput: {
       dark_primary: string;
+      /**
+       * @description Same PNG limits as the logo; sanitized to a thumbnail up to 64 pixels.
+       *     Omit or null keeps the favicon; an empty string clears it.
+       */
+      favicon_base64?: string | null;
       light_primary: string;
       /**
-       * @description PNG only, at most 256 KiB encoded bytes, 1024 per dimension and 1 megapixel.
-       *     Omit to keep the current logo. DELETE resets both colors and images.
+       * @description Base64 PNG, at most 256 KiB decoded, 1024 per dimension and 1 megapixel.
+       *     Omit or null keeps the logo; an empty string clears it.
        */
       logo_base64?: string | null;
     };
@@ -3588,7 +3596,7 @@ interface Operations {
   list_access_inventory: {
     parameters: {
       query?: {
-        /** @description Column filters as a JSON object keyed by the table's column ids (`access`, `person`, `account`, `source`, `term`, `status`, `management`) with optional `text`, `values`, `from` and `to` members; ANDed with `q`/`view`/`person_id`/`source_id` and applied to `total` as well as the page; at most 8192 bytes. `status` selections are the rendered pill: `write_in_flight`, `added`, `recorded`, `write_failed`, `writing`, `unknown`, `removed`, `nothing_to_remove`, `removal_failed`, `awaiting_removal`, `account_absent`, `observation_unknown`, `unverified`, `present`, `absent` */
+        /** @description Column filters as a JSON object keyed by the table's column ids (`access`, `person`, `account`, `source`, `term`, `observed`, `granted`, `revoked`, `status`) with optional `text`, `values`, `from` and `to` members. Date bounds are inclusive UTC calendar days and filter current inventory rows, not historical snapshots; ANDed with `q`/`view`/`person_id`/`source_id` and applied to `total` as well as the page; at most 8192 bytes. `status` selections are the rendered pill: `write_in_flight`, `added`, `recorded`, `write_failed`, `writing`, `unknown`, `removed`, `nothing_to_remove`, `removal_failed`, `awaiting_removal`, `account_absent`, `observation_unknown`, `unverified`, `present`, `absent` */
         filters?: string;
         /** @description Defaults to 50; the server clamps all values to 1..=100 */
         limit?: number;
@@ -3600,7 +3608,7 @@ interface Operations {
         q?: string;
         /** @description Restrict to one source's UUID */
         source_id?: string;
-        /** @description all (default) | managed | observed | approaching | attention | history */
+        /** @description all (default) | approaching | attention | history */
         view?: string;
       };
       header?: never;

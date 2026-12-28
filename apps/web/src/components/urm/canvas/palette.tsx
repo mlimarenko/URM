@@ -1,15 +1,17 @@
 import { useMemo, useState, type DragEvent, type ReactNode } from 'react';
-import { Search, X } from 'lucide-react';
+import { ChevronRight, Search, X } from 'lucide-react';
 import type { ActionDefinition } from '@/api';
 import { DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { PaneHeader } from '@/components/urm/primitives';
+import { ServiceIcon } from '../service-icon';
 import { useLanguage } from '@/i18n/context';
 import { useText } from '@/i18n/messages';
 import { nodeTypeLabel, sourceTypeLabel } from '@/lib/vocabulary';
 import { cn } from '@/lib/utils';
 import { BlockTypeIcon } from './block-types';
+import { CustomActionGuide } from './custom-action-guide';
 import type { ProcessNodeType } from './model/types';
 
 /**
@@ -80,9 +82,87 @@ function providerOf(action: PaletteAction): string {
   return action.provider_kinds[0] ?? action.package;
 }
 
-function actionLabel(action: PaletteAction): string {
-  const description = action.description?.trim() ?? '';
-  return description.length > 0 ? description : action.name;
+function groupLabel(provider: string, language: 'ru' | 'en'): string {
+  if (provider === 'urm-access') return language === 'ru' ? 'Доступы' : 'Access';
+  if (provider === 'urm-resource-operations') return language === 'ru' ? 'Ресурсы' : 'Resources';
+  if (provider.startsWith('mounted.'))
+    return provider.slice('mounted.'.length).replaceAll('_', ' ');
+  return sourceTypeLabel(provider, language);
+}
+
+const ACTION_LABELS: Record<string, [string, string]> = {
+  list_users: ['Список пользователей', 'List users'],
+  list_groups: ['Список групп', 'List groups'],
+  create_user: ['Создать пользователя', 'Create user'],
+  resource_create_user: ['Создать пользователя', 'Create user'],
+  check_user_create: ['Проверить создание пользователя', 'Check user creation'],
+  update_profile: ['Обновить профиль', 'Update profile'],
+  update_profile_observed: ['Обновить профиль с проверкой', 'Update and verify profile'],
+  resource_update_profile: ['Обновить профиль', 'Update profile'],
+  delete_object: ['Удалить объект', 'Delete object'],
+  create_ou: ['Создать подразделение', 'Create organizational unit'],
+  update_ou: ['Обновить подразделение', 'Update organizational unit'],
+  rename_ou: ['Переименовать подразделение', 'Rename organizational unit'],
+  create_group: ['Создать группу', 'Create group'],
+  resource_create_group: ['Создать группу', 'Create group'],
+  update_group: ['Обновить группу', 'Update group'],
+  rename_group: ['Переименовать группу', 'Rename group'],
+  rename_user_managed: ['Переименовать пользователя', 'Rename user'],
+  disable_user_managed: ['Отключить пользователя', 'Disable user'],
+  enable_user_managed: ['Включить пользователя', 'Enable user'],
+  unlock_user_managed: ['Разблокировать пользователя', 'Unlock user'],
+  reset_password_managed: ['Сбросить пароль', 'Reset password'],
+  move_managed: ['Переместить объект', 'Move object'],
+  find_user: ['Найти пользователя', 'Find user'],
+  get_user: ['Получить пользователя', 'Get user'],
+  set_user_enabled: ['Изменить статус пользователя', 'Set user status'],
+  reset_password: ['Сбросить пароль', 'Reset password'],
+  reset_otp: ['Сбросить OTP', 'Reset OTP'],
+  logout_sessions: ['Завершить сеансы', 'End sessions'],
+  unlock_user: ['Разблокировать пользователя', 'Unlock user'],
+  join_group: ['Добавить в группу', 'Join group'],
+  leave_group: ['Удалить из группы', 'Leave group'],
+  grant_realm_role: ['Выдать роль', 'Grant realm role'],
+  revoke_realm_role: ['Отозвать роль', 'Revoke realm role'],
+  list_mailboxes: ['Список почтовых ящиков', 'List mailboxes'],
+  get_mailbox: ['Получить почтовый ящик', 'Get mailbox'],
+  create_mailbox: ['Создать почтовый ящик', 'Create mailbox'],
+  set_password: ['Изменить пароль', 'Set password'],
+  set_enabled: ['Изменить статус', 'Set status'],
+  list_accounts: ['Список учётных записей', 'List accounts'],
+  list_roles: ['Список ролей', 'List roles'],
+  list_bindings: ['Список назначений', 'List bindings'],
+  get_binding: ['Получить назначение', 'Get binding'],
+  grant_role: ['Выдать роль', 'Grant role'],
+  revoke_role: ['Отозвать роль', 'Revoke role'],
+  list_group_members: ['Список участников группы', 'List group members'],
+  get_group_membership: ['Получить членство в группе', 'Get group membership'],
+  grant_group_membership: ['Добавить в группу', 'Grant group membership'],
+  revoke_group_membership: ['Удалить из группы', 'Revoke group membership'],
+  list_team_members: ['Список участников команды', 'List team members'],
+  get_team_membership: ['Получить членство в команде', 'Get team membership'],
+  grant_team_membership: ['Добавить в команду', 'Grant team membership'],
+  revoke_team_membership: ['Удалить из команды', 'Revoke team membership'],
+  list_members: ['Список участников', 'List members'],
+  get_membership: ['Получить членство', 'Get membership'],
+  grant_membership: ['Добавить участника', 'Grant membership'],
+  revoke_membership: ['Удалить участника', 'Revoke membership'],
+  grant: ['Выдать доступ', 'Grant access'],
+  adopt: ['Настроить существующий доступ', 'Configure existing access'],
+  renew: ['Продлить доступ', 'Renew access'],
+  revoke: ['Отозвать доступ', 'Revoke access'],
+  resolve_account: ['Найти учётную запись', 'Resolve account'],
+  send_message: ['Отправить сообщение', 'Send message'],
+  plan: ['Спланировать операцию', 'Plan operation'],
+  execute: ['Выполнить операцию', 'Execute operation'],
+};
+
+function actionLabel(action: PaletteAction, language: string): string {
+  if (action.package.startsWith('mounted.')) return action.name;
+  const name = action.name.split('.').at(-1) ?? action.name;
+  const label = ACTION_LABELS[name];
+  if (label) return label[language === 'ru' ? 0 : 1];
+  return action.description?.trim() || name.replaceAll('_', ' ');
 }
 
 function BlockButton({
@@ -103,8 +183,6 @@ function BlockButton({
   onActivate: () => void;
 }>) {
   const payload = action === undefined ? { kind } : { kind, action };
-  // Catalog descriptions explain the action; its canonical ID remains visible
-  // and searchable, without becoming a second name on the graph node.
   const button = (
     <button
       type="button"
@@ -126,12 +204,7 @@ function BlockButton({
       }}
     >
       <BlockTypeIcon type={kind} className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
-      <span className="flex min-w-0 flex-col gap-1 break-words">
-        <span>{label}</span>
-        {action && action !== label ? (
-          <span className="font-mono text-[11px] text-muted-foreground">{action}</span>
-        ) : null}
-      </span>
+      <span className="min-w-0 break-words">{label}</span>
     </button>
   );
 
@@ -175,7 +248,10 @@ function PaletteBody({
       return (
         action.name.toLowerCase().includes(query) ||
         action.package.toLowerCase().includes(query) ||
-        description.toLowerCase().includes(query)
+        groupLabel(providerOf(action), language).toLowerCase().includes(query) ||
+        description.toLowerCase().includes(query) ||
+        actionLabel(action, language).toLowerCase().includes(query) ||
+        action.provider_kinds.some((provider) => provider.toLowerCase().includes(query))
       );
     });
     const groups = new Map<string, PaletteAction[]>();
@@ -186,7 +262,7 @@ function PaletteBody({
       else list.push(action);
     }
     return [...groups.entries()];
-  }, [catalog.options, query]);
+  }, [catalog.options, query, language]);
 
   const add = (kind: ProcessNodeType, action?: string) => {
     if (readOnly) return;
@@ -196,42 +272,47 @@ function PaletteBody({
   let catalogPanel: ReactNode;
   if (catalog.error) {
     catalogPanel = (
-      <p role="alert" className="px-1 text-[11px] text-danger">
+      <p role="alert" className="px-1 text-xs text-danger">
         {t('paletteCatalogUnavailable')}
       </p>
     );
   } else if (catalog.pending || catalog.options === undefined) {
     catalogPanel = (
-      <output className="block px-1 text-[11px] text-muted-foreground">
+      <output className="block px-1 text-xs text-muted-foreground">
         {t('paletteCatalogLoading')}
       </output>
     );
   } else if (actionGroups.length === 0) {
     catalogPanel = (
-      <p className="px-1 text-[11px] text-muted-foreground">
+      <p className="px-1 text-xs text-muted-foreground">
         {query.length > 0 ? t('paletteSearchEmpty') : t('paletteEmpty')}
       </p>
     );
   } else {
     catalogPanel = actionGroups.map(([provider, actions]) => (
-      <div key={provider} className="space-y-0.5">
-        <p className="px-1 text-[11px] font-medium text-muted-foreground">
-          {sourceTypeLabel(provider, language)}
-        </p>
-        {actions.map((action) => (
-          <BlockButton
-            key={`${action.package}:${action.name}`}
-            kind="action"
-            action={action.name}
-            label={actionLabel(action)}
-            description={action.package}
-            disabled={readOnly}
-            onActivate={() => {
-              add('action', action.name);
-            }}
-          />
-        ))}
-      </div>
+      <details key={`${provider}:${query}`} open={query.length > 0} className="group">
+        <summary className="flex min-h-8 cursor-pointer list-none items-center gap-1 rounded px-1 py-1 text-xs font-medium text-muted-foreground hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring max-sm:min-h-11">
+          <ChevronRight className="size-3.5 shrink-0 group-open:rotate-90" aria-hidden="true" />
+          <ServiceIcon kind={actions[0]!.package} className="size-3.5" />
+          <span className="min-w-0 wrap-anywhere">{groupLabel(provider, language)}</span>
+          <span className="ml-auto tabular-nums">{actions.length}</span>
+        </summary>
+        <div className="pl-3">
+          {actions.map((action) => (
+            <BlockButton
+              key={`${action.package}:${action.name}`}
+              kind="action"
+              action={action.name}
+              label={actionLabel(action, language)}
+              description={action.description ?? action.name}
+              disabled={readOnly}
+              onActivate={() => {
+                add('action', action.name);
+              }}
+            />
+          ))}
+        </div>
+      </details>
     ));
   }
 
@@ -264,7 +345,8 @@ function PaletteBody({
           </button>
         ) : null}
       </div>
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto">
+      {!readOnly ? <CustomActionGuide onAddSet={() => add('set')} /> : null}
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain" tabIndex={0}>
         {structural.length > 0 ? (
           <section aria-label={t('paletteGroupStructure')} className="space-y-0.5">
             <h3 className="px-1 text-xs font-medium text-muted-foreground">
@@ -315,7 +397,7 @@ export function BlockPalette({
         className={cn('flex max-h-[80dvh] w-full max-w-md flex-col gap-3', className)}
       >
         <DialogTitle>{t('paletteBlocksTitle')}</DialogTitle>
-        <p id={DIALOG_DESCRIPTION_ID} className="text-[11px] text-muted-foreground">
+        <p id={DIALOG_DESCRIPTION_ID} className="text-xs text-muted-foreground">
           {t('paletteDialogHint')}
         </p>
         {body}
@@ -326,7 +408,10 @@ export function BlockPalette({
   return (
     <aside
       aria-label={t('paletteBlocksTitle')}
-      className={cn('flex w-56 shrink-0 flex-col border-r border-border bg-card', className)}
+      className={cn(
+        'flex h-full min-h-0 w-56 shrink-0 flex-col border-r border-border bg-card',
+        className,
+      )}
     >
       <PaneHeader title={t('paletteBlocksTitle')} actions={headerAction} />
       <div className="flex min-h-0 flex-1 flex-col p-3">{body}</div>

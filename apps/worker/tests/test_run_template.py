@@ -2067,7 +2067,7 @@ def test_catalog_actions_are_registered() -> None:
     )
 
 
-#: Полные наборы значений срочных форм запуска — без ``expires_at``.
+#: Полные наборы значений форм запуска — без ``expires_at``.
 _STOCK_TIME_BOUND_VARIABLES: dict[str, dict[str, Any]] = {
     "access-grant": {
         "person_id": _CATALOG_FORM["person_id"],
@@ -2105,14 +2105,8 @@ _STOCK_TIME_BOUND_VARIABLES: dict[str, dict[str, Any]] = {
 
 
 @pytest.mark.parametrize("name", sorted(_STOCK_TIME_BOUND_VARIABLES))
-def test_stock_grant_intake_rejects_omitted_expiry(name: str) -> None:
-    """Заявка без срока отвергается гейтом запуска, а не падает в узле.
-
-    Формы требуют ``expires_at``: без него ``validate_launch_variables``
-    завершает заявку отказом, и узлу не остаётся неопределённого поля.
-    Конечный срок тот же гейт пропускает без подстановок; фактическое действие
-    доказывает ``test_catalog_templates_execute_through_the_interpreter``.
-    """
+def test_stock_grant_intake_expiry(name: str) -> None:
+    """A missing term must produce a native null, not an empty date string."""
     graph = load_template(name)
     manifest = manifest_from_registered(graph)
     variables = _STOCK_TIME_BOUND_VARIABLES[name]
@@ -2126,8 +2120,20 @@ def test_stock_grant_intake_rejects_omitted_expiry(name: str) -> None:
         execution_manifest=manifest,
     )
 
-    with pytest.raises(template_activities.SnapshotUnavailableError):
-        template_activities.validate_launch_variables(request, graph)
+    form = template_activities.validate_launch_variables(request, graph)
+    terms = [
+        node["inputs"]["expires_at"]
+        for node in request.body["nodes"]
+        if node.get("action") in {"access.grant", "access.adopt"}
+    ]
+    assert terms
+    engine = ExpressionEngine(salt=name)
+    for term in terms:
+        assert engine.render(term, {"form": form}) is None
+        assert engine.render(term, {"form": {**form, "expires_at": ""}}) is None
+    if name == "access-adopt":
+        consent = request.body["nodes"][0]["inputs"]["accept_management"]
+        assert engine.render(consent, {"form": form}) is True
 
     accepted = TemplateRunRequest(
         id=f"run-{name}-finite",
@@ -2140,6 +2146,8 @@ def test_stock_grant_intake_rejects_omitted_expiry(name: str) -> None:
     )
     resolved = template_activities.validate_launch_variables(accepted, graph)
     assert resolved["expires_at"] == _CATALOG_FORM["expires_at"]
+    for term in terms:
+        assert engine.render(term, {"form": resolved}) == resolved["expires_at"]
 
 
 #: Узлы действий Keycloak при подтверждённой форме и ``operation=grant``,
@@ -3057,7 +3065,6 @@ def test_keycloak_onboarding_catalog_binding() -> None:
         "first_name",
         "last_name",
         "group_id",
-        "expires_at",
     ]
     properties = graph.launch_form.schema_["properties"]
     assert properties["source"]["x-urm-source-kind"] == "idp.keycloak"

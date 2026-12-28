@@ -154,7 +154,7 @@ class RenewInputs(_StrictModel):
     person_id: UUID
     grant_id: UUID
     expires_at: str = Field(strict=True)
-    notice_policy: GrantNoticePolicy
+    notice_policy: GrantNoticePolicy | Literal["retain"]
 
     @field_validator("expires_at")
     @classmethod

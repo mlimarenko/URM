@@ -490,6 +490,48 @@ function ProcessesPage() {
                 label={title}
                 data={filtered}
                 rowKey={(template) => template.name}
+                rowLabel={(template) => template.display_title || template.name}
+                selection={
+                  canPublish
+                    ? {
+                        scope: JSON.stringify([search, showHidden]),
+                        eligible: (template) => template.is_system,
+                        label: (template) => t('resourceSelect', { name: template.display_title }),
+                        actions: (selected, clear) => (
+                          <>
+                            {[false, true].map((restore) => (
+                              <Button
+                                key={String(restore)}
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                disabled={
+                                  !selected.some((item) => hiddenNames.has(item.name) === restore)
+                                }
+                                onClick={() => {
+                                  setHiddenNames((previous) => {
+                                    const next = new Set(previous);
+                                    for (const item of selected) {
+                                      if (restore) next.delete(item.name);
+                                      else next.add(item.name);
+                                    }
+                                    writeHiddenTemplates(next);
+                                    return next;
+                                  });
+                                  clear();
+                                  toast.success(
+                                    t(restore ? 'processesRestoreAction' : 'processesHideAction'),
+                                  );
+                                }}
+                              >
+                                {t(restore ? 'processesRestoreAction' : 'processesHideAction')}
+                              </Button>
+                            ))}
+                          </>
+                        ),
+                      }
+                    : undefined
+                }
                 columns={buildTemplateColumns({
                   t,
                   hiddenNames,

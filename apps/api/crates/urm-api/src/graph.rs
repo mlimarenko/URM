@@ -3052,7 +3052,7 @@ fn check_action_inputs(
             && (value.is_object()
                 || value.is_array()
                 || value.is_null()
-                || nullable_closed_object(schema, resolve_ref(schema, property)).is_some())
+                || closed_object_or_literal(schema, resolve_ref(schema, property)).is_some())
             && !structured_input_matches(schema, property, value, 0)
         {
             violations.push(violation_input(id, index, field));
@@ -3193,7 +3193,7 @@ fn scalar_union_matches(root: &Value, schema: &Value, value: &Value) -> bool {
 fn object_binding_schema(root: &Value, schema: &Value) -> bool {
     let schema = resolve_ref(root, schema);
     schema_kind(schema) == Some("object")
-        || nullable_closed_object(root, schema).is_some()
+        || closed_object_or_literal(root, schema).is_some()
         || tagged_object_branches(root, schema).is_some()
         || schema.get("anyOf").and_then(Value::as_array).is_some_and(|branches| {
             branches
@@ -3411,7 +3411,7 @@ fn union_secrecy(root: &Value, property: &Value, union: &Value, depth: usize) ->
     if branches.is_empty() {
         return None;
     }
-    if let Some((object, null)) = nullable_closed_object(root, property) {
+    if let Some((object, null)) = closed_object_or_literal(root, property) {
         return Some(
             schema_secrecy(root, object, depth + 1)? || schema_secrecy(root, null, depth + 1)?,
         );
@@ -3445,9 +3445,8 @@ fn union_secrecy(root: &Value, property: &Value, union: &Value, depth: usize) ->
     })
 }
 
-/// A single closed object and null need no discriminator; all other object
-/// unions retain the tagged-variant requirement.
-fn nullable_closed_object<'a>(
+/// A closed object and a single scalar literal have disjoint JSON types.
+fn closed_object_or_literal<'a>(
     root: &'a Value,
     schema: &'a Value,
 ) -> Option<(&'a Value, &'a Value)> {
@@ -3473,7 +3472,9 @@ fn nullable_closed_object<'a>(
             && ["anyOf", "oneOf", "patternProperties"]
                 .iter()
                 .all(|key| resolved_object.get(*key).is_none())
-            && schema_kind(resolved_null) == Some("null")
+            && (schema_kind(resolved_null) == Some("null")
+                || (schema_kind(resolved_null) == Some("string")
+                    && resolved_null.get("const").is_some_and(Value::is_string)))
             && ["anyOf", "oneOf"].iter().all(|key| resolved_null.get(*key).is_none())
         {
             return Some((object, null));
@@ -3560,9 +3561,12 @@ pub(crate) fn schema_for_value<'a>(
 ) -> Option<&'a Value> {
     schema_secrecy(root, schema, 0)?;
     let schema = resolve_ref(root, schema);
-    if let Some((object, null)) = nullable_closed_object(root, schema) {
-        return if value.is_null() {
-            Some(resolve_ref(root, null))
+    if let Some((object, null)) = closed_object_or_literal(root, schema) {
+        let literal = resolve_ref(root, null);
+        return if (value.is_null() && schema_kind(literal) == Some("null"))
+            || literal.get("const") == Some(value)
+        {
+            Some(literal)
         } else if value.is_object() {
             Some(resolve_ref(root, object))
         } else {
@@ -4960,6 +4964,21 @@ mod tests {
                 .iter()
                 .any(|v| v.code == super::INPUT_TYPE)
         );
+    }
+
+    #[test]
+    fn closed_object_or_literal_classifies_both_branches_without_accepting_other_strings() {
+        let mut schema = json!({"type":"object","properties":{"policy":{"anyOf":[{"$ref":"#/$defs/Policy"},{"type":"string","const":"retain"}]}},"$defs":{"Policy":{"type":"object","additionalProperties":false,"required":["stages"],"properties":{"stages":{"type":"array","items":{"type":"string"}}}}}});
+        let check = |root: &Value, value: Value| {
+            let body = action_body("test.action", &json!({"policy":value}));
+            validate_with_catalog(&body, &catalog(&[("test.action", root.clone())], &[])).is_ok()
+        };
+        assert!(check(&schema, json!("retain")));
+        assert!(check(&schema, json!({"stages":[]})));
+        assert!(!check(&schema, json!("other")));
+        assert!(!check(&schema, json!(null)));
+        schema["$defs"]["Policy"]["properties"]["stages"]["items"]["writeOnly"] = json!(true);
+        assert!(!check(&schema, json!("retain")));
     }
 
     #[test]

@@ -31,7 +31,6 @@
         "create_mailbox",
         "initial_password",
         "group_id",
-        "expires_at",
         "mail_source",
         "notify_source"
       ],
@@ -229,7 +228,7 @@
         "person_id": "{{ steps.resolve_account.output.person_id }}",
         "account_id": "{{ steps.resolve_account.output.account_id }}",
         "group_id": "{{ form.group_id }}",
-        "expires_at": "{{ form.expires_at }}",
+        "expires_at": "{{ form.expires_at | default(none, true) }}",
         "notice_policy": { "stages": [] }
       },
       "on_fail": "fail"

@@ -9,6 +9,7 @@ import { Panel, Pill, type Tone } from '@/components/urm/primitives';
 import { GrantNoticeSummary } from '@/components/urm/grant-notice-policy';
 import { PersonHistory } from '@/components/urm/person-history';
 import { Button } from '@/components/ui/button';
+import { INACTIVITY_DAYS, useInactiveAccounts } from '@/hooks/use-inactive-accounts';
 import { useSession } from '@/hooks/use-session';
 import { formatDateTime, formatNumber, formatRelativeDays } from '@/lib/format';
 import { directoryState, runStatusLabel, workflowTypeLabel } from '@/lib/vocabulary';
@@ -70,7 +71,9 @@ function riskHeadline(
     case 'grant-approaching':
       return (
         personName ??
-        (risk.grant ? directoryLabel(null, risk.grant.group_external_id) : t('unknown'))
+        (risk.grant
+          ? directoryLabel(null, risk.grant.group_locator_dn ?? risk.grant.group_external_id)
+          : t('unknown'))
       );
     case 'dead-accounts':
       return t('riskDeadTitle');
@@ -85,7 +88,7 @@ function riskHeadline(
 
 function riskDetail(risk: PrimaryRisk, t: ReturnType<typeof useText>): string {
   const where = risk.grant
-    ? `${directoryLabel(null, risk.grant.group_external_id)} · ${risk.grant.source_name}`
+    ? `${directoryLabel(null, risk.grant.group_locator_dn ?? risk.grant.group_external_id)} · ${risk.grant.source_name}`
     : '—';
   switch (risk.kind) {
     case 'grant-overdue':
@@ -93,7 +96,7 @@ function riskDetail(risk: PrimaryRisk, t: ReturnType<typeof useText>): string {
     case 'grant-approaching':
       return [t('riskGrantApproaching'), where].join(' · ');
     case 'dead-accounts':
-      return t('riskDeadDetail', { count: formatNumber(risk.count ?? 0) });
+      return t('riskDeadDetail', { days: INACTIVITY_DAYS, count: formatNumber(risk.count ?? 0) });
     case 'failed-runs':
       return risk.runs?.scope === 'page'
         ? t('riskFailuresDetailPage', {
@@ -205,7 +208,8 @@ const RISK_ACTION_CLASS = 'h-auto min-h-9 max-w-full whitespace-normal text-cent
 
 function RiskAction({ risk }: Readonly<{ risk: PrimaryRisk }>) {
   const t = useText();
-  if (risk.grant)
+  const { can } = useSession();
+  if (risk.grant && can('people.read') && can('access.read'))
     return (
       <Button className={RISK_ACTION_CLASS} asChild>
         <Link to="/people/$id" params={{ id: risk.grant.person_id }}>
@@ -328,11 +332,7 @@ function DashboardPage() {
   const canReadRuns = can('runs.read');
   const canReadPeople = can('people.read');
 
-  const deadAccounts = useQuery({
-    queryKey: ['reports', 'dead-accounts', { days: 90 }],
-    queryFn: () => api.reportDeadAccounts({ days: 90 }),
-    enabled: canReadAudit,
-  });
+  const deadAccounts = useInactiveAccounts(canReadAudit);
   const approaching = useQuery({
     queryKey: ['reports', 'access-grants', 'approaching'],
     queryFn: () => api.reportAccessGrants({ state: 'approaching' }),
@@ -424,28 +424,36 @@ function DashboardPage() {
       <section className="grid gap-4 lg:grid-cols-12">
         <RiskCard risk={risk} personName={spotlightPerson.data?.display_name} />
 
-        <div className="grid grid-cols-2 gap-4 lg:col-span-4 lg:grid-cols-1">
+        <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2 lg:col-span-4 lg:grid-cols-1">
           <MetricTile label={t('deadAccounts')} value={deadValue}>
-            {(body) => (
-              <Link to="/reports" className={TILE_CLASS}>
-                {body}
-              </Link>
-            )}
+            {(body) =>
+              canReadAudit ? (
+                <Link to="/reports" search={{ report: 'inactive' }} className={TILE_CLASS}>
+                  {body}
+                </Link>
+              ) : (
+                <div className={TILE_CLASS}>{body}</div>
+              )
+            }
           </MetricTile>
           <MetricTile
             label={failuresLabel}
             value={failuresKnown ? formatNumber(failureWindow.count) : t('unknown')}
           >
-            {(body) => (
-              <Link to="/runs" search={{ status: 'failed' }} className={TILE_CLASS}>
-                {body}
-              </Link>
-            )}
+            {(body) =>
+              canReadRuns ? (
+                <Link to="/runs" search={{ status: 'failed' }} className={TILE_CLASS}>
+                  {body}
+                </Link>
+              ) : (
+                <div className={TILE_CLASS}>{body}</div>
+              )
+            }
           </MetricTile>
         </div>
       </section>
 
-      {riskGrant?.person_id && canReadAccess && canReadAudit ? (
+      {riskGrant?.person_id && canReadAccess && canReadAudit && canReadPeople ? (
         <PersonHistory
           personId={riskGrant.person_id}
           personName={spotlightPerson.data?.display_name}
@@ -455,9 +463,11 @@ function DashboardPage() {
       <section className="overflow-hidden rounded-lg border border-border bg-card">
         <div className="flex items-center justify-between border-b border-border px-5 py-3">
           <h2 className="text-sm font-semibold text-foreground">{t('recentEvents')}</h2>
-          <Link to="/runs" className="text-xs text-primary hover:underline">
-            {t('allRuns')}
-          </Link>
+          {canReadRuns && (
+            <Link to="/runs" className="text-xs text-primary hover:underline">
+              {t('allRuns')}
+            </Link>
+          )}
         </div>
         <RecentActivity
           canRead={canReadRuns}

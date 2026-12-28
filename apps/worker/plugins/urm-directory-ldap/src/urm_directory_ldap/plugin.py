@@ -38,7 +38,7 @@ import re
 import ssl
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal, NamedTuple, Protocol, TypedDict
+from typing import Any, Literal, NamedTuple, Protocol, Self, TypedDict
 
 import ldap3
 from ldap3.utils.conv import escape_filter_chars
@@ -50,6 +50,7 @@ from pydantic import (
     ValidationError,
     ValidationInfo,
     field_validator,
+    model_validator,
 )
 
 from urm_directory_ldap.effect_phase import EffectPhase, run_effect_async
@@ -205,6 +206,10 @@ _ACCOUNT_METRIC_ATTRIBUTES = (
 #: `memberUid`) — две формы одной сущности «группа», объединяются одним
 #: поиском, а не ветвлением по диалекту.
 _OPENLDAP_GROUP_OBJECT_CLASSES = ("groupOfNames", "posixGroup")
+
+#: Дополнительный класс OpenLDAP, разрешающий двойной членство-набор:
+#: ``member`` (DN) и ``memberUid`` (uid) в одной группе ``posixGroup``.
+_EXTENSIBLE_OBJECT_CLASS = "extensibleObject"
 
 #: Поддержка управления членством по наблюдаемому объектному классу группы.
 #: Типизированное значение провенанса: UI/API не угадывают по имени группы.
@@ -428,8 +433,20 @@ class LdapConfig(BaseModel):
         title="Разрешить запись в каталог",
         description=(
             "Разрешить создание и изменение учетных записей. Изменение членства в группах "
-            "доступно только в Active Directory с GUID-адресацией; OpenLDAP остается только "
-            "для чтения членств, поскольку DN не связан с UUID участника атомарно."
+            "доступно только в Active Directory с GUID-адресацией; OpenLDAP требует "
+            "отдельного opt-in openldap_transactional_memberships и остается только для "
+            "чтения членств по умолчанию."
+        ),
+    )
+    openldap_transactional_memberships: bool = Field(
+        default=False,
+        strict=True,
+        title="Транзакционное управление членством OpenLDAP",
+        description=(
+            "Разрешить управление членством OpenLDAP только для двойных групп "
+            "posixGroup+extensibleObject с согласованными member и memberUid. "
+            "Требует OpenLDAP, LDAPS или StartTLS, allow_writes и явные "
+            "user_parent_dn и group_parent_dn."
         ),
     )
     allow_observed_writes: bool = Field(
@@ -516,6 +533,22 @@ class LdapConfig(BaseModel):
         if not _ADWS_SERVICE.fullmatch(value):
             raise ValueError("adws_service: ожидается сервисный label в нижнем регистре")
         return value
+
+    @model_validator(mode="after")
+    def _openldap_transactional_memberships_require_safe_config(self) -> Self:
+        if not self.openldap_transactional_memberships:
+            return self
+        if self.dialect != "openldap":
+            raise ValueError("openldap_transactional_memberships is supported only for OpenLDAP")
+        if self.mode not in ("ldaps", "starttls"):
+            raise ValueError("openldap_transactional_memberships requires LDAPS or StartTLS")
+        if not self.allow_writes:
+            raise ValueError("openldap_transactional_memberships requires allow_writes")
+        if self.user_parent_dn is None or not self.user_parent_dn.strip():
+            raise ValueError("openldap_transactional_memberships requires explicit user_parent_dn")
+        if self.group_parent_dn is None or not self.group_parent_dn.strip():
+            raise ValueError("openldap_transactional_memberships requires explicit group_parent_dn")
+        return self
 
     @property
     def dialect_attributes(self) -> DialectAttributes:
@@ -1112,30 +1145,81 @@ def _classify_group_object_classes(entry: dict[str, list[str]]) -> list[str]:
 
     Класс группы — единственное доказательство поддержки управления: наличие
     атрибута ``member`` у ``posixGroup`` (живой каталог) НЕ делает его
-    DN-управляемым.
+    DN-управляемым. ``extensibleObject`` сохраняется рядом с классами группы:
+    без него ``posixGroup`` не допускает ``member`` и не может быть двойной
+    моделью ``member`` + ``memberUid``.
     """
     present = {value.casefold() for value in _entry_values(entry, "objectClass")}
     return [
-        name for name in ("group", *_OPENLDAP_GROUP_OBJECT_CLASSES) if name.casefold() in present
+        name
+        for name in ("group", *_OPENLDAP_GROUP_OBJECT_CLASSES, _EXTENSIBLE_OBJECT_CLASS)
+        if name.casefold() in present
     ]
+
+
+def _transactional_openldap_membership_support(
+    object_classes: list[str],
+    *,
+    identities_agree: bool | None,
+    member_forms: tuple[bool, bool],
+) -> GroupMembershipSupport:
+    has_group_of_names = any(name.casefold() == "groupofnames" for name in object_classes)
+    has_posix_group = any(name.casefold() == "posixgroup" for name in object_classes)
+    has_extensible = any(
+        name.casefold() == _EXTENSIBLE_OBJECT_CLASS.casefold() for name in object_classes
+    )
+    has_member_dns, has_member_uids = member_forms
+    if has_group_of_names:
+        if has_posix_group:
+            return "mixed"
+        # Зеркало memberUid у groupOfNames тоже обязано сходиться с member,
+        # иначе группа не должна выглядеть записываемой.
+        mirror_mismatch = has_member_uids and identities_agree is not True
+        return "mixed" if mirror_mismatch else "member_dn"
+    if not has_posix_group:
+        return "unsupported"
+    if not has_extensible:
+        return "posix_member_uid"
+    if identities_agree is True:
+        return "member_dn"
+    return "mixed" if has_member_dns else "posix_member_uid"
 
 
 def _group_membership_support(
     object_classes: list[str],
     *,
     dialect: str,
+    transactional: bool = False,
+    identities_agree: bool | None = None,
+    member_forms: tuple[bool, bool] = (False, False),
 ) -> GroupMembershipSupport:
     """Поддержка управления членством по наблюдаемому классу группы.
 
-    AD `group` — `member_dn`. OpenLDAP: только `groupOfNames` — `member_dn`
-    (DN-запись `member`); только `posixGroup` — `posix_member_uid` (READONLY,
-    `memberUid` uid-значением, запись не поддержана); оба класса — `mixed`
-    (консервативно readonly); класс не распознан — `unsupported`.
+    AD `group` — `member_dn`. OpenLDAP по умолчанию: только `groupOfNames` —
+    `member_dn` (DN-запись `member`); только `posixGroup` — `posix_member_uid`
+    (READONLY, `memberUid` uid-значением, запись не поддержана); оба класса —
+    `mixed` (консервативно readonly); класс не распознан — `unsupported`.
+
+    В явно включённом транзакционном режиме OpenLDAP `member_dn` получает
+    только двойная модель: `posixGroup` + `extensibleObject` без
+    `groupOfNames`, где `member` (DN) и `memberUid` (uid) согласованы для
+    всех учёток среза. Зеркало `groupOfNames` с `memberUid` и несогласованная
+    двойная группа остаются `mixed`, чистая POSIX-группа — `posix_member_uid`.
     """
     if dialect == "active_directory":
-        if "group" in object_classes and "posixGroup" in object_classes:
-            return "mixed"
-        return "member_dn" if "group" in object_classes else "unsupported"
+        return (
+            "unsupported"
+            if "group" not in object_classes
+            else "mixed"
+            if "posixGroup" in object_classes
+            else "member_dn"
+        )
+    if transactional:
+        return _transactional_openldap_membership_support(
+            object_classes,
+            identities_agree=identities_agree,
+            member_forms=member_forms,
+        )
     has_group_of_names = any(name.casefold() == "groupofnames" for name in object_classes)
     has_posix_group = any(name.casefold() == "posixgroup" for name in object_classes)
     if has_group_of_names and has_posix_group:
@@ -1275,6 +1359,41 @@ def _posix_group_members(
     ]
 
 
+def _group_identities_agree(
+    entry: dict[str, list[str]],
+    *,
+    user_dns: Mapping[str, str],
+    users: Sequence[LdapUserEntry],
+) -> bool:
+    """Согласованы ли DN (`member`) и uid (`memberUid`) для учёток среза.
+
+    Сравниваются только учётки, попавшие в срез: неизвестные/вне области
+    значения не доказывают и не опровергают двойную модель. Неоднозначный
+    логин в срезе не разрешается и считается несогласованным.
+    """
+    canonical_by_dn: dict[str, str] = {}
+    logins: set[str] = set()
+    for user in users:
+        canonical_by_dn[user.dn.casefold()] = user.dn.casefold()
+        logins.add(user.login)
+    dn_identities = {
+        canonical_by_dn[member_dn.casefold()]
+        for member_dn in _group_member_dns(entry)
+        if member_dn.casefold() in canonical_by_dn
+    }
+    uid_identities: set[str] = set()
+    for uid in _group_posix_member_uids(entry):
+        dn = user_dns.get(uid)
+        if dn is None:
+            if uid in logins:
+                return False
+            continue
+        canonical = canonical_by_dn.get(dn.casefold())
+        if canonical is not None:
+            uid_identities.add(canonical)
+    return dn_identities == uid_identities
+
+
 def _observed_group_member_dns(
     entry: dict[str, list[str]],
     posix_members: list[LdapPosixMember],
@@ -1289,21 +1408,26 @@ def _observed_group_member_dns(
     return member_dns
 
 
-def _parse_group_entries(
+def _parse_group_entries(  # noqa: PLR0913 — снимок и режим модели задают контекст
     raw: list[tuple[str, dict[str, list[str]]]],
     *,
     dialect: str,
     user_dns: dict[str, str],
     primary_gids: dict[str, set[str]],
+    transactional: bool = False,
+    users: Sequence[LdapUserEntry] = (),
 ) -> tuple[list[LdapGroupEntry], int]:
     """Проецировать классы, DN-членства и POSIX provenance из полного снимка.
 
     Неизвестный или неоднозначный uid остаётся неразрешённым; primary membership
-    определяется уникальным GID независимо от supplemental memberUid.
+    определяется уникальным GID независимо от supplemental memberUid. В
+    транзакционном режиме OpenLDAP двойная модель требует согласия `member` и
+    `memberUid` для учёток среза.
     """
     entries: list[LdapGroupEntry] = []
     malformed = 0
     gid_counts = _posix_gid_counts(raw)
+    transactional_openldap = transactional and dialect == "openldap"
     for dn, entry in raw:
         external_id = entry["_external_id"][0]
         name = _optional(entry.get("cn"))
@@ -1318,13 +1442,27 @@ def _parse_group_entries(
             primary_gids=primary_gids,
             gid_counts=gid_counts,
         )
+        identities_agree = (
+            _group_identities_agree(entry, user_dns=user_dns, users=users)
+            if transactional_openldap
+            else None
+        )
         entries.append(
             LdapGroupEntry(
                 external_id=external_id,
                 dn=dn,
                 name=name,
                 object_classes=object_classes,
-                membership_support=_group_membership_support(object_classes, dialect=dialect),
+                membership_support=_group_membership_support(
+                    object_classes,
+                    dialect=dialect,
+                    transactional=transactional_openldap,
+                    identities_agree=identities_agree,
+                    member_forms=(
+                        bool(_group_member_dns(entry)),
+                        bool(_group_posix_member_uids(entry)),
+                    ),
+                ),
                 member_dns=_observed_group_member_dns(entry, posix_members),
                 posix_members=posix_members,
                 unsupported_member_uids=[
@@ -1592,6 +1730,8 @@ async def _list_groups(
         dialect=source.dialect,
         user_dns=user_dns,
         primary_gids=primary_gids,
+        transactional=source.openldap_transactional_memberships,
+        users=users,
     )
     _reject_overly_malformed(len(raw), malformed, "групп")
     # Primary gid uniqueness requires the full OpenLDAP group snapshot even for

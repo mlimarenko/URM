@@ -36,7 +36,7 @@
         "person_id": "{{ form.person_id }}",
         "grant_id": "{{ form.grant_id }}",
         "expires_at": "{{ form.expires_at }}",
-        "notice_policy": { "stages": [] }
+        "notice_policy": "retain"
       }
     }
   ],

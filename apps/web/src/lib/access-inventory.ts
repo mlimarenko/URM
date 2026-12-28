@@ -1,11 +1,17 @@
-import type { AccessEntry } from '@/api';
+import type { AccessEntry, Account } from '@/api';
 import type { MessageKey } from '@/i18n/messages';
 import { pageFromSearch, pageSizeFromSearch } from './pagination';
 import { isSourceId } from './sourceOptions';
 import { encodeTableFilters, parseTableFilters } from './table-filters';
 
-const ACCESS_VIEWS = ['all', 'managed', 'observed', 'approaching', 'attention', 'history'] as const;
+const ACCESS_VIEWS = ['all', 'approaching', 'attention', 'history'] as const;
 export type AccessView = (typeof ACCESS_VIEWS)[number];
+export function canGrantToAccount(account: Account) {
+  return (
+    account.management_available && !account.absent_since && account.attributes.disabled !== true
+  );
+}
+
 export interface AccessSearch {
   view?: AccessView | undefined;
   q?: string | undefined;
@@ -16,6 +22,20 @@ export interface AccessSearch {
 }
 
 export function accessSearch(search: Record<string, unknown>): AccessSearch {
+  const columns = [
+    'access',
+    'person',
+    'account',
+    'source',
+    'term',
+    'status',
+    'observed',
+    'granted',
+    'revoked',
+  ];
+  const filters = Object.entries(parseTableFilters(search.filters)).filter(([key]) =>
+    columns.includes(key),
+  );
   return {
     view: ACCESS_VIEWS.includes(search.view as AccessView)
       ? (search.view as AccessView)
@@ -24,7 +44,7 @@ export function accessSearch(search: Record<string, unknown>): AccessSearch {
     source: isSourceId(search.source) ? search.source : undefined,
     page: pageFromSearch(search.page),
     pageSize: search.pageSize === undefined ? undefined : pageSizeFromSearch(search.pageSize),
-    filters: encodeTableFilters(parseTableFilters(search.filters)),
+    filters: encodeTableFilters(Object.fromEntries(filters)),
   };
 }
 
@@ -45,7 +65,7 @@ const MANAGEMENT_REASONS: Record<string, MessageKey> = {
   'the source does not allow writes': 'accessReasonReadOnly',
   'the provider does not advertise managed group access': 'accessReasonProvider',
   'the source config is not valid for membership management': 'accessReasonConfig',
-  'OpenLDAP membership writes are unavailable because member DNs can be reused':
+  'OpenLDAP membership writes require transactional opt-in, encryption and explicit parent DNs':
     'accessReasonOpenLdap',
   'the group is a POSIX group; URM reads its membership read-only': 'accessReasonPosix',
   "the group's observed model is mixed (POSIX and DN); URM does not guess a writable form":

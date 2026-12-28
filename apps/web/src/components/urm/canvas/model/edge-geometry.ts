@@ -6,6 +6,26 @@ function required<T>(value: T | null | undefined): T {
   return value;
 }
 
+type BodyEdge = ProcessBody['edges'][number];
+
+/** Fork split: a named outcome keeps room for its caption. */
+function splitOffset(ending: BodyEdge | undefined): number {
+  if (!ending) return 10;
+  return ending.when ? 84 : 64;
+}
+
+/** Top of a branch caption: wider forks start below the fork split. */
+function branchOffset(splitY: number, forks: boolean, hasEnding: boolean): number {
+  if (forks) return splitY + 26;
+  return hasEnding ? splitY + 12 : 28;
+}
+
+/** Caption band: a destination label is one line, a bare branch reserves two. */
+function captionHeight(target: Rect | undefined, edge: BodyEdge): number {
+  if (target) return 24;
+  return edge.when ? 44 : 24;
+}
+
 export interface EdgeGeometry {
   points: readonly Point[];
   path: string;
@@ -45,7 +65,7 @@ export function roundedOrthogonalPath(points: readonly Point[], radius = 8): str
     );
   }
   if (clean.length > 1) {
-    const last = required(clean[clean.length - 1]);
+    const last = required(clean.at(-1));
     commands.push(`L ${String(last.x)} ${String(last.y)}`);
   }
   return commands.join(' ');
@@ -118,8 +138,10 @@ function detour(start: Point, end: Point, cards: readonly Rect[], lane: number):
   // Extra bends allow a corridor to go around both endpoint rows.
   for (const x of xs) {
     for (const y of ys) {
-      paths.push([start, { x: start.x, y }, { x, y }, { x, y: end.y }, end]);
-      paths.push([start, { x, y: start.y }, { x, y }, { x: end.x, y }, end]);
+      paths.push(
+        [start, { x: start.x, y }, { x, y }, { x, y: end.y }, end],
+        [start, { x, y: start.y }, { x, y }, { x: end.x, y }, end],
+      );
     }
   }
   const valid = paths.filter(clear);
@@ -199,8 +221,8 @@ export function routeEdges(
     const isSelfLoop = edge.to === edge.from;
     const isBackEdge = !!target && !isSelfLoop && target.y <= source.y;
     const ending = group.find((branch) => branch.to === null);
-    const splitY = ending ? (ending.when ? 84 : 64) : 10;
-    const offset = branches.length > 1 ? splitY + 26 : ending ? splitY + 12 : 28;
+    const splitY = splitOffset(ending);
+    const offset = branchOffset(splitY, branches.length > 1, ending !== undefined);
     const slot =
       labelledJoin && target && target.y - from.y >= offset + 28
         ? branchSlot(branches, edge, source, boxes)
@@ -210,7 +232,7 @@ export function routeEdges(
       slot?.width ?? Infinity,
       Math.max(target ? 48 : 56, (edge.when?.length ?? 0) * 7.5 + 16),
     );
-    const height = target ? 24 : edge.when ? 44 : 24;
+    const height = captionHeight(target, edge);
     const bounds = (p: Point): Rect => ({ x: p.x - width / 2, y: p.y - height / 2, width, height });
     const clearLabel = (p: Point) =>
       [...cards, ...labels].every((r) => !intersects(bounds(p), r, 4));

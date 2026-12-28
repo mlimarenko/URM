@@ -183,11 +183,6 @@ pub(crate) async fn renew(
     input: &RenewGrant,
     origin: Uuid,
 ) -> Result<GrantMutation, AccessError> {
-    if input.notice_policy.is_none() {
-        return Err(AccessError::InvalidInput(
-            "process renewal requires a complete notice_policy".to_owned(),
-        ));
-    }
     if let Some(policy) = &input.notice_policy {
         policy.validate()?;
     }
@@ -204,29 +199,7 @@ pub(crate) async fn renew(
     .ok_or(AccessError::NotFound("no grant with this id"))?;
     require_live_target(tx, input.person_id, account_id, group_id).await?;
     let renewal = renewal_outcome(&current, retired, input, OffsetDateTime::now_utc())?;
-    let (support, kind, config_text, external_id): (Option<String>, String, String, String) =
-        sqlx::query_as(
-            "select g.attributes->>'membership_support', s.kind, s.config::text, g.external_id \
-             from directory_group g \
-             join access_grant a on a.group_id = g.id \
-             join source s on s.id = g.source_id where a.id = $1",
-        )
-        .bind(input.grant_id)
-        .fetch_one(&mut **tx)
-        .await?;
-    let config: serde_json::Value = serde_json::from_str(&config_text).map_err(|error| {
-        AccessError::Database(format!("stored config is not valid JSON: {error}"))
-    })?;
-    let writable = if kind == "idp.keycloak" {
-        crate::sources::valid_managed_group_ids(&config)
-            && crate::sources::managed_group_allowed(&config, &external_id)
-            && support.as_deref() == Some("keycloak_direct")
-            && crate::sources::source_allows_writes(&config)
-            && config.get("sync_memberships").and_then(serde_json::Value::as_bool) == Some(true)
-    } else {
-        support.as_deref() == Some("member_dn")
-    };
-    if !writable {
+    if !crate::sources::group_management_available(tx, group_id).await? {
         return Err(AccessError::Unprocessable(
             "this group's membership cannot be managed by URM".to_owned(),
         ));
@@ -438,7 +411,7 @@ enum Renewal {
 }
 
 struct RenewalPlan {
-    previous_expires_at: OffsetDateTime,
+    previous_expires_at: Option<OffsetDateTime>,
     expires_at: OffsetDateTime,
     notice_policy: GrantNoticePolicy,
 }
@@ -479,10 +452,7 @@ fn renewal_outcome(
     if current.revoked_at.is_some() {
         return Err(AccessError::NotRenewable("this grant is revoked and cannot be renewed"));
     }
-    let Some(current_expires_at) = current.expires_at else {
-        return Err(AccessError::NotRenewable("an indefinite grant cannot be renewed"));
-    };
-    if current_expires_at <= now {
+    if current.expires_at.is_some_and(|expiry| expiry <= now) {
         return Err(AccessError::NotRenewable("this grant has expired and cannot be renewed"));
     }
     if current.apply_state == "failed" {
@@ -497,7 +467,7 @@ fn renewal_outcome(
     if expires_at <= now {
         return Err(AccessError::InvalidInput("expires_at must be in the future".to_owned()));
     }
-    if expires_at == current_expires_at {
+    if current.expires_at == Some(expires_at) {
         if notice_policy == current.notice_policy.0 {
             return Ok(Renewal::NoOp);
         }
@@ -505,13 +475,13 @@ fn renewal_outcome(
             "a renewal that keeps the expiry must keep its notice policy".to_owned(),
         ));
     }
-    if expires_at < current_expires_at {
+    if current.expires_at.is_some_and(|expiry| expires_at < expiry) {
         return Err(AccessError::InvalidInput(
             "a renewal must move the expiry strictly later".to_owned(),
         ));
     }
     Ok(Renewal::Apply(RenewalPlan {
-        previous_expires_at: current_expires_at,
+        previous_expires_at: current.expires_at,
         expires_at,
         notice_policy,
     }))
@@ -658,12 +628,11 @@ mod tests {
             renewal_outcome(&current(), true, &value, now),
             Err(AccessError::Retired)
         ));
-        for case in ["revoked", "expired", "indefinite", "failed"] {
+        for case in ["revoked", "expired", "failed"] {
             let mut grant = current();
             match case {
                 "revoked" => grant.revoked_at = Some(now),
                 "expired" => grant.expires_at = Some(now),
-                "indefinite" => grant.expires_at = None,
                 "failed" => grant.apply_state = "failed".to_owned(),
                 _ => unreachable!(),
             }
@@ -675,6 +644,24 @@ mod tests {
                 "{case}"
             );
         }
+    }
+
+    #[test]
+    fn renewal_assigns_an_explicit_future_expiry_to_an_indefinite_grant() {
+        let now = datetime!(2027-01-01 00:00:00 UTC);
+        let expiry = datetime!(2027-01-03 00:00:00 UTC);
+        let mut grant = current();
+        grant.expires_at = None;
+        let Renewal::Apply(plan) = renewal_outcome(&grant, false, &input(expiry), now).unwrap()
+        else {
+            panic!("expiry must be assigned");
+        };
+        assert_eq!(plan.previous_expires_at, None);
+        assert_eq!(plan.expires_at, expiry);
+        assert!(matches!(
+            renewal_outcome(&grant, false, &input(now), now),
+            Err(AccessError::InvalidInput(_))
+        ));
     }
 
     #[test]

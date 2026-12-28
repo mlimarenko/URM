@@ -891,6 +891,66 @@ async fn openldap_cannot_claim_a_previously_accepted_removal(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn openldap_transactional_opt_in_admits_and_claims_eligible_membership(pool: PgPool) {
+    let f = Fixture::new(pool.clone()).await;
+    let transactional = json!({"allow_writes":true,"dialect":"openldap","mode":"ldaps",
+        "openldap_transactional_memberships":true,
+        "user_parent_dn":"ou=People,dc=isolated,dc=test",
+        "group_parent_dn":"ou=Groups,dc=isolated,dc=test"});
+    sqlx::query("update source set config=$2 where id=$1")
+        .bind(f.source)
+        .bind(&transactional)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let apply = f.execution("access.grant", f.grant_inputs()).await;
+    let accepted = f.post(&apply).await;
+    let id = accepted["grant_ids"][0].clone();
+    f.finish(&id, "apply", true).await;
+    let revoke = f
+        .execution("access.revoke", json!({"person_id":f.person,"scope":"grant","grant_id":id}))
+        .await;
+    let revoked = f.post(&revoke).await;
+    assert_eq!(revoked["command_state"], "pending");
+    let operation = f.claim(&id, "remove").await;
+    f.acknowledge(&id, operation, "remove", true, false).await;
+
+    let g = Fixture::new(pool.clone()).await;
+    sqlx::query("update source set config=$2 where id=$1")
+        .bind(g.source)
+        .bind(&transactional)
+        .execute(&g.pool)
+        .await
+        .unwrap();
+    let pending = g.execution("access.grant", g.grant_inputs()).await;
+    let accepted = g.post(&pending).await;
+    let id = accepted["grant_ids"][0].clone();
+    let mut plain = transactional.clone();
+    plain["mode"] = json!("plain");
+    sqlx::query("update source set config=$2 where id=$1")
+        .bind(g.source)
+        .bind(&plain)
+        .execute(&g.pool)
+        .await
+        .unwrap();
+    let (status, body) = g
+        .worker(
+            "POST",
+            &format!("/internal/grants/{}/write-claim", id.as_str().unwrap()),
+            json!({"kind":"apply","operation_id":Uuid::new_v4()}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let claimed: Option<Uuid> =
+        sqlx::query_scalar("select write_operation_id from access_grant where id=$1")
+            .bind(Uuid::parse_str(id.as_str().unwrap()).unwrap())
+            .fetch_one(&g.pool)
+            .await
+            .unwrap();
+    assert!(claimed.is_none());
+}
+
+#[sqlx::test]
 async fn adoption_and_person_revoke_are_explicit_without_an_add_effect(pool: PgPool) {
     let f = Fixture::new(pool.clone()).await;
     sqlx::query("insert into group_membership(account_id,group_id) values($1,$2)")

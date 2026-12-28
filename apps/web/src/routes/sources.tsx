@@ -20,6 +20,13 @@ import { sourceTypeLabel } from '@/lib/vocabulary';
 import { formatDateTime } from '@/lib/format';
 import { SourceDialog } from '@/components/urm/source-dialog';
 import { serverColumnFilters, validateTableSearch } from '@/lib/table-filters';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 
 export { SourceDialog };
 
@@ -286,6 +293,8 @@ function SourcesPage() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Source | null>(null);
   const [probes, setProbes] = useState<Record<string, ProbeState>>({});
+  const [syncTargets, setSyncTargets] = useState<Source[]>([]);
+  const [bulkPending, setBulkPending] = useState(false);
 
   const { sources, providers } = useSourceCatalog(can);
 
@@ -343,7 +352,7 @@ function SourcesPage() {
     resourcesAvailable,
     canProbeSource,
     probes,
-    syncPending: sync.isPending,
+    syncPending: sync.isPending || bulkPending,
     onConfigure: (source) => {
       setDialogSource(source);
       setDialogOpen(true);
@@ -395,12 +404,88 @@ function SourcesPage() {
                 data={items}
                 rowKey={(source) => source.name}
                 rowLabel={(source) => source.name}
+                selection={{
+                  scope: 'sources',
+                  eligible: (source) =>
+                    !source.sync_requested_at && !bulkPending && !sync.isPending,
+                  label: (source) => source.name,
+                  actions: (rows, clear) => (
+                    <Button
+                      onClick={() => {
+                        setSyncTargets(rows);
+                        clear();
+                      }}
+                    >
+                      {t('sourceSynchronize')}
+                    </Button>
+                  ),
+                }}
                 {...serverColumnFilters(search, navigate)}
               />
             )
           }
         </QueryBoundary>
       </Panel>
+
+      <Dialog
+        open={syncTargets.length > 0}
+        onOpenChange={(open) => {
+          if (!open && !bulkPending) setSyncTargets([]);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t('sourceSynchronize')}</DialogTitle>
+            <DialogDescription>
+              {t('resourceSelected', { count: syncTargets.length })}
+            </DialogDescription>
+          </DialogHeader>
+          <ul className="max-h-48 overflow-auto text-sm">
+            {syncTargets.map((source) => (
+              <li key={source.name}>{source.name}</li>
+            ))}
+          </ul>
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="outline"
+              disabled={bulkPending}
+              onClick={() => {
+                setSyncTargets([]);
+              }}
+            >
+              {t('cancel')}
+            </Button>
+            <Button
+              disabled={bulkPending}
+              onClick={() => {
+                setBulkPending(true);
+                void Promise.allSettled(
+                  syncTargets.map((source) => api.syncSource(source.name)),
+                ).then((results) => {
+                  results.forEach((result, index) => {
+                    if (result.status === 'rejected') {
+                      const error = result.reason as unknown;
+                      const message =
+                        error instanceof ApiError && error.status === 409
+                          ? t('sourceSyncConflict')
+                          : t('sourceSyncFailed');
+                      toast.error(`${syncTargets[index]?.name ?? t('sourceLabel')}: ${message}`);
+                    }
+                  });
+                  if (results.some((result) => result.status === 'fulfilled'))
+                    toast.success(t('sourceSyncRequested'));
+                  void queryClient.invalidateQueries({ queryKey: ['sources'] });
+                  void queryClient.invalidateQueries({ queryKey: ['runs'] });
+                  setSyncTargets([]);
+                  setBulkPending(false);
+                });
+              }}
+            >
+              {t('sourceSynchronize')}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {dialogOpen ? (
         <SourceDialog

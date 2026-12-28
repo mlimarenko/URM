@@ -30,6 +30,11 @@ import {
 
 /** The one reserved action input replaced by its authoring shape. */
 export const RESERVED_SOURCE_INPUT = 'source';
+const PROCESS_NOTICE_ACTIONS = new Set(['access.grant', 'access.adopt', 'access.renew']);
+
+export function hasProcessNoticePolicy(name: string | undefined): boolean {
+  return PROCESS_NOTICE_ACTIONS.has(name ?? '');
+}
 
 /** JSON-schema of the authoring shape: a source name literal or a `{{ }}` binding. */
 const SOURCE_AUTHORING_SCHEMA = { type: 'string' } as const;
@@ -102,6 +107,9 @@ export function actionDefaults(
   const projection = actionInputsProjection(definition);
   if (!projection.schema) return existing ?? {};
   const seeded = withDefaults(projection.schema, {});
+  if (hasProcessNoticePolicy(definition?.name) && !Object.hasOwn(seeded, 'notice_policy')) {
+    seeded.notice_policy = { stages: [] };
+  }
   if (!projection.sourceAuthoring) return seeded;
   const keepSource =
     existing !== undefined && Object.hasOwn(existing, RESERVED_SOURCE_INPUT)

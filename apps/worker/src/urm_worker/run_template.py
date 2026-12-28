@@ -769,7 +769,8 @@ class RunTemplate:
             # A repeated signal must not interrupt that wait a second time.
             self._active_node_cancel_sent = True
             self._active_node.cancel()
-        for task in list(self._branch_tasks):
+        # No await in this loop: the set cannot change while it is iterated.
+        for task in self._branch_tasks:
             if not task.done():
                 task.cancel()
 

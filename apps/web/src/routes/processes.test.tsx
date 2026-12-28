@@ -66,6 +66,34 @@ const system = {
 const own = { ...system, name: 'my-process', display_title: 'Мой процесс', is_system: false };
 
 describe('process list actions', () => {
+  it('hides and restores only selected system processes', async () => {
+    localStorage.removeItem('urm.processes.hidden');
+    const second = { ...system, name: 'second-system', display_title: 'Второй системный' };
+    listTemplates.mockResolvedValue([system, second, own]);
+    renderRoutePage(RouteModule);
+    await screen.findByRole('link', { name: system.display_title });
+    expect(screen.getByRole('checkbox', { name: `Выбрать ${own.display_title}` })).toBeDisabled();
+    await userEvent.click(
+      screen.getByRole('checkbox', { name: `Выбрать ${system.display_title}` }),
+    );
+    await userEvent.click(
+      screen.getByRole('checkbox', { name: `Выбрать ${second.display_title}` }),
+    );
+    await userEvent.click(screen.getAllByRole('button', { name: 'Скрыть из каталога' })[0]!);
+    expect(JSON.parse(localStorage.getItem('urm.processes.hidden')!)).toEqual([
+      system.name,
+      second.name,
+    ]);
+    expect(screen.queryByRole('link', { name: system.display_title })).toBeNull();
+    expect(screen.getByRole('link', { name: own.display_title })).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: /скрытые/ }));
+    await userEvent.click(
+      screen.getByRole('checkbox', { name: `Выбрать ${system.display_title}` }),
+    );
+    await userEvent.click(screen.getAllByRole('button', { name: 'Включить в каталог' })[0]!);
+    expect(JSON.parse(localStorage.getItem('urm.processes.hidden')!)).toEqual([second.name]);
+    localStorage.removeItem('urm.processes.hidden');
+  });
   it('lets a launcher open a published form without exposing the editor or drafts', async () => {
     can.mockImplementation((permission) => permission === 'runs.start');
     listTemplates.mockResolvedValue([system, { ...own, published: false }]);

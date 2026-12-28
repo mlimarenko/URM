@@ -1,7 +1,8 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { renderPeople } from '@/test/people-render';
+import { I18nProvider } from '@/i18n/I18nProvider';
 import { DataTable, type DataColumn } from './data-table';
 
 const sample = {
@@ -99,6 +100,77 @@ async function applyText(user: ReturnType<typeof userEvent.setup>, column: strin
 }
 
 describe('shared data table', () => {
+  it('selects only eligible visible rows, exposes a mixed state, and clears on filter changes', async () => {
+    const user = userEvent.setup();
+    const action = vi.fn();
+    table({
+      selection: {
+        scope: 'people',
+        eligible: (row) => row.id !== 'two',
+        label: (row) => `Выбрать ${row.name}`,
+        actions: (rows, clear) => (
+          <button
+            onClick={() => {
+              action(rows.map((row) => row.id));
+              clear();
+            }}
+          >
+            Действие
+          </button>
+        ),
+      },
+    });
+    const all = screen.getByRole('checkbox', { name: 'Выбрать все на странице' });
+    expect(screen.getByRole('checkbox', { name: 'Выбрать Bella Second' })).toBeDisabled();
+    await user.click(screen.getByRole('checkbox', { name: 'Выбрать Alex Example' }));
+    expect(all).toHaveAttribute('aria-checked', 'mixed');
+    await user.click(all);
+    expect(all).toBeChecked();
+    await user.click(screen.getByRole('button', { name: 'Действие' }));
+    expect(action).toHaveBeenCalledWith(['one', 'three']);
+    expect(screen.queryByRole('button', { name: 'Действие' })).not.toBeInTheDocument();
+    await user.click(all);
+    await applyText(user, 'Имя', 'Alex');
+    expect(screen.queryByRole('button', { name: 'Действие' })).not.toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'Выбрать Alex Example' })).not.toBeChecked();
+  });
+
+  it('clears selection when the scope, page, or visible keys change', async () => {
+    const user = userEvent.setup();
+    const selection = {
+      scope: 'first',
+      eligible: () => true,
+      label: (row: Item) => `Select ${row.name}`,
+      actions: (rows: Item[]) => <button>{rows.map((row) => row.id).join(',')}</button>,
+    };
+    const props = {
+      id: 'selection',
+      label: 'People',
+      columns,
+      data,
+      rowKey: (row: Item) => row.id,
+    };
+    const view = render(<DataTable {...props} selection={selection} />, { wrapper: I18nProvider });
+    await user.click(screen.getByRole('checkbox', { name: 'Select Alex Example' }));
+    view.rerender(<DataTable {...props} selection={{ ...selection, scope: 'second' }} />);
+    expect(screen.queryByRole('button', { name: 'one' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('checkbox', { name: 'Select Alex Example' }));
+    view.rerender(
+      <DataTable
+        {...props}
+        data={data.filter((row) => row.id !== 'two')}
+        selection={{ ...selection, scope: 'second' }}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: 'one' })).not.toBeInTheDocument();
+    const paging = { page: 1, pageSize: 2, total: 3, onPageChange: vi.fn() };
+    view.rerender(<DataTable {...props} pagination={paging} selection={selection} />);
+    await user.click(screen.getByRole('checkbox', { name: 'Select Alex Example' }));
+    view.rerender(
+      <DataTable {...props} pagination={{ ...paging, page: 2 }} selection={selection} />,
+    );
+    expect(screen.queryByRole('button', { name: 'one' })).not.toBeInTheDocument();
+  });
   it('sorts the full local collection before paging and clears sorting via the keyboard', async () => {
     const user = userEvent.setup();
     table({
@@ -232,6 +304,60 @@ describe('shared data table', () => {
 
     await applyText(user, 'Имя', 'alex');
     expect(screen.getByText('Alex Example')).toBeVisible();
+    expect(screen.queryByText('Casey Third')).not.toBeInTheDocument();
+  });
+
+  it('wraps long labels and lets the keyboard remove a selection outside the search', async () => {
+    const user = userEvent.setup();
+    const prefix = 'Группа РегиональноеУправлениеПроизводственнойАвтоматизации';
+    const west = `${prefix} Запад`;
+    const east = `${prefix} Восток`;
+    const options = [
+      { value: 'LDAP', label: west },
+      { value: 'AD', label: east },
+      ...Array.from({ length: 7 }, (_, index) => ({ value: String(index), label: `HQ ${index}` })),
+    ];
+    table({
+      columns: columns.map((column): DataColumn<Item> =>
+        column.id === 'source' ? { ...column, filter: { kind: 'select', options } } : column,
+      ),
+    });
+    await applyText(user, 'Имя', 'l');
+    const trigger = screen.getByRole('button', { name: 'Фильтр: Источник' });
+    await user.click(trigger);
+    const dialog = within(await screen.findByRole('dialog', { name: 'Фильтр: Источник' }));
+    for (const name of [west, east]) {
+      expect(dialog.getByRole('checkbox', { name })).not.toBeChecked();
+      expect(dialog.getByText(name)).toHaveClass('whitespace-normal', '[overflow-wrap:anywhere]');
+      expect(dialog.getByText(name)).not.toHaveClass('truncate');
+    }
+    await user.click(dialog.getByText(west));
+    expect(dialog.getByRole('checkbox', { name: west })).toBeChecked();
+    expect(dialog.getByRole('checkbox', { name: east })).not.toBeChecked();
+    await user.click(dialog.getByRole('button', { name: 'Применить' }));
+    expect(screen.getByText('Alex Example')).toBeVisible();
+    expect(screen.queryByText('Bella Second')).not.toBeInTheDocument();
+
+    trigger.focus();
+    await user.keyboard('{Enter}');
+    const search = await screen.findByRole('textbox');
+    expect(search).toHaveFocus();
+    await user.keyboard('восток');
+    const selected = screen.getByRole('checkbox', { name: west });
+    expect(selected).toBeChecked();
+    expect(screen.getAllByRole('checkbox')).toHaveLength(2);
+    await user.tab();
+    expect(selected).toHaveFocus();
+    await user.keyboard('[Space]');
+    expect(search).toHaveFocus();
+    expect(search).toHaveValue('восток');
+    expect(screen.queryByRole('checkbox', { name: west })).not.toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: east })).not.toBeChecked();
+    await user.keyboard('{Tab}{Tab}{Tab}');
+    expect(screen.getByRole('button', { name: 'Применить' })).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(trigger).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByText('Bella Second')).toBeVisible();
     expect(screen.queryByText('Casey Third')).not.toBeInTheDocument();
   });
 
@@ -431,5 +557,55 @@ describe('shared data table', () => {
     expect(within(region).getByText('Optional detail')).toBeVisible();
     await userEvent.keyboard('{Enter}');
     expect(screen.queryByText('Optional detail')).not.toBeInTheDocument();
+  });
+});
+
+describe('column widths', () => {
+  it('uses the rendered natural width as the starting point for each keyboard step', async () => {
+    const user = userEvent.setup();
+    table();
+    const header = screen.getByRole('columnheader', { name: 'Источник' });
+    let renderedWidth = 329;
+    vi.spyOn(header, 'getBoundingClientRect').mockImplementation(
+      () =>
+        ({
+          width: renderedWidth,
+        }) as DOMRect,
+    );
+    const resize = within(header).getByRole('separator');
+    resize.focus();
+    await user.keyboard('{ArrowLeft}');
+    expect(JSON.parse(localStorage.getItem('urm.table.widths.test.people') ?? '{}')).toEqual({
+      source: 319,
+    });
+    renderedWidth = 319;
+    await user.keyboard('{ArrowLeft}');
+    expect(JSON.parse(localStorage.getItem('urm.table.widths.test.people') ?? '{}')).toEqual({
+      source: 309,
+    });
+  });
+
+  it('resizes with keyboard, persists independently, and resets the view', async () => {
+    const user = userEvent.setup();
+    const view = table();
+    const resize = screen.getByRole('separator', { name: 'Ширина колонки: Имя' });
+    resize.focus();
+    await user.keyboard('{ArrowRight}{ArrowRight}');
+    expect(JSON.parse(localStorage.getItem('urm.table.widths.test.people') ?? '{}')).toEqual({
+      name: 240,
+    });
+    view.unmount();
+    table();
+    expect(screen.getByRole('separator', { name: 'Ширина колонки: Имя' })).toHaveAttribute(
+      'aria-valuenow',
+      '240',
+    );
+    expect(screen.getByRole('separator', { name: 'Ширина колонки: Источник' })).toHaveAttribute(
+      'aria-valuenow',
+      '220',
+    );
+    await user.click(screen.getByRole('button', { name: 'Колонки' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Сбросить вид' }));
+    expect(localStorage.getItem('urm.table.widths.test.people')).toBeNull();
   });
 });

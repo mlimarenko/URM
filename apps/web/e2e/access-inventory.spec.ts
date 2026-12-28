@@ -172,9 +172,11 @@ test('retired person with absent account retains immutable IDs and read-only acc
   await page.goto('/people/person');
   await expect(page.getByText(/уволен/)).toBeVisible();
   await expect(page.getByText(/нет в источнике с/)).toBeVisible();
+  await expect(page.getByText('550e8400-e29b-41d4-a716-446655440001')).toBeHidden();
+  await page.getByText('Технические сведения', { exact: true }).first().click();
   await expect(page.getByText('550e8400-e29b-41d4-a716-446655440001')).toBeVisible();
   await expect(page.getByText(/Locator DN: uid=a.example/)).toBeVisible();
-  await page.getByRole('button', { name: 'Подробности: Developers' }).click();
+  await page.getByRole('button', { name: 'Подробности: Developers', exact: true }).click();
   await expect(page.getByText('Только чтение')).toBeVisible();
   await expect(page.getByRole('button', { name: /^Действия:/ })).toHaveCount(0);
   const widths = await page.evaluate(() => ({
@@ -195,6 +197,103 @@ test('retired person with absent account retains immutable IDs and read-only acc
 });
 
 for (const theme of ['light', 'dark'] as const) {
+  test(`reports open all access and filter events by an inclusive period (${theme})`, async ({
+    page,
+  }, info) => {
+    await inventoryFixture(page, theme);
+    if (info.project.name === 'narrow') await page.setViewportSize({ width: 320, height: 820 });
+    const request = page.waitForRequest((url) => url.url().includes('/api/access?'));
+    await page.goto('/reports');
+    expect(new URL((await request).url()).searchParams.get('view')).toBe('all');
+    await expect(page.getByText('Developers 0', { exact: true }).first()).toBeVisible();
+    await page.getByRole('button', { name: 'Без ограничения дат' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Выбрать даты' });
+    await dialog.locator('input[type=date]').first().fill('2026-10-03');
+    await dialog.locator('input[type=date]').last().fill('2026-10-02');
+    await expect(dialog.getByRole('button', { name: 'Применить' })).toBeDisabled();
+    await dialog.locator('input[type=date]').first().fill('2026-10-02');
+    const filtered = page.waitForRequest(
+      (r) => r.url().includes('/api/access?') && r.url().includes('filters'),
+    );
+    await dialog.getByRole('button', { name: 'Применить' }).click();
+    expect(JSON.parse(new URL((await filtered).url()).searchParams.get('filters') ?? '{}')).toEqual(
+      { observed: { from: '2026-10-02', to: '2026-10-02' } },
+    );
+    await page.getByRole('button', { name: 'События', exact: true }).click();
+    await page.getByRole('button', { name: 'Без ограничения дат' }).click();
+    const events = page.waitForRequest(
+      (r) => r.url().includes('/api/audit/events?') && r.url().includes('filters'),
+    );
+    await dialog.getByRole('button', { name: 'Последние 7 дн.' }).click();
+    const range = JSON.parse(
+      new URL((await events).url()).searchParams.get('filters') ?? '{}',
+    ).time;
+    expect(Date.parse(range.to) - Date.parse(range.from)).toBe(6 * 86400000);
+    await expect(page.getByRole('main')).toBeVisible();
+    expect(await page.getByRole('main').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+      true,
+    );
+  });
+  test(`long source filter labels remain readable and keyboard removable (${theme})`, async ({
+    page,
+  }, info) => {
+    await inventoryFixture(page, theme);
+    const prefix = 'Группа РегиональноеУправлениеПроизводственнойАвтоматизации';
+    const west = `${prefix} Запад`;
+    const east = `${prefix} Восток`;
+    const sources = [
+      { id: 'west', name: west },
+      { id: 'east', name: east },
+      ...Array.from({ length: 7 }, (_, index) => ({ id: `${index}`, name: `HQ ${index}` })),
+    ];
+    await page.route('**/api/access?*', (route) =>
+      route.fulfill({ json: { items: [], total: 0, limit: 25, offset: 0, sources } }),
+    );
+    if (info.project.name === 'narrow') await page.setViewportSize({ width: 320, height: 844 });
+    await page.goto('/reports?report=access&view=all');
+    const trigger = page.getByRole('button', { name: 'Фильтр: Источник', exact: true });
+    for (const scale of [100, 200]) {
+      await page.evaluate((size) => {
+        document.documentElement.style.fontSize = `${size}%`;
+      }, scale);
+      await trigger.click();
+      const dialog = page.getByRole('dialog', { name: 'Фильтр: Источник' });
+      for (const name of [west, east]) {
+        const label = dialog.getByText(name, { exact: true });
+        await label.scrollIntoViewIfNeeded();
+        await expect(label).toBeInViewport({ ratio: 1 });
+        expect(await label.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+        await page.screenshot({
+          path: info.outputPath(
+            `long-filter-${theme}-${scale}-${name === west ? 'west' : 'east'}.png`,
+          ),
+        });
+      }
+      await dialog.getByRole('checkbox', { name: east }).check();
+      await dialog.getByRole('button', { name: 'Применить' }).click();
+      await expect(trigger).toHaveAttribute('aria-pressed', 'true');
+      await trigger.click();
+      await page.keyboard.press('Escape');
+    }
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '';
+    });
+    await trigger.click();
+    const dialog = page.getByRole('dialog', { name: 'Фильтр: Источник' });
+    await dialog.getByRole('checkbox', { name: west }).click();
+    await dialog.getByRole('button', { name: 'Применить' }).click();
+    await trigger.focus();
+    await page.keyboard.press('Enter');
+    const search = dialog.getByRole('textbox');
+    await search.fill('Восток');
+    await page.keyboard.press('Tab');
+    await expect(dialog.getByRole('checkbox', { name: west })).toBeFocused();
+    await page.keyboard.press('Space');
+    await expect(search).toBeFocused();
+    await expect(search).toHaveValue('Восток');
+    await expect(dialog.getByRole('checkbox', { name: west })).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath(`long-filter-${theme}.png`) });
+  });
   test(`table columns persist and access pagination stays server-owned (${theme})`, async ({
     page,
   }, info) => {
@@ -451,7 +550,11 @@ for (const theme of ['light', 'dark'] as const) {
     const details = page.getByRole('button', { name: 'Подробности: Developers 0', exact: true });
     await details.focus();
     await details.press('Enter');
-    await page.getByText('Технические сведения', { exact: true }).click();
+    const expandedId = await details.getAttribute('aria-controls');
+    await page
+      .locator(`[id="${expandedId}"]`)
+      .getByText('Технические сведения', { exact: true })
+      .click();
     await expect(
       page.getByText('Locator DN: cn=Developers 0,ou=Groups,dc=example,dc=org', { exact: true }),
     ).toBeVisible();

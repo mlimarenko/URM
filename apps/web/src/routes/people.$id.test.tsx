@@ -173,7 +173,16 @@ it('shows immutable account and group IDs separately from locators and launches 
   renderRoutePage({ Route }, { withSession: false });
   await screen.findByRole('heading', { name: person.display_name });
   await userEvent.click(screen.getByText('Учётные записи'));
+  expect(screen.getByText('Locator DN: cn=missing-account,dc=example')).not.toBeVisible();
+  for (const summary of screen.getAllByText('Технические сведения')) {
+    await userEvent.click(summary);
+  }
   expect(screen.getByText('Locator DN: cn=missing-account,dc=example')).toBeVisible();
+  const search = screen.getByRole('searchbox', { name: /Поиск групп/ });
+  await userEvent.type(search, 'no-match');
+  expect(screen.getByText('Группы не найдены')).toBeVisible();
+  await userEvent.clear(search);
+  await userEvent.click(screen.getByRole('button', { name: 'Подробности: missing-group' }));
   expect(
     screen.getByText(
       /External ID: 550e8400-e29b-41d4-a716-446655440006 · Locator DN: cn=missing-group,dc=example/,
@@ -181,7 +190,7 @@ it('shows immutable account and group IDs separately from locators and launches 
   ).toBeVisible();
   await userEvent.click(screen.getByRole('button', { name: /Запустить процесс — missing-group/ }));
   await userEvent.click(await screen.findByRole('button', { name: 'demo' }));
-  expect(await screen.findByLabelText('Subject')).toHaveValue(groupId);
+  expect(await screen.findByLabelText('Subject')).toHaveValue('missing-group');
 });
 
 it('does not request person data without people.read', async () => {
@@ -205,7 +214,7 @@ it.each([
   { kind: 'person', button: 'Запустить процесс', id: person.id },
   {
     kind: 'account',
-    button: 'Запустить процесс — Second directory 550e8400-e29b-41d4-a716-446655440004',
+    button: 'Запустить процесс — Second directory second',
     id: secondAccount.id,
   },
   {
@@ -213,32 +222,33 @@ it.each([
     button: 'Запустить процесс — second-group (Second directory)',
     id: secondGroup.id,
   },
-] as const)(
-  'shows the selected $kind in the common picker',
-  async ({ kind, button, id }) => {
-    session.permissions.push('runs.start', 'access.manage');
-    vi.mocked(api.getRunForm).mockResolvedValue({
-      state: 'ready',
-      revision: 7,
-      schema: {
-        type: 'object',
-        properties: {
-          subject: { type: 'string', format: `urm-${kind}-id`, title: 'Subject', readOnly: true },
-        },
-        required: ['subject'],
-        additionalProperties: false,
+] as const)('shows the selected $kind in the common picker', async ({ kind, button }) => {
+  session.permissions.push('runs.start', 'access.manage');
+  vi.mocked(api.getRunForm).mockResolvedValue({
+    state: 'ready',
+    revision: 7,
+    schema: {
+      type: 'object',
+      properties: {
+        subject: { type: 'string', format: `urm-${kind}-id`, title: 'Subject', readOnly: true },
       },
-    });
-    renderRoutePage({ Route }, { withSession: false });
-    await screen.findByRole('heading', { name: person.display_name });
-    if (kind !== 'person') await userEvent.click(screen.getByText('Учётные записи'));
-    await userEvent.click(screen.getByRole('button', { name: button }));
-    await userEvent.click(await screen.findByRole('button', { name: 'demo' }));
-    expect(await screen.findByLabelText('Subject')).toHaveValue(
-      kind === 'person' ? person.display_name : id,
-    );
-  },
-);
+      required: ['subject'],
+      additionalProperties: false,
+    },
+  });
+  renderRoutePage({ Route }, { withSession: false });
+  await screen.findByRole('heading', { name: person.display_name });
+  if (kind !== 'person') await userEvent.click(screen.getByText('Учётные записи'));
+  await userEvent.click(screen.getByRole('button', { name: button }));
+  await userEvent.click(await screen.findByRole('button', { name: 'demo' }));
+  expect(await screen.findByLabelText('Subject')).toHaveValue(
+    kind === 'person'
+      ? person.display_name
+      : kind === 'account'
+        ? 'Second directory · second'
+        : 'second-group',
+  );
+});
 
 it('offers person and account but not group launch with runs.start alone', async () => {
   session.permissions.push('runs.start');

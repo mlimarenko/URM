@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { Link, Outlet, createFileRoute, useNavigate, useRouterState } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus } from 'lucide-react';
+import { Pencil, Plus } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, type ApiError, type FormSummary } from '@/api';
 import { AppShell } from '@/components/urm/app-shell';
 import { DataTable, type DataColumn } from '@/components/urm/data-table';
+import { RowActionBar } from '@/components/urm/row-actions';
 import { Mono, Panel, Pill, FormActions } from '@/components/urm/primitives';
 import { EmptyState, NoPermission, QueryBoundary } from '@/components/urm/states';
 import { useSession } from '@/hooks/use-session';
@@ -120,6 +121,25 @@ function buildFormColumns({
       filter: { kind: 'date' },
       className: 'whitespace-nowrap tabular-nums',
       cell: (form) => <Mono>{formatDateTime(form.updated_at)}</Mono>,
+    },
+    {
+      id: 'actions',
+      header: t('tableActions'),
+      required: true,
+      className: 'w-px whitespace-nowrap text-right',
+      cell: (form) => (
+        <RowActionBar
+          menuLabel={t('entityActions', { name: form.title || form.name })}
+          inline={[
+            {
+              id: 'edit',
+              label: t('processesEdit'),
+              icon: <Pencil className="size-4" aria-hidden="true" />,
+              link: <Link to="/processes/catalog/forms/$name" params={{ name: form.name }} />,
+            },
+          ]}
+        />
+      ),
     },
   ];
 }

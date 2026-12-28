@@ -428,16 +428,7 @@ export interface DeadAccount {
   password_must_change?: boolean | null;
 }
 
-export interface AuditEvent {
-  id: string;
-  grant_id?: string | null;
-  run_id?: string | null;
-  action: string;
-  target: string;
-  occurred_at: string;
-  /** null: system event or deleted principal */
-  actor: { subject: string; display_name: string } | null;
-}
+export type AuditEvent = Components['schemas']['AuditEventSummary'];
 
 export interface GroupRoleMapping {
   group_name: string;

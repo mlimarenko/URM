@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { setupServer } from 'msw/node';
 import type { ActionDefinition, Provider } from '@/api';
-import { accounts, actionCatalog, grants, people, roles, runs, templates } from './db';
+import { accounts, actionCatalog, grants, groups, people, roles, runs, templates } from './db';
 import { handlers } from './handlers';
 import { brandingFixture } from '@/test/branding';
 import { api } from '@/api';
@@ -19,6 +19,44 @@ afterAll(() => {
 });
 
 describe('mock contract isolation', () => {
+  it('checks exact eligibility targets without inventing grant receipts', async () => {
+    const account = accounts.find(
+      (item) =>
+        people.some((person) => person.id === item.person_id && !person.retired_at) &&
+        groups.some((group) => group.source_id === item.source_id && group.management_available),
+    );
+    if (!account) throw new Error('managed account fixture missing');
+    const group = groups.find(
+      (item) => item.source_id === account.source_id && item.management_available,
+    );
+    if (!group) throw new Error('managed group fixture missing');
+    const post = (body: object, role = 'urm-admin') =>
+      fetch('/api/access/eligibility', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-urm-dev-role': role },
+        body: JSON.stringify(body),
+      });
+    const target = {
+      action: 'access.grant',
+      person_id: account.person_id,
+      account_id: account.id,
+      group_id: group.id,
+    };
+    expect(await (await post(target)).json()).toEqual({ eligible: true, reason: null });
+    expect((await post({ ...target, source_id: group.source_id })).status).toBe(400);
+    expect((await post(target, 'none')).status).toBe(403);
+    expect(
+      await (await post({ ...target, account_id: '00000000-0000-4000-8000-000000000001' })).json(),
+    ).toEqual({ eligible: false, reason: 'target_unavailable' });
+    const grant = grants.find((item) => item.person_id === account.person_id);
+    if (grant) {
+      expect(
+        await (
+          await post({ action: 'access.renew', person_id: account.person_id, grant_id: grant.id })
+        ).json(),
+      ).toEqual({ eligible: false, reason: 'accepted_receipt_missing' });
+    }
+  });
   it('preserves historical report grants with null and configured notice policies', async () => {
     const base = grants[0];
     if (!base) throw new Error('mock grants must include a report fixture');

@@ -1,7 +1,7 @@
 //! MCP Streamable HTTP endpoint (URM-271).
 //!
 //! One Bearer-authenticated JSON-RPC surface at `POST /api/v1/mcp`:
-//! `initialize`, `tools/list` and `tools/call`. The tool catalogue is the
+//! `initialize`, `ping`, `tools/list` and `tools/call`. The tool catalogue is the
 //! provider-declared resource-operation subset, filtered by the credential's
 //! live permission intersection; a call plans and confirms one
 //! `resource_operation` in a single transaction, so the worker still pulls the
@@ -18,7 +18,7 @@ use std::time::Duration;
 use axum::{
     Json, Router,
     extract::{State, rejection::JsonRejection},
-    http::{HeaderValue, StatusCode, header::ALLOW, header::HeaderName},
+    http::{StatusCode, header::ALLOW},
     response::{IntoResponse, Response},
     routing::post,
 };
@@ -45,9 +45,6 @@ use crate::{
 
 /// JSON-RPC / MCP protocol version this endpoint speaks.
 const PROTOCOL_VERSION: &str = "2025-06-18";
-
-/// Response header naming the MCP session created by `initialize`.
-const SESSION_HEADER: &str = "mcp-session-id";
 
 /// JSON-RPC `Invalid Request`.
 const INVALID_REQUEST: i32 = -32600;
@@ -86,7 +83,7 @@ pub(crate) async fn method_not_allowed() -> Response {
     path = "/api/v1/mcp",
     tag = "auth",
     security(("bearer" = [])),
-    description = "One JSON-RPC 2.0 request: initialize, tools/list or tools/call. \
+    description = "One JSON-RPC 2.0 request: initialize, ping, tools/list or tools/call. \
         A request without `id` is a notification and answers 202.",
     responses(
         (status = 200, description = "JSON-RPC response envelope; transport errors use 401"),
@@ -126,7 +123,8 @@ pub(crate) async fn rpc(
         return rpc_error(&id, INVALID_REQUEST, "method must be a string", None);
     };
     match method {
-        "initialize" => with_session_header(rpc_result(&id, &initialize_result()), Uuid::new_v4()),
+        "initialize" => rpc_result(&id, &initialize_result()),
+        "ping" => rpc_result(&id, &json!({})),
         "tools/list" => {
             let tools = match catalog(&state.pool, authorization).await {
                 Ok(tools) => tools,
@@ -182,15 +180,6 @@ fn failure_response(id: &Value, failure: RpcFailure) -> Response {
     Json(json!({ "jsonrpc": "2.0", "id": id, "error": error })).into_response()
 }
 
-fn with_session_header(response: Response, session_id: Uuid) -> Response {
-    let (mut parts, body) = response.into_parts();
-    parts.headers.insert(
-        HeaderName::from_static(SESSION_HEADER),
-        HeaderValue::from_str(&session_id.to_string()).expect("a uuid is a valid header value"),
-    );
-    Response::from_parts(parts, body)
-}
-
 /// One catalogue entry: a provider operation this credential may invoke.
 struct McpTool {
     name: String,
@@ -204,18 +193,63 @@ struct McpTool {
     input_schema: Value,
 }
 
-/// Builds the permission-filtered catalogue from every provider manifest that
-/// declares a resource spec.
+#[derive(sqlx::FromRow)]
+struct ResourceGrant {
+    kind: String,
+    resource_type: String,
+    operation: String,
+    target: String,
+    destination: Option<String>,
+}
+
+impl ResourceGrant {
+    fn allows(
+        &self,
+        kind: &str,
+        spec: &ResourceProviderSpec,
+        op: &crate::resource_contract::McpOperation<'_>,
+    ) -> bool {
+        self.kind == kind
+            && self.resource_type == op.resource_type
+            && self.operation == op.name
+            && self.target == if op.collection { "collection" } else { "object" }
+            && (!op.destination_required
+                || self.destination.as_deref().is_some_and(|parent| {
+                    spec.destination_grant_eligible(op.resource_type, op.name, parent)
+                }))
+    }
+}
+
+async fn resource_grants(
+    pool: &PgPool,
+    authorization: &PrincipalAuthorization,
+) -> Result<Vec<ResourceGrant>, sqlx::Error> {
+    sqlx::query_as(
+        "select distinct s.kind,g.resource_type,g.operation,g.target,d.container_type as destination
+         from source s join resource_operation_grant g on g.source_id=s.id
+         left join resource_operation_grant d on d.source_id=g.source_id and d.principal_id=g.principal_id
+           and d.resource_type=g.resource_type and d.operation=g.operation and d.scope='destination'
+           and d.target='object' and cardinality(d.external_ids)>0
+         where s.config->'allow_writes'='true'::jsonb and g.principal_id=$1 and g.scope='target' and g.container_type=''
+         and (g.target='collection' or cardinality(g.external_ids)>0)",
+    ).bind(authorization.principal_id).fetch_all(pool).await
+}
+
+/// Builds the catalogue from usable sources and the caller's effective grants.
 async fn catalog(
     pool: &PgPool,
     authorization: &PrincipalAuthorization,
 ) -> Result<Vec<McpTool>, sqlx::Error> {
     let rows = sqlx::query(
-        "select name, resource_spec::text as resource_spec from plugin_manifest \
-         where kind='provider' and resource_spec is not null order by name, package",
+        "select m.name, m.resource_spec::text as resource_spec from plugin_manifest m \
+         where m.kind='provider' and m.resource_spec is not null \
+         and exists (select 1 from source s where s.kind=m.name) \
+         and (select count(*) from plugin_manifest p where p.kind='provider' and p.name=m.name and p.resource_spec is not null)=1 \
+         order by m.name, m.package",
     )
     .fetch_all(pool)
     .await?;
+    let grants = resource_grants(pool, authorization).await?;
     let mut tools: BTreeMap<String, McpTool> = BTreeMap::new();
     for row in rows {
         let kind: String = row.get("name");
@@ -228,7 +262,9 @@ async fn catalog(
             continue;
         };
         for operation in spec.resource_managed_operations() {
-            if !authorization.holds(operation.permission) {
+            if !authorization.holds(operation.permission)
+                || !grants.iter().any(|grant| grant.allows(&kind, &spec, &operation))
+            {
                 continue;
             }
             let name = format!(
@@ -246,31 +282,41 @@ async fn catalog(
                 collection: operation.collection,
                 guarantee: operation.guarantee,
                 read: false,
-                input_schema: input_schema(operation.collection),
+                input_schema: input_schema(operation.collection, operation.destination_required),
             });
         }
         if authorization.holds("sources.manage") {
-            for (resource_type, title) in spec.readable_resource_types() {
-                let name = format!("resource_{}_{}_get", kind.replace('.', "_"), resource_type);
-                tools.entry(name.clone()).or_insert_with(|| McpTool {
-                    name,
-                    description: format!("{title}: get one live resource ({kind})"),
-                    kind: kind.clone(),
-                    resource_type: resource_type.to_owned(),
-                    operation: "get".to_owned(),
-                    collection: false,
-                    guarantee: ResourceGuarantee::ReadOnly,
-                    read: true,
-                    input_schema: input_schema(false),
-                });
-            }
+            add_read_tools(&mut tools, &spec, &kind);
         }
     }
     Ok(tools.into_values().collect())
 }
 
-fn input_schema(collection: bool) -> Value {
-    let required = if collection { json!(["source_name"]) } else { json!(["source_name", "ref"]) };
+fn add_read_tools(tools: &mut BTreeMap<String, McpTool>, spec: &ResourceProviderSpec, kind: &str) {
+    for (resource_type, title) in spec.readable_resource_types() {
+        let name = format!("resource_{}_{}_get", kind.replace('.', "_"), resource_type);
+        tools.entry(name.clone()).or_insert_with(|| McpTool {
+            name,
+            description: format!("{title}: get one live resource ({kind})"),
+            kind: kind.to_owned(),
+            resource_type: resource_type.to_owned(),
+            operation: "get".to_owned(),
+            collection: false,
+            guarantee: ResourceGuarantee::ReadOnly,
+            read: true,
+            input_schema: input_schema(false, false),
+        });
+    }
+}
+
+fn input_schema(collection: bool, destination_required: bool) -> Value {
+    let mut required = vec!["source_name"];
+    if !collection {
+        required.push("ref");
+    }
+    if destination_required {
+        required.push("destination");
+    }
     json!({
         "type": "object",
         "properties": {

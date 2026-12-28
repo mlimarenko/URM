@@ -315,7 +315,7 @@ for (const theme of ['light', 'dark'] as const) {
       await page.goto('/settings');
       await page.getByRole('tab', { name: 'API-токены', exact: true }).click();
       const table = page.getByRole('table', { name: 'API-токены', exact: true });
-      await expect(table.getByRole('cell', { name: 'Automation', exact: true })).toBeVisible();
+      await expect(table.getByRole('cell').getByText('Automation', { exact: true })).toBeVisible();
       const scrollFrame = table.locator('..');
       const widths = await scrollFrame.evaluate((element) => ({
         frame: element.getBoundingClientRect().width,
@@ -382,7 +382,10 @@ for (const theme of ['light', 'dark'] as const) {
       const details = page.locator(`[id="${detailsId ?? ''}"]`);
       await expect(details.getByText('Только чтение', { exact: true })).toBeVisible();
       await expect(
-        details.getByText('POSIX-группа доступна только для чтения.', { exact: true }),
+        details.getByText(
+          'Эта группа POSIX доступна только для просмотра. Измените состав в каталоге.',
+          { exact: true },
+        ),
       ).toBeVisible();
       await expect(details.getByText('Срок неизвестен')).toHaveCount(0);
       await expect(details.getByText('бессрочно')).toHaveCount(0);
@@ -418,6 +421,40 @@ for (const theme of ['light', 'dark'] as const) {
       expect(writes).toEqual([]);
     });
 
+    test('both inactive account links preserve the count and exclude missing login dates', async ({
+      page,
+    }) => {
+      await mockOverviewRisk(page, 0, []);
+      await page.route('**/api/reports/dead-accounts?*', (route) => {
+        const params = new URL(route.request().url()).searchParams;
+        const rows = ['2020-01-01T00:00:00Z', null].map((last_login_at, index) => ({
+          account_id: String(index),
+          login: `user-${index}`,
+          source_name: 'Directory',
+          external_id: `account-${index}`,
+          last_login_at,
+          never_logged_in: !last_login_at,
+          days_inactive: last_login_at ? 180 : null,
+        }));
+        const items = rows.filter(
+          (row) => row.last_login_at || params.get('never_logged_in') !== 'false',
+        );
+        return route.fulfill({ json: { items, total: items.length } });
+      });
+      for (const name of ['Открыть отчёт по учётным записям', 'Неактивные учётные записи 1']) {
+        await page.goto('/');
+        await expect(page.getByText('Без входа 90 дней и дольше: 1')).toBeVisible();
+        await page.getByRole('link', { name, exact: true }).click();
+        await expect(page.getByText('Найдено 1', { exact: true })).toBeVisible();
+        await expect(page.locator('tbody tr[data-entity-id]')).toHaveCount(1);
+        await page
+          .getByRole('checkbox', { name: 'Включить учётные записи без даты входа' })
+          .check();
+        await expect(page.getByText('Найдено 2', { exact: true })).toBeVisible();
+        await expect(page.getByText('дата входа не сообщена')).toBeVisible();
+      }
+    });
+
     test('overview keeps long risk details inside the viewport', async ({ page }) => {
       await mockOverviewRisk(page, 0, [
         {
@@ -439,6 +476,17 @@ for (const theme of ['light', 'dark'] as const) {
       await expectNoPageOverflow(page);
       await page.setViewportSize({ width: 320, height: 844 });
       await expectNoPageOverflow(page);
+      await page.setViewportSize({ width: 320, height: 480 });
+      const footer = page.getByRole('contentinfo');
+      await expect(footer).toBeInViewport({ ratio: 1 });
+      const main = page.getByRole('main');
+      expect(
+        await main.evaluate((element) => {
+          element.scrollTop = element.scrollHeight;
+          return element.scrollTop;
+        }),
+      ).toBeGreaterThan(0);
+      await expect(footer).toBeInViewport({ ratio: 1 });
     });
 
     for (const kind of ['dead-accounts', 'failed-runs'] as const) {
@@ -487,8 +535,10 @@ for (const theme of ['light', 'dark'] as const) {
     }, info) => {
       await page.goto('/people/p-1');
       await expect(page.getByRole('heading', { name: WIDE_PERSON, level: 1 })).toBeVisible();
-      await page.getByRole('button', { name: 'Подробности: POSIX', exact: true }).click();
-      await page.getByText('Технические сведения', { exact: true }).click();
+      const toggle = page.getByRole('button', { name: 'Подробности: POSIX', exact: true });
+      await toggle.click();
+      const details = page.locator(`[id="${await toggle.getAttribute('aria-controls')}"]`);
+      await details.getByText('Технические сведения', { exact: true }).click();
       await expect(page.getByText(`cn=POSIX,${LONG_DN}`, { exact: true })).toBeVisible();
       await expectNoPageOverflow(page);
       await page.getByRole('button', { name: 'Запустить процесс', exact: true }).click();

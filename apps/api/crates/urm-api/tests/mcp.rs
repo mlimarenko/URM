@@ -215,6 +215,7 @@ async fn register_resource_provider(pool: &PgPool, suffix: &str) -> (String, Str
         "read": {"get": true},
         "attributes": [{"name": "id", "title": "ID", "value_type": "string", "mutation_class": "protected"}],
         "operations": [
+            {"name":"move","action":action,"permission":"sources.manage","target":"object","effect":"write","idempotency":"safe","guarantee":"backend_atomic","destination":"required","attributes":[]},
             {
                 "name": "edit",
                 "action": action,
@@ -278,10 +279,42 @@ async fn issue_token(
             && plaintext[4..]
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
-        "token keeps the urm_<64 lowercase hex> shape: {plaintext}"
+        "token keeps the urm_<64 lowercase hex> shape"
     );
     let id = body["id"].as_str().expect("token id").parse().expect("token id is a uuid");
     (plaintext, id, cookie)
+}
+
+#[tokio::test]
+async fn directory_tools_follow_scope_changes_without_reinitializing() {
+    let (router, pool) = common::router_and_pool().await;
+    let (token, id, _) = issue_token(&router, &pool, &["people.read", "access.read"]).await;
+    let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+    let (_, _, before) =
+        common::request_bearer(&router, "POST", MCP_PATH, Some(&token), Some(list.clone())).await;
+    let tools = before["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 4);
+    for name in ["people_list", "people_get", "access_list", "access_grants_list"] {
+        assert!(tools.iter().any(|entry| entry["name"] == name));
+    }
+    for name in ["people_list", "access_list"] {
+        let response = mcp_call(&router, &token, name, json!({"limit":1})).await;
+        assert_eq!(response["result"]["isError"], false, "{name}");
+    }
+    sqlx::query("update api_token set permissions=array['people.read'] where id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, _, after) =
+        common::request_bearer(&router, "POST", MCP_PATH, Some(&token), Some(list)).await;
+    assert_eq!(after["result"]["tools"].as_array().unwrap().len(), 2);
+    for name in ["access_list", "roles_list", "runs_cancel", "sources_sync", "secrets_list"] {
+        let denied = mcp_call(&router, &token, name, json!({})).await;
+        assert_eq!(denied["error"]["message"], "unknown tool", "{name}");
+    }
+    let invalid = mcp_call(&router, &token, "people_get", json!({})).await;
+    assert_eq!(invalid["error"]["code"], -32602);
 }
 
 #[tokio::test]
@@ -316,11 +349,17 @@ async fn issued_token_initializes_and_revocation_takes_effect() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["result"]["serverInfo"]["name"], "urm");
     assert_eq!(body["result"]["protocolVersion"], "2025-06-18");
-    let session = headers
-        .get("mcp-session-id")
-        .and_then(|value| value.to_str().ok())
-        .expect("initialize creates an MCP session");
-    assert!(session.parse::<Uuid>().is_ok(), "session id is an opaque uuid: {session}");
+    assert!(headers.get("mcp-session-id").is_none(), "transport is stateless");
+    let (status, _, body) = common::request_bearer(
+        &router,
+        "POST",
+        MCP_PATH,
+        Some(&token),
+        Some(json!({"jsonrpc":"2.0","id":9,"method":"ping"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["result"], json!({}));
 
     // Only the digest is stored; the plaintext never reaches the row.
     let stored: (i32, i64) = sqlx::query_as(
@@ -358,10 +397,39 @@ async fn tools_list_is_the_permission_filtered_resource_catalogue() {
     let access_tool = format!("resource_{}_user_grant", kind.replace('.', "_"));
     let read_tool = format!("resource_{}_user_get", kind.replace('.', "_"));
 
-    let (sources_token, _, _) = issue_token(&router, &pool, &["sources.manage"]).await;
+    let (sources_token, token_id, _) = issue_token(&router, &pool, &["sources.manage"]).await;
     let (read_token, _, _) = issue_token(&router, &pool, &["people.read"]).await;
 
     let list = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"});
+    let (_, _, body) =
+        common::request_bearer(&router, "POST", MCP_PATH, Some(&sources_token), Some(list.clone()))
+            .await;
+    assert!(!body["result"]["tools"].as_array().unwrap().iter().any(|entry| entry["name"] == tool));
+    let call = json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
+        "params":{"name":tool,"arguments":{}}});
+    let (_, _, body) =
+        common::request_bearer(&router, "POST", MCP_PATH, Some(&sources_token), Some(call.clone()))
+            .await;
+    assert_eq!(body["error"]["code"], -32602);
+
+    let source: Uuid = sqlx::query_scalar(
+        "insert into source(name,kind,config) values($1,$2,'{\"allow_writes\":true}') returning id",
+    )
+    .bind(format!("mcp-source-{suffix}"))
+    .bind(&kind)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let (_, _, body) =
+        common::request_bearer(&router, "POST", MCP_PATH, Some(&sources_token), Some(list.clone()))
+            .await;
+    assert!(!body["result"]["tools"].as_array().unwrap().iter().any(|entry| entry["name"] == tool));
+    let (_, _, body) =
+        common::request_bearer(&router, "POST", MCP_PATH, Some(&sources_token), Some(call)).await;
+    assert_eq!(body["error"]["code"], -32602);
+    sqlx::query("insert into resource_operation_grant(principal_id,source_id,resource_type,operation,target,external_ids,attributes) \
+        select principal_id,$2,'user','edit','object',array['one'],array[]::text[] from api_token where id=$1")
+        .bind(token_id).bind(source).execute(&pool).await.unwrap();
     let (status, _, body) =
         common::request_bearer(&router, "POST", MCP_PATH, Some(&sources_token), Some(list.clone()))
             .await;
@@ -482,4 +550,42 @@ async fn native_tools_filter_permissions_and_recheck_calls() {
     )
     .await;
     assert_eq!(denied["error"]["code"], -32602);
+}
+
+#[tokio::test]
+async fn move_requires_a_destination_grant_on_the_same_source() {
+    let (router, pool) = common::router_and_pool().await;
+    let suffix = common::unique_suffix();
+    let (_, kind, _) = register_resource_provider(&pool, &suffix).await;
+    let name = format!("resource_{}_user_move", kind.replace('.', "_"));
+    let (token, id, _) = issue_token(&router, &pool, &["sources.manage"]).await;
+    let sources: Vec<Uuid> = sqlx::query_scalar("insert into source(name,kind,config) select $1 || n::text,$1,'{\"allow_writes\":true}'::jsonb from generate_series(1,2) n returning id")
+        .bind(&kind).fetch_all(&pool).await.unwrap();
+    for (index, (source, scope, container)) in [
+        (sources[0], "target", ""),
+        (sources[1], "destination", "user"),
+        (sources[0], "destination", "user"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        sqlx::query("insert into resource_operation_grant(principal_id,source_id,resource_type,operation,target,scope,container_type,external_ids,attributes) select principal_id,$2,'user','move','object',$3,$4,array['one'],array[]::text[] from api_token where id=$1")
+            .bind(id).bind(source).bind(scope).bind(container).execute(&pool).await.unwrap();
+        let (_, _, body) = common::request_bearer(
+            &router,
+            "POST",
+            MCP_PATH,
+            Some(&token),
+            Some(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})),
+        )
+        .await;
+        let entry = body["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == name);
+        assert_eq!(entry.is_some(), index == 2);
+        if let Some(tool) = entry {
+            assert_eq!(
+                tool["inputSchema"]["required"],
+                json!(["source_name", "ref", "destination"])
+            );
+        }
+    }
 }

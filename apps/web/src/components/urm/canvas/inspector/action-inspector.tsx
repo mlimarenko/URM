@@ -28,7 +28,12 @@ import { NodeEntryBindingField } from './node-entry-binding-field';
 import { useAuthoringValidity } from './save-guard';
 import { buildReferences, nodeReadScope } from './references';
 import { useChildCatalog } from './child-catalog';
-import { actionDefaults, actionInputsProjection, RESERVED_SOURCE_INPUT } from './action-inputs';
+import {
+  actionDefaults,
+  actionInputsProjection,
+  hasProcessNoticePolicy,
+  RESERVED_SOURCE_INPUT,
+} from './action-inputs';
 import { FieldDiagnostics } from './field-diagnostics';
 import { fieldErrorId } from './field-ids';
 import { fieldPathKey } from '../model/diagnostics';
@@ -90,7 +95,6 @@ function ActionInputField({
 }
 
 const ON_FAIL = ['rollback', 'pause', 'continue', 'fail'] as const;
-const PROCESS_NOTICE_ACTIONS = new Set(['access.grant', 'access.adopt', 'access.renew']);
 
 function ActionSourceField({
   nodeId,
@@ -208,7 +212,7 @@ function hasInputControl(schema: unknown, field: string): boolean {
 }
 
 function withoutNoticePolicy(item: ActionDefinition | undefined): ActionDefinition | undefined {
-  if (!item || !PROCESS_NOTICE_ACTIONS.has(item.name)) return item;
+  if (!item || !hasProcessNoticePolicy(item.name)) return item;
   const schema = item.inputs_schema;
   if (!isObject(schema) || !isObject(schema.properties)) return item;
   return {
@@ -344,7 +348,7 @@ export function ActionInspector({
   const action = catalog.options?.find((item) => item.name === node.action);
   const projection = actionInputsProjection(withoutNoticePolicy(action));
   const inputs = isObject(node.inputs) ? node.inputs : {};
-  const processNotices = PROCESS_NOTICE_ACTIONS.has(node.action ?? '');
+  const processNotices = hasProcessNoticePolicy(node.action);
   const schemaInputs = processNotices
     ? Object.fromEntries(Object.entries(inputs).filter(([key]) => key !== 'notice_policy'))
     : inputs;
@@ -369,9 +373,6 @@ export function ActionInspector({
 
   const selectAction = (item: ActionDefinition) => {
     const defaults = actionDefaults(withoutNoticePolicy(item), inputs);
-    if (PROCESS_NOTICE_ACTIONS.has(item.name) && !Object.hasOwn(defaults, 'notice_policy')) {
-      defaults.notice_policy = { stages: [] };
-    }
     onUpdate({ action: item.name, inputs: defaults }, `node:${node.id}:action`);
     setChanging(false);
   };
@@ -440,7 +441,13 @@ export function ActionInspector({
         />
       </div>
       {schemaPanel}
-      {processNotices ? (
+      {node.action === 'access.renew' && inputs.notice_policy === 'retain' ? (
+        <p className="text-xs text-muted-foreground">
+          {language === 'ru'
+            ? 'Сохранить текущие настройки уведомлений'
+            : 'Keep current notification settings'}
+        </p>
+      ) : processNotices ? (
         <ProcessAccessInput
           key={`${node.id}:${node.action ?? ''}`}
           value={inputs.notice_policy}
@@ -470,7 +477,7 @@ export function ActionInspector({
         )
         .map(([field, violations]) => (
           <div key={field}>
-            <p className="text-[11px] text-muted-foreground">{field.replace(/^inputs\//, '')}</p>
+            <p className="text-xs text-muted-foreground">{field.replace(/^inputs\//, '')}</p>
             <FieldDiagnostics
               id={fieldErrorId(`${node.id}-${String(index)}`, field)}
               violations={violations}

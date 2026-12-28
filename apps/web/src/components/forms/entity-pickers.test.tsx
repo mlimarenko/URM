@@ -360,7 +360,7 @@ describe('Entity pickers in SchemaForm', () => {
     expect(screen.queryByText('Сотрудник для поиска учётной записи')).toBeNull();
 
     // Account picker explains that person needs to be chosen first
-    expect(screen.getByText('Сначала выберите сотрудника выше')).toBeInTheDocument();
+    expect(screen.getByText('Сначала выберите сотрудника')).toBeInTheDocument();
 
     // Group picker button is displayed
     expect(screen.getByRole('button', { name: /Выберите групп.* доступа/i })).toBeInTheDocument();
@@ -498,7 +498,7 @@ describe('readonly confirmation labels', () => {
     );
   });
 
-  it('falls back to raw IDs when the account is not on the selected person or source is missing', async () => {
+  it('hides registry IDs when the account is not on the selected person or source is missing', async () => {
     vi.mocked(api.getPerson).mockResolvedValue(
       person('Иван Петров', [account(otherAccountId, 'other.login')]),
     );
@@ -510,19 +510,19 @@ describe('readonly confirmation labels', () => {
     await waitFor(() => {
       expect(personInput).toHaveValue('Иван Петров');
     });
-    expect(accountInput).toHaveValue(accountId);
+    expect(accountInput).toHaveValue('—');
     expect(accountInput).not.toHaveValue('other.login');
-    expect(sourceInput).toHaveValue(sourceId);
+    expect(sourceInput).toHaveValue('—');
   });
 
-  it('does not query person labels without people.read and keeps raw IDs', async () => {
+  it('does not query person labels without people.read and hides registry IDs', async () => {
     renderConfirm(vi.fn(), (permission) => permission !== 'people.read');
     await waitFor(() => {
       expect(api.listSources).toHaveBeenCalled();
     });
     expect(api.getPerson).not.toHaveBeenCalled();
-    expect(screen.getByRole('textbox', { name: 'Сотрудник' })).toHaveValue(personId);
-    expect(screen.getByRole('textbox', { name: 'Учётная запись' })).toHaveValue(accountId);
+    expect(screen.getByRole('textbox', { name: 'Сотрудник' })).toHaveValue('—');
+    expect(screen.getByRole('textbox', { name: 'Учётная запись' })).toHaveValue('—');
   });
 });
 
@@ -624,10 +624,10 @@ describe('linked account picker', () => {
     }
     const answers = () => JSON.parse(screen.getByTestId('answers').textContent) as JsonObject;
     renderWithClient(<Harness />);
-    expect(screen.getAllByRole('button', { name: /Выберите сотрудников/ })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: /Выберите сотрудник(?:а|ов)/ })).toHaveLength(1);
     expect(screen.queryByText('Сотрудник для поиска учётной записи')).toBeNull();
 
-    await userEvent.click(screen.getByRole('button', { name: /Выберите сотрудников/ }));
+    await userEvent.click(screen.getByRole('button', { name: /Выберите сотрудник(?:а|ов)/ }));
     const personDialog = within(await screen.findByRole('dialog'));
     await userEvent.click(await personDialog.findByRole('button', { name: /Alice/ }));
     await userEvent.click(personDialog.getByRole('button', { name: 'Готово' }));
@@ -638,6 +638,11 @@ describe('linked account picker', () => {
     await waitFor(() => {
       expect(answers()).toEqual({ person_id: aliceId, account_id: aliceAccountId });
     });
+    const accountTrigger = screen.getByRole('combobox');
+    expect(accountTrigger).toHaveTextContent('alice1');
+    expect(accountTrigger).toHaveTextContent('corp-directory');
+    expect(screen.queryByText(aliceAccountId)).toBeNull();
+    expect(screen.getAllByText(/alice1/)).toHaveLength(1);
 
     await userEvent.click(screen.getByRole('button', { name: /Изменить сотрудника/ }));
     const changeDialog = within(await screen.findByRole('dialog'));
@@ -755,8 +760,9 @@ describe('server-backed entity search', () => {
     await userEvent.click(screen.getByRole('combobox', { name: 'Источник групп' }));
     await userEvent.click(await screen.findByRole('option', { name: 'ad' }));
     const group = await screen.findByRole('button', { name: /Missing/ });
-    expect(group).toHaveTextContent('Locator DN: cn=missing,dc=example');
-    expect(group).toHaveTextContent('External ID: 25ba0000-0000-4000-8000-000000000001');
+    expect(group).not.toHaveTextContent('cn=missing,dc=example');
+    expect(group).toHaveTextContent('ad');
+    expect(group).not.toHaveTextContent('25ba0000-0000-4000-8000-000000000001');
     await userEvent.click(group);
     expect(change).toHaveBeenCalledWith('77777777-7777-4777-8777-777777777777');
   });
@@ -1219,9 +1225,9 @@ describe('server-backed entity search', () => {
         );
       }
       renderWithClient(<Account />);
-      await userEvent.click(screen.getByRole('button', { name: /Выберите сотрудников/ }));
+      await userEvent.click(screen.getByRole('button', { name: /Выберите сотрудник(?:а|ов)/ }));
       const dialog = within(screen.getByRole('dialog'));
-      await userEvent.type(dialog.getByPlaceholderText('Поиск по имени, логину, почте…'), 'alice');
+      await userEvent.type(dialog.getByPlaceholderText('Имя, логин или почта'), 'alice');
       await userEvent.click(await dialog.findByRole('button', { name: /Alice/ }));
       await userEvent.click(dialog.getByRole('button', { name: 'Готово' }));
       await screen.findByRole('combobox');
@@ -1234,6 +1240,143 @@ describe('server-backed entity search', () => {
       expect(change).toHaveBeenLastCalledWith(multiple ? ['acc-2', 'acc-1'] : 'acc-1');
     },
   );
+
+  it('shows account and group identity from names, logins and sources without raw UUIDs', async () => {
+    const accountId = '44444444-4444-4444-8444-444444444444';
+    const groupId = '55555555-5555-4555-8555-555555555555';
+    vi.mocked(api.listPeople).mockResolvedValue({
+      items: [
+        {
+          id: '11111111-1111-4111-8111-111111111111',
+          display_name: 'Alice',
+          login: 'alice',
+          primary_source_id: 'src-1',
+          primary_source_name: 'ad',
+          email: null,
+          created_at: '',
+          retired_at: null,
+        },
+      ],
+      total: 1,
+      offset: 0,
+      limit: 100,
+    });
+    vi.mocked(api.getPerson).mockResolvedValue({
+      id: '11111111-1111-4111-8111-111111111111',
+      display_name: 'Alice',
+      primary_source_id: 'src-1',
+      primary_source_name: 'ad',
+      created_at: '',
+      retirement: null,
+      accounts: [
+        {
+          id: accountId,
+          source_id: 'src-1',
+          source_name: 'ad',
+          external_id: '66666666-6666-4666-8666-666666666666',
+          locator_dn: 'CN=alice.login,OU=People,DC=example',
+          attributes: { login: 'alice.login', mail: 'alice@example.test' },
+          capabilities: null,
+          management_available: false,
+          management_unavailable_reason: null,
+          groups: [],
+          absent_since: null,
+        },
+      ],
+    });
+    vi.mocked(api.listSourceGroups).mockResolvedValue({
+      items: [
+        {
+          id: groupId,
+          source_id: 'src-1',
+          source_name: 'ad',
+          external_id: '77777777-7777-4777-8777-777777777777',
+          locator_dn: 'CN=Team One,OU=Groups,DC=example',
+          display_name: 'Team One',
+          members_count: 2,
+          management_available: true,
+          management_unavailable_reason: null,
+        },
+      ],
+      total: 1,
+      offset: 0,
+      limit: 100,
+    });
+    const accountChange = vi.fn();
+    const groupChange = vi.fn();
+    renderWithClient(
+      <>
+        <AccountPickerField
+          name="account"
+          value={accountId}
+          label={<span>Учётная запись</span>}
+          help={null}
+          attributes={{ 'data-form-field': 'account' }}
+          required={false}
+          linkedPerson
+          linkedPersonId="11111111-1111-4111-8111-111111111111"
+          onChange={accountChange}
+        />
+        <GroupPickerField
+          name="group"
+          value={groupId}
+          label={<span>Группа</span>}
+          help={null}
+          attributes={{ 'data-form-field': 'group' }}
+          required={false}
+          single
+          onChange={groupChange}
+        />
+      </>,
+    );
+    expect(await screen.findByText('alice.login')).toBeVisible();
+    expect(screen.getByRole('combobox')).toHaveTextContent('alice.login');
+    expect(screen.getByRole('combobox')).toHaveTextContent('ad');
+    expect(screen.queryByText(accountId)).toBeNull();
+    expect(screen.queryByText('66666666-6666-4666-8666-666666666666')).toBeNull();
+    expect(screen.getByText('Группа доступа недоступна')).toBeInTheDocument();
+    expect(screen.queryByText(groupId)).toBeNull();
+    const groupSection = screen.getByRole('group', { name: 'Группа' });
+    expect(groupSection.querySelector('input[type="hidden"]')).toHaveValue(groupId);
+    expect(accountChange).not.toHaveBeenCalled();
+    expect(groupChange).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('combobox'));
+    const accountOption = await screen.findByRole('option', { name: /alice.login/ });
+    expect(accountOption).toHaveTextContent('ad');
+    expect(accountOption).not.toHaveTextContent(accountId);
+    expect(accountOption).not.toHaveTextContent('66666666-6666-4666-8666-666666666666');
+    await userEvent.keyboard('{Escape}');
+    await userEvent.click(screen.getByRole('button', { name: /Изменить группу доступа/ }));
+    await selectGroupSource(userEvent.setup());
+    const dialog = within(await screen.findByRole('dialog'));
+    const option = await dialog.findByRole('button', { name: /Team One/ });
+    expect(option).toHaveTextContent('ad');
+    expect(option).not.toHaveTextContent('77777777-7777-4777-8777-777777777777');
+    expect(groupChange).not.toHaveBeenCalled();
+  });
+
+  it('shows an unresolved account without a raw UUID and keeps its stored ID', () => {
+    const accountId = '88888888-8888-4888-8888-888888888888';
+    const change = vi.fn();
+    renderWithClient(
+      <AccountPickerField
+        name="account"
+        value={[accountId]}
+        label={<span>Учётная запись</span>}
+        help={null}
+        attributes={{ 'data-form-field': 'account' }}
+        required={false}
+        multiple
+        onChange={change}
+      />,
+    );
+    expect(screen.getByText('Учётная запись недоступна')).toBeInTheDocument();
+    expect(screen.queryByText(accountId)).toBeNull();
+    expect(
+      screen.getByRole('button', { name: 'Удалить недоступную учётную запись' }),
+    ).toBeVisible();
+    expect(change).not.toHaveBeenCalled();
+  });
 
   function Picker({ kind }: { kind: 'person' | 'group' }) {
     const [value, setValue] = useState<unknown>();
@@ -1315,7 +1458,7 @@ describe('server-backed entity search', () => {
         );
       }
       renderWithClient(<Person />);
-      await userEvent.click(screen.getByRole('button', { name: /Выберите сотрудников/ }));
+      await userEvent.click(screen.getByRole('button', { name: /Выберите сотрудник(?:а|ов)/ }));
       const dialog = within(screen.getByRole('dialog'));
       await userEvent.click(await dialog.findByRole('button', { name: /Alice/ }));
       await userEvent.click(dialog.getByRole('button', { name: /Bob/ }));
@@ -1362,7 +1505,7 @@ describe('server-backed entity search', () => {
     });
     const user = userEvent.setup();
     renderWithClient(<Picker kind="person" />);
-    await user.click(screen.getByRole('button', { name: /Выберите сотрудников/ }));
+    await user.click(screen.getByRole('button', { name: /Выберите сотрудник(?:а|ов)/ }));
     const dialog = within(screen.getByRole('dialog'));
     await dialog.findByText('Employee 0');
     expect(dialog.queryByText('Employee 100')).not.toBeInTheDocument();
@@ -1375,7 +1518,7 @@ describe('server-backed entity search', () => {
     await dialog.findByText('Employee 100');
     expect(api.listPeople).toHaveBeenLastCalledWith({ limit: 100, offset: 100 });
     await user.click(dialog.getByRole('button', { name: /Employee 100/ }));
-    const search = dialog.getByPlaceholderText('Поиск по имени, логину, почте…');
+    const search = dialog.getByPlaceholderText('Имя, логин или почта');
     const calls = vi.mocked(api.listPeople).mock.calls.length;
     await user.type(search, 'e');
     await dialog.findByText('Введите не менее 2 символов для поиска');
@@ -1517,7 +1660,7 @@ describe('server-backed entity search', () => {
       renderWithClient(<Picker kind={kind} />);
       await user.click(
         screen.getByRole('button', {
-          name: kind === 'person' ? /Выберите сотрудников/ : /Выберите группы доступа/,
+          name: kind === 'person' ? /Выберите сотрудник(?:а|ов)/ : /Выберите группы доступа/,
         }),
       );
       if (kind === 'group') await selectGroupSource(user);
@@ -1596,7 +1739,7 @@ describe('grant picker recovery', () => {
 
   it('does not load grants before a person is selected', () => {
     renderWithClient(<Grant personId="" />);
-    expect(screen.getByText('Сначала выберите сотрудника выше')).toBeInTheDocument();
+    expect(screen.getByText('Сначала выберите сотрудника')).toBeInTheDocument();
     expect(api.listGrants).not.toHaveBeenCalled();
     expect(screen.queryByText(empty)).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
@@ -2060,7 +2203,8 @@ describe('role-based group presets', () => {
       expect(screen.getByRole('button', { name: /Access groups/ })).toHaveAccessibleName(
         'Access groups Add access group',
       );
-      expect(screen.getByRole('button', { name: 'Remove g-1' })).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Remove unavailable group' })).toBeVisible();
+      expect(screen.queryByText('g-1')).toBeNull();
       await user.click(screen.getByRole('button', { name: /Access groups/ }));
       const enDialog = within(screen.getByRole('dialog'));
       expect(enDialog.getByRole('heading', { name: 'Select access groups' })).toBeVisible();

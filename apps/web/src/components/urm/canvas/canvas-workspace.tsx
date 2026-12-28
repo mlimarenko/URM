@@ -45,6 +45,7 @@ import { CanvasHistoryControls, CanvasViewModeToggle } from './canvas-toolbar';
 import type { RunStepStatus } from './canvas-node';
 import { useNarrowLayout } from './hooks/use-narrow-layout';
 import { BlockInspector } from './inspector/block-inspector';
+import { actionDefaults } from './inspector/action-inputs';
 import { buildReferences } from './inspector/references';
 import { useChildCatalogData } from './inspector/child-catalog';
 import { ChildCatalogProvider } from './inspector/child-catalog-provider';
@@ -242,7 +243,7 @@ function GraphWorkspace(
         }`}
       >
         {!readOnly && !narrow && props.palettePane ? (
-          <fieldset disabled={props.renamePending} className="m-0 min-w-0 border-0 p-0">
+          <fieldset disabled={props.renamePending} className="m-0 min-h-0 min-w-0 border-0 p-0">
             {props.palettePane}
           </fieldset>
         ) : null}
@@ -562,6 +563,24 @@ function renderSchemaNotices(props: {
   );
 }
 
+/** Read-only and unsaved hints share the workspace status line above the canvas. */
+function WorkspaceStatus({
+  readOnly,
+  dirty,
+  saving,
+}: Readonly<{ readOnly: boolean; dirty: boolean; saving: boolean }>): ReactNode {
+  const t = useText();
+  if (readOnly) {
+    return (
+      <output className="text-xs text-muted-foreground">
+        {t(saving ? 'saving' : 'workspacePublishedHint')}
+      </output>
+    );
+  }
+  if (!dirty) return null;
+  return <output className="text-xs font-medium text-warn">{t('workspaceUnsaved')}</output>;
+}
+
 export function ProcessWorkspace({
   body,
   parentPublished = false,
@@ -626,6 +645,13 @@ export function ProcessWorkspace({
     setInspectorLayout(measuredNarrow);
   }
   const narrow = hasInvalidNumericDraft ? inspectorLayout : measuredNarrow;
+  const actions = useQuery({
+    queryKey: ['action-catalog'],
+    queryFn: api.listActions,
+    retry: false,
+    // Каталог нужен и для осмотра опубликованного блока, не только добавления.
+    enabled: true,
+  });
   const trackedDispatch = useCallback<Dispatch<EditorAction>>(
     (action) => {
       const invalid = [...saveGuards.current].some((entry) => entry.phase === 'numeric');
@@ -634,18 +660,18 @@ export function ProcessWorkspace({
         ['setSelection', 'addNode', 'deleteSelection', 'undo', 'redo'].includes(action.type)
       )
         return;
+      if (action.type === 'addNode' && action.kind === 'action' && action.action) {
+        const definition = actions.data?.find((item) => item.name === action.action);
+        if (definition) {
+          renameDispatch({ ...action, inputs: actionDefaults(definition, {}) });
+          return;
+        }
+      }
       renameDispatch(action);
     },
-    [renameDispatch],
+    [renameDispatch, actions.data],
   );
 
-  const actions = useQuery({
-    queryKey: ['action-catalog'],
-    queryFn: api.listActions,
-    retry: false,
-    // Каталог нужен и для осмотра опубликованного блока, не только добавления.
-    enabled: true,
-  });
   const secrets = useQuery({
     queryKey: ['secrets'],
     queryFn: api.listSecrets,
@@ -943,17 +969,10 @@ export function ProcessWorkspace({
           }}
         />
       ) : null}
-      {readOnly ? (
-        <output className="text-xs text-muted-foreground">
-          {t(saving ? 'saving' : 'workspacePublishedHint')}
-        </output>
-      ) : dirty ? (
-        <output className="text-xs font-medium text-warn">{t('workspaceUnsaved')}</output>
-      ) : null}
+      <WorkspaceStatus readOnly={readOnly} dirty={dirty} saving={saving} />
 
       {diagnosticCount > 0 ? (
-        <div
-          role="region"
+        <section
           aria-label={t('canvasDiagnosticsCount', { count: diagnosticCount })}
           className="flex flex-wrap items-center gap-2 rounded-md border border-danger/30 bg-danger/5 px-3 py-2 text-xs text-danger"
         >
@@ -1006,7 +1025,7 @@ export function ProcessWorkspace({
               {items.map((item) => graphViolationLabel(item.code, language)).join('; ')}
             </button>
           ))}
-        </div>
+        </section>
       ) : null}
 
       <GraphWorkspace

@@ -8,9 +8,12 @@ WORKDIR /web
 COPY apps/web/package.json apps/web/package-lock.json ./
 RUN npm ci
 COPY apps/web/ ./
+COPY templates/access-adopt.json templates/access-revoke.json templates/access-remove-observed.json /templates/
 COPY apps/api/crates/urm-api/src/settings/branding.svg /api/crates/urm-api/src/settings/branding.svg
+COPY apps/api/openapi.json /api/openapi.json
 ARG URM_GIT_REVISION=unknown
-ENV VITE_URM_RELEASE=$URM_GIT_REVISION
+ARG APP_VERSION
+ENV VITE_APP_VERSION=$APP_VERSION VITE_URM_RELEASE=$URM_GIT_REVISION
 # Hidden source maps: symbolication input for the API runtime, never referenced
 # from the served assets and never copied into URM_API_STATIC_DIR.
 RUN npm run build \
@@ -20,7 +23,28 @@ RUN npm run build \
        'mkdir -p "/web/sourcemaps/$(dirname "$1")" && mv "$1" "/web/sourcemaps/$1"' _ {} \;
 
 
-FROM rust:1.100.0-slim-trixie AS rust-builder
+FROM docker.io/library/buildpack-deps:trixie@sha256:9ee2912b56201d736f585ef31f2ded84cd003b072c500d771d754d02c7f66dcc AS rust-builder
+
+ENV RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH=/usr/local/cargo/bin:$PATH
+RUN set -eux; \
+    arch="$(dpkg --print-architecture)"; \
+    case "$arch" in \
+        'amd64') rustArch='x86_64-unknown-linux-gnu'; rustupSha256='dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13'; ;; \
+        'arm64') rustArch='aarch64-unknown-linux-gnu'; rustupSha256='62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125'; ;; \
+        *) echo >&2 "unsupported architecture: $arch"; exit 1; ;; \
+    esac; \
+    url="https://static.rust-lang.org/rustup/archive/1.29.4/${rustArch}/rustup-init"; \
+    curl -fsSL "$url" -o /tmp/rustup-init; \
+    echo "${rustupSha256}  /tmp/rustup-init" | sha256sum -c -; \
+    chmod +x /tmp/rustup-init; \
+    /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain 1.101.0 --default-host "${rustArch}"; \
+    rm -f /tmp/rustup-init; \
+    rustup component add rustfmt clippy; \
+    rustc --version; \
+    cargo --version
+
 WORKDIR /app
 # Runtime revision identity: baked into the binary here so `GET /version` can
 # report which commit the running image came from. Both args are optional: a

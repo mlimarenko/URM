@@ -400,7 +400,10 @@ function RunPage() {
     >
       <RunMetrics detail={detail} live={live} />
       <RunAlerts detail={detail} steps={run.data.steps} cleaned={cleaned} />
-      {detail.cancel_requested_at !== null || compensation.entries.length > 0 ? (
+      {detail.cancel_requested_at !== null ||
+      run.data.steps.some((step) => step.phase === 'compensation') ||
+      ((detail.status === 'failed' || detail.status === 'canceled') &&
+        compensation.entries.length > 0) ? (
         <RunCompensationSummary summary={compensation} runStatus={detail.status} />
       ) : null}
       {!cleaned ? (
@@ -444,27 +447,20 @@ function RunPage() {
         <div className="flex flex-col gap-3">
           <div
             role="tablist"
+            tabIndex={-1}
             aria-label={t('runGraphTitle')}
             className="flex flex-wrap gap-x-5 border-b border-border"
             onKeyDown={(event) => {
-              if (
-                event.key === 'ArrowRight' ||
-                event.key === 'ArrowLeft' ||
-                event.key === 'Home' ||
-                event.key === 'End'
-              ) {
-                event.preventDefault();
-                const next =
-                  event.key === 'Home'
-                    ? 'steps'
-                    : event.key === 'End'
-                      ? 'graph'
-                      : currentTab === 'steps'
-                        ? 'graph'
-                        : 'steps';
-                setActiveTab(next);
-                document.getElementById(`run-tab-${next}`)?.focus();
+              let next: 'steps' | 'graph' | undefined;
+              if (event.key === 'Home') next = 'steps';
+              else if (event.key === 'End') next = 'graph';
+              else if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+                next = currentTab === 'steps' ? 'graph' : 'steps';
               }
+              if (!next) return;
+              event.preventDefault();
+              setActiveTab(next);
+              document.getElementById(`run-tab-${next}`)?.focus();
             }}
           >
             {(

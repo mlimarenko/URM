@@ -1,4 +1,4 @@
-import { useRef, type MouseEvent, type ReactNode } from 'react';
+import { cloneElement, type ReactElement, useRef, type MouseEvent, type ReactNode } from 'react';
 import { MoreHorizontal } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -29,7 +29,7 @@ export interface RowInlineAction {
   icon: ReactNode;
   onSelect?: (() => void) | undefined;
   /** Pre-rendered link element (e.g. TanStack Router `<Link>`) rendered via `asChild`. */
-  link?: ReactNode | undefined;
+  link?: ReactElement | undefined;
   disabled?: boolean | undefined;
   busy?: boolean | undefined;
   destructive?: boolean | undefined;
@@ -67,7 +67,7 @@ function RowIconButton({ action }: Readonly<{ action: RowInlineAction }>) {
       aria-label={ariaLabel}
       onClick={stopActionClick}
     >
-      {action.link}
+      {cloneElement(action.link, {}, action.icon)}
     </Button>
   ) : (
     <Button

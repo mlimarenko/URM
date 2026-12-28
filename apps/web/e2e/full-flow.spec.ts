@@ -302,7 +302,7 @@ async function fillRunForm(page: Page, values: LaunchValues) {
         await pickInDialog(
           page,
           filter.locator('xpath=..').getByRole('button').first(),
-          'Поиск по имени, логину, почте…',
+          'Имя, логин или почта',
           value.person,
           value.person,
         );
@@ -335,7 +335,7 @@ async function fillRunForm(page: Page, values: LaunchValues) {
       await pickInDialog(
         page,
         control.locator('xpath=..').getByRole('button').first(),
-        'Поиск по имени, логину, почте…',
+        'Имя, логин или почта',
         value,
         value,
       );

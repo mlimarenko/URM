@@ -1,3 +1,4 @@
+import { parseTableFilters, matchesTableFilter } from '@/lib/table-filters';
 import type { AccessEntry, AccessGrant } from '@/api';
 import { accounts, grants, groupById, noticeLeadDays, personById, sourceById } from './db';
 
@@ -6,10 +7,6 @@ const observedAt = new Date(Date.now() - 60_000).toISOString();
 function inView(entry: AccessEntry, view: string): boolean {
   const grant = entry.grant;
   switch (view) {
-    case 'managed':
-      return grant !== null;
-    case 'observed':
-      return grant === null && entry.observed;
     case 'history':
       return Boolean(grant && (Boolean(grant.revoked_at) || grant.state === 'expired'));
     case 'approaching': {
@@ -77,6 +74,7 @@ export function mockAccessInventory(url: URL): AccessEntry[] {
   const personId = url.searchParams.get('person_id');
   const sourceId = url.searchParams.get('source_id');
   const term = (url.searchParams.get('q') ?? '').toLocaleLowerCase();
+  const filters = parseTableFilters(url.searchParams.get('filters'));
   const result: AccessEntry[] = [];
   for (const account of accounts) {
     if (
@@ -87,7 +85,19 @@ export function mockAccessInventory(url: URL): AccessEntry[] {
       continue;
     result.push(
       ...accountEntries(account, byAccount.get(account.id) ?? [], view).filter((entry) => {
-        return inView(entry, view) && (!term || matchesAccessSearch(entry, term));
+        const dates = {
+          observed: entry.observed_at,
+          granted: entry.grant?.granted_at,
+          revoked: entry.grant?.revoked_at,
+          term: entry.grant?.expires_at,
+        };
+        return (
+          Object.entries(dates).every(
+            ([key, date]) => !filters[key] || matchesTableFilter(date, filters[key], 'date'),
+          ) &&
+          inView(entry, view) &&
+          (!term || matchesAccessSearch(entry, term))
+        );
       }),
     );
   }

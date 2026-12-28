@@ -14,13 +14,12 @@ import type { ActionDefinition, Violation } from '@/api';
 import { Button } from '@/components/ui/button';
 import { useText } from '@/i18n/messages';
 import { cn } from '@/lib/utils';
-import { parseBlockPayload } from './block-types';
 import { indexViolations } from './model/diagnostics';
 import { useLanguage } from '@/i18n/context';
 import { nodeDisplayLabel } from './model/node-label';
 import { ArrowRight, CornerUpLeft, Circle, BookOpen } from 'lucide-react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { BlockTypeIcon, blockTypeLabel } from './block-types';
+import { BlockTypeIcon, blockTypeLabel, parseBlockPayload } from './block-types';
 import {
   canRedo,
   canUndo,
@@ -673,10 +672,7 @@ export function Canvas({
           ))}
         </div>
         {armedNode ? (
-          <div
-            role="status"
-            className="pointer-events-auto absolute inset-x-3 top-3 z-10 max-w-fit flex items-center gap-2 rounded-md border border-primary bg-card px-2.5 py-1.5 text-xs shadow-sm"
-          >
+          <output className="pointer-events-auto absolute inset-x-3 top-3 z-10 max-w-fit flex items-center gap-2 rounded-md border border-primary bg-card px-2.5 py-1.5 text-xs shadow-sm">
             <span className="min-w-0 wrap-anywhere">
               {t('canvasConnectPickTarget', {
                 from: nodeDisplayLabel(armedNode, language, catalog),
@@ -685,7 +681,7 @@ export function Canvas({
             <Button type="button" variant="outline" size="xs" onClick={connection.cancel}>
               {t('canvasConnectCancel')}
             </Button>
-          </div>
+          </output>
         ) : null}
 
         {marquee ? (
@@ -728,9 +724,8 @@ export function Canvas({
         ) : null}
       </div>
       {state.doc.body.nodes.length > 0 && (
-        <div
-          className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-t border-border bg-card px-3 py-1.5 text-xs text-muted-foreground"
-          role="group"
+        <fieldset
+          className="m-0 flex min-w-0 shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-t border-border bg-card px-3 py-1.5 text-xs text-muted-foreground"
           aria-label={t('canvasLegend')}
         >
           <Popover>
@@ -801,7 +796,7 @@ export function Canvas({
               </Button>
             </div>
           )}
-        </div>
+        </fieldset>
       )}
     </div>
   );

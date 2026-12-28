@@ -183,10 +183,11 @@ test.describe('повторная отправка', () => {
     await page.getByRole('button', { name: 'Принять сотрудника' }).click();
     await page.getByRole('combobox', { name: 'Источник' }).click();
     await page.getByRole('option', { name: /e2e.people.primary/ }).click();
-    await page.getByLabel('Логин', { exact: true }).fill('e2e-login');
-    await page.getByLabel('Имя', { exact: true }).fill('E2E');
-    await page.getByLabel('Фамилия', { exact: true }).fill('Person');
-    await page.getByLabel('Почта', { exact: true }).fill('e2e-login@example.org');
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Логин', { exact: true }).fill('e2e-login');
+    await dialog.getByLabel('Имя', { exact: true }).fill('E2E');
+    await dialog.getByLabel('Фамилия', { exact: true }).fill('Person');
+    await dialog.getByLabel('Почта', { exact: true }).fill('e2e-login@example.org');
 
     await page.getByRole('button', { name: 'Создать', exact: true }).click();
     await expect.poll(() => posts.count).toBe(1);

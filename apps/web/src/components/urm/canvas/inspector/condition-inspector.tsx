@@ -80,7 +80,7 @@ export function ConditionInspector({
                     <ArrowDown className="size-3.5" aria-hidden="true" />
                   </Button>
                   {edge.when ? null : (
-                    <span className="rounded-sm border border-border px-1 text-[11px] text-muted-foreground">
+                    <span className="rounded-sm border border-border px-1 text-xs text-muted-foreground">
                       {t('inspectorEdgeDefault')}
                     </span>
                   )}

@@ -27,6 +27,7 @@ import {
 } from '@/components/forms/schema-model';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Checkbox } from '@/components/ui/checkbox';
+import { ServiceIcon } from './service-icon';
 
 const sourceSaves = createSaveStore<{
   name: string;
@@ -91,16 +92,27 @@ function SourceTypeChooser({
         aria-describedby={errorId}
         className="flex min-h-9 cursor-pointer list-none items-center justify-between gap-2 rounded-sm text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       >
-        <span>
-          {selectedKind
-            ? sourceTypeLabel(selectedKind, language, schema?.title)
-            : t('sourceTypeLabel')}
+        <span className="flex min-w-0 items-center gap-2">
+          {selectedKind ? (
+            <>
+              <span className="grid size-7 shrink-0 place-items-center rounded-md border border-border bg-background p-1">
+                <ServiceIcon kind={selectedKind} className="size-full" />
+              </span>
+              <span className="min-w-0 [overflow-wrap:anywhere]">
+                {sourceTypeLabel(selectedKind, language, schema?.title)}
+              </span>
+            </>
+          ) : (
+            <span className="text-muted-foreground">{t('sourceTypeLabel')}</span>
+          )}
         </span>
-        <span className="text-xs text-muted-foreground">{t('sourceChangeTypeAction')}</span>
+        <span className="shrink-0 text-xs text-muted-foreground">
+          {t('sourceChangeTypeAction')}
+        </span>
       </summary>
       <fieldset className="mt-2 min-w-0">
         <legend className="sr-only">{t('sourceTypeLabel')}</legend>
-        <div className="grid gap-2 sm:grid-cols-3">
+        <div className="grid gap-2 sm:grid-cols-2">
           {providers.map((item, index) => {
             const id = `${typeGroup}-${index.toString()}`;
             const title = sourceTypeLabel(item.kind, language, item.config_schema.title);
@@ -125,15 +137,22 @@ function SourceTypeChooser({
                   onClick={() => {
                     if (selectedKind === item.kind) closeChoices();
                   }}
-                  className="peer absolute top-3.5 left-3 size-4 accent-primary"
+                  className="peer absolute right-3 top-3 z-10 size-4 accent-primary"
                 />
-                <span className="flex h-full min-w-0 flex-col gap-1 rounded-md border border-border p-3 pl-9 peer-checked:border-primary peer-checked:bg-accent peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-ring">
-                  <span className="text-sm font-medium [overflow-wrap:anywhere]">{title}</span>
-                  <span
-                    id={`${id}-hint`}
-                    className="text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]"
-                  >
-                    {sourceTypeHint(item.kind, language, item.config_schema.description)}
+                <span className="flex h-full min-w-0 items-start gap-3 rounded-lg border border-border p-3 peer-checked:border-primary peer-checked:bg-accent peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-ring">
+                  <span className="grid size-9 shrink-0 place-items-center rounded-md border border-border bg-background p-1.5">
+                    <ServiceIcon kind={item.kind} className="size-full" />
+                  </span>
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="pr-5 text-sm font-medium leading-snug [overflow-wrap:anywhere]">
+                      {title}
+                    </span>
+                    <span
+                      id={`${id}-hint`}
+                      className="text-xs leading-snug text-muted-foreground [overflow-wrap:anywhere]"
+                    >
+                      {sourceTypeHint(item.kind, language, item.config_schema.description)}
+                    </span>
                   </span>
                 </span>
               </label>
@@ -219,10 +238,11 @@ function SourceSchemaFields({
         secretNames={secretNames}
         attempted={attempted}
         fieldAttributes={(path) => {
-          const rejection = configError && path.length === configError.path.length &&
-            path.every((part, index) => part === configError.path[index])
-            ? configError.id
-            : undefined;
+          const rejection =
+            configError?.path.length === path.length &&
+            path.every((part, index) => part === configError?.path[index])
+              ? configError?.id
+              : undefined;
           const required = cleared.has(JSON.stringify(path)) ? requiredHint : undefined;
           const description = [required, rejection].filter(Boolean).join(' ');
           return description ? { 'aria-invalid': true, 'aria-describedby': description } : {};
@@ -452,9 +472,11 @@ function SourceEditor({
         <div ref={feedback.region} className="grid min-w-0 gap-4">
         <div className="grid items-start gap-3 sm:grid-cols-2">
           <div className={choosingType ? 'min-w-0 sm:col-span-2' : 'min-w-0'}>
-            <span className="mb-1 block text-xs font-medium text-foreground">
-              {t('sourceTypeLabel')}
-            </span>
+            {choosingType && !selectedKind ? null : (
+              <span className="mb-1 block text-xs font-medium text-foreground">
+                {t('sourceTypeLabel')}
+              </span>
+            )}
             <div inert={busy}>
               <SourceTypeChooser
                 errorId={kindError ? `${nameHint}-kind-error` : undefined}
@@ -498,7 +520,7 @@ function SourceEditor({
             />
             <span
               id={nameHint}
-              className="mt-1 block text-[11px] leading-snug text-muted-foreground"
+              className="mt-1 block text-xs leading-snug text-muted-foreground"
             >
               {t(source ? 'sourceNameFixedHint' : 'sourceNameHint')}
             </span>

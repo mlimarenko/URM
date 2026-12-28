@@ -1,6 +1,7 @@
 // URM-STUB(api): мок ведёт себя как бэкенд URM — те же пути, методы, конверты,
 // текстовые ошибки, пагинация, задержки и состояние между запросами.
 // URM-STUB(dev): роль и сценарий приходят заголовками x-urm-dev-*.
+import { matchesTableFilter, parseTableFilters } from '@/lib/table-filters';
 import { http, HttpResponse, delay } from 'msw';
 import { faker } from '@faker-js/faker';
 import type {
@@ -873,6 +874,62 @@ const peopleHandlers = [
 /* -------------------------------- Доступы --------------------------------- */
 
 const grantHandlers = [
+  http.post(`${API}/access/eligibility`, async ({ request }) => {
+    const blocked = await guard(request, 'access.read');
+    if (blocked) return blocked;
+    const body = await readPayload(request);
+    if (body instanceof Response) return body;
+    const { action, person_id, account_id, group_id, grant_id, scope } = body;
+    const uuid = (value: unknown) =>
+      typeof value === 'string' &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value) &&
+      value !== '00000000-0000-0000-0000-000000000000';
+    const membership = action === 'access.grant' || action === 'access.adopt';
+    const renew = action === 'access.renew';
+    const revoke = action === 'access.revoke';
+    const keys = membership
+      ? ['action', 'person_id', 'account_id', 'group_id']
+      : renew
+        ? ['action', 'person_id', 'grant_id']
+        : ['action', 'person_id', 'scope', 'grant_id'];
+    if (
+      (!membership && !renew && !revoke) ||
+      Object.keys(body).some((key) => !keys.includes(key)) ||
+      !uuid(person_id) ||
+      (membership && (!uuid(account_id) || !uuid(group_id))) ||
+      (renew && !uuid(grant_id)) ||
+      (revoke &&
+        !((scope === 'grant' && uuid(grant_id)) || (scope === 'person' && grant_id == null)))
+    )
+      return text(400, 'некорректная цель доступа');
+    const deny = (reason: string) => HttpResponse.json({ eligible: false, reason });
+    const person = personById(person_id as string);
+    if (!person || (person.retired_at && !revoke)) return deny('target_unavailable');
+    if (membership) {
+      const account = accounts.find(
+        (item) => item.id === account_id && item.person_id === person.id,
+      );
+      if (!account) return deny('target_unavailable');
+      const group = groups.find(
+        (item) => item.id === group_id && item.source_id === account.source_id,
+      );
+      const permissions = permissionsFor(roleName(request));
+      if (
+        !group?.management_available ||
+        !permissions.includes('access.manage') ||
+        !permissions.includes('runs.start') ||
+        roleName(request) !== 'urm-admin'
+      )
+        return deny('managed_access_unavailable');
+      return HttpResponse.json({ eligible: true, reason: null });
+    }
+    const targets = grantsOf(person.id).filter((grant) =>
+      grant_id ? grant.id === grant_id : !grant.revoked_at,
+    );
+    if (!targets.length) return deny('no_targets');
+    // The public mock grant model has no provider receipt; never invent authority.
+    return deny('accepted_receipt_missing');
+  }),
   http.get(`${API}/access`, async ({ request }) => {
     const query = await listedQuery(request, 'access.read');
     if (query instanceof Response) return query;
@@ -909,6 +966,17 @@ const grantHandlers = [
 /* --------------------------- Источники и секреты -------------------------- */
 
 const sourceHandlers = [
+  http.get(`${API}/sources/groups/choices`, async ({ request }) => {
+    const blocked = await guard(request, 'access.manage');
+    if (blocked) return blocked;
+    if (isEmpty(request)) return HttpResponse.json([]);
+    return HttpResponse.json(
+      sources
+        .filter((source) => groups.some((group) => group.source_id === source.id))
+        .map(({ id, name }) => ({ id, name }))
+        .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)),
+    );
+  }),
   http.get(`${API}/sources`, async ({ request }) => {
     const blocked = await guard(request, 'sources.manage');
     if (blocked) return blocked;
@@ -1728,18 +1796,18 @@ const reportHandlers = [
     const url = await auditListQuery(request);
     if (url instanceof Response) return url;
     const days = Number(url.searchParams.get('days') ?? 90);
-    const neverOnly = url.searchParams.get('never_logged_in') === 'true';
+    const lastLogin = parseTableFilters(url.searchParams.get('filters')).lastLogin;
+    const includeNever = url.searchParams.get('never_logged_in') === 'true';
     const sourceId = url.searchParams.get('source_id');
     const items: DeadAccount[] = accounts
       .filter((a) => a.enabled)
       .filter((a) => (sourceId ? a.source_id === sourceId : true))
       .filter((a) => {
-        if (a.never_logged_in) return true;
-        if (!a.last_login_at) return true;
+        if (lastLogin && !matchesTableFilter(a.last_login_at, lastLogin, 'date')) return false;
+        if (!a.last_login_at) return includeNever;
         const inactive = (Date.now() - new Date(a.last_login_at).getTime()) / 86_400_000;
         return inactive >= days;
       })
-      .filter((a) => (neverOnly ? a.never_logged_in : true))
       .map((a) => {
         const person = a.person_id ? personById(a.person_id) : null;
         const attributes = a.attributes;
@@ -1807,7 +1875,14 @@ const reportHandlers = [
 function filterAudit(url: URL): AuditEvent[] {
   const action = url.searchParams.get('action');
   const actor = url.searchParams.get('actor');
-  let list = auditEvents;
+  const filters = parseTableFilters(url.searchParams.get('filters'));
+  let list = auditEvents.filter(
+    (event) =>
+      (!filters.time || matchesTableFilter(event.occurred_at, filters.time, 'date')) &&
+      (!filters.event || matchesTableFilter(event.action, filters.event, 'select')) &&
+      (!filters.actor || matchesTableFilter(event.actor?.display_name, filters.actor, 'text')) &&
+      (!filters.object || matchesTableFilter(event.target, filters.object, 'text')),
+  );
   if (action) list = list.filter((e) => e.action === action);
   if (actor) list = list.filter((e) => e.actor?.subject.includes(actor));
   return list;

@@ -166,7 +166,7 @@ it('preserves draft on conflict and reports partial and failed history', async (
   vi.mocked(api.putRetention).mockRejectedValue(new ApiError(409, 'raw'));
   setup();
   const user = userEvent.setup();
-  await screen.findByRole('checkbox');
+  await screen.findByRole('checkbox', { name: 'Enable automatic cleanup' });
   await user.type(screen.getByLabelText('Payload, days'), '30');
   await user.click(screen.getByRole('button', { name: 'Save policy' }));
   expect(await screen.findByText(/policy changed on the server/)).toBeVisible();
@@ -180,7 +180,7 @@ it('invalidates preview on edits and shows a localized rejection without losing 
   vi.mocked(api.putRetention).mockRejectedValue(new ApiError(400, 'private server detail'));
   setup();
   const user = userEvent.setup();
-  await screen.findByRole('checkbox');
+  await screen.findByRole('checkbox', { name: 'Enable automatic cleanup' });
   const field = screen.getByLabelText('Payload, days');
   await user.type(field, '30');
   await user.click(screen.getByRole('button', { name: 'Preview impact' }));
@@ -203,10 +203,10 @@ it('does not treat a load error as a safe policy', async () => {
 it('discards a successful impact when a repeated preview fails', async () => {
   setup();
   const user = userEvent.setup();
-  await screen.findByRole('checkbox');
+  await screen.findByRole('checkbox', { name: 'Enable automatic cleanup' });
   expect(screen.getByText('No cleanup history yet.')).toBeVisible();
   await user.type(screen.getByLabelText('Payload, days'), '30');
-  await user.click(screen.getByRole('checkbox'));
+  await user.click(screen.getByRole('checkbox', { name: 'Enable automatic cleanup' }));
   await user.click(screen.getByRole('button', { name: 'Preview impact' }));
   expect(await screen.findByText(/Next batch/)).toBeVisible();
   expect(screen.getByRole('button', { name: 'Save policy' })).toBeEnabled();

@@ -90,6 +90,48 @@ it('opens the create form from the button and shows the one-time value', async (
   expect(screen.queryByText(created.token)).not.toBeInTheDocument();
 });
 
+it('copies origin-based examples and allows restricting the selected permissions', async () => {
+  const user = userEvent.setup();
+  setup();
+  await screen.findByText('No tokens.');
+  await user.click(screen.getByRole('button', { name: 'Copy Codex CLI' }));
+  expect(await navigator.clipboard.readText()).toBe(
+    `codex mcp add urm --url '${window.location.origin}/api/v1/mcp' --bearer-token-env-var URM_API_TOKEN`,
+  );
+  await user.click(screen.getByRole('button', { name: 'VS Code' }));
+  await user.click(screen.getByRole('button', { name: 'Copy VS Code' }));
+  expect(JSON.parse(await navigator.clipboard.readText())).toEqual({
+    servers: {
+      urm: {
+        type: 'http',
+        url: `${window.location.origin}/api/v1/mcp`,
+        headers: { Authorization: 'Bearer ${env:URM_API_TOKEN}' },
+      },
+    },
+  });
+  await user.click(screen.getByRole('button', { name: 'curl' }));
+  await user.click(screen.getByRole('button', { name: 'Copy curl' }));
+  expect(await navigator.clipboard.readText()).toContain('"method":"tools/list"');
+  await user.click(screen.getByRole('button', { name: 'Create token' }));
+  await user.type(screen.getByRole('textbox', { name: 'Name' }), 'Restricted');
+  await user.click(screen.getByRole('button', { name: 'Select all available' }));
+  const permissions = screen.getAllByRole('checkbox');
+  expect(permissions).toHaveLength(2);
+  expect(permissions[0]).toBeChecked();
+  expect(permissions[1]).toBeChecked();
+  const source = permissions[1];
+  if (!source) throw new Error('Missing source permission');
+  await user.click(source);
+  await user.click(screen.getByRole('button', { name: 'Create' }));
+  await waitFor(() => {
+    expect(api.createApiToken).toHaveBeenCalledWith({
+      name: 'Restricted',
+      permissions: ['people.read'],
+      expires_at: null,
+    });
+  });
+});
+
 it('lists tokens and revokes one after confirmation', async () => {
   vi.mocked(api.listApiTokens).mockResolvedValue([token]);
   setup();

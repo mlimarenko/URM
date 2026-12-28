@@ -7,21 +7,29 @@ import { api, type Collection, type DeadAccount } from '@/api';
 import { AppShell } from '@/components/urm/app-shell';
 import { DataTable, type DataColumn } from '@/components/urm/data-table';
 import { RowActionBar } from '@/components/urm/row-actions';
+import { AuditTable } from '@/components/urm/audit-table';
+import { ReportPeriod } from '@/components/urm/report-period';
 import { FilterSelect } from '@/components/urm/list-controls';
 import { DnValue, Mono, Pill } from '@/components/urm/primitives';
-import { EmptyState, ErrorState, SkeletonRows } from '@/components/urm/states';
+import { EmptyState, ErrorState, QueryBoundary, SkeletonRows } from '@/components/urm/states';
 import { PermissionPage } from '@/components/urm/permission-page';
 import { AccessInventory } from '@/components/urm/access-inventory';
 import { accessSearch, type AccessSearch } from '@/lib/access-inventory';
+import { INACTIVITY_DAYS, useInactiveAccounts } from '@/hooks/use-inactive-accounts';
 import { useSession } from '@/hooks/use-session';
 import { useSectionTitle } from '@/navigation';
 import { translate, documentLanguage, useText } from '@/i18n/messages';
 import { formatDate, formatDays, formatNumber } from '@/lib/format';
 import { DEFAULT_PAGE_SIZE, pageFromSearch, pageSizeFromSearch } from '@/lib/pagination';
-import { encodeTableFilters, parseTableFilters, type TableFilters } from '@/lib/table-filters';
+import {
+  encodeTableFilters,
+  parseTableFilters,
+  serverTableState,
+  type TableFilters,
+} from '@/lib/table-filters';
 
 export interface ReportsSearch extends AccessSearch {
-  report?: 'access' | 'inactive' | undefined;
+  report?: 'access' | 'inactive' | 'events' | undefined;
   days?: number | undefined;
   never?: boolean | undefined;
   pageSize?: number | undefined;
@@ -31,7 +39,10 @@ export interface ReportsSearch extends AccessSearch {
 export const Route = createFileRoute('/reports')({
   validateSearch: (search: Record<string, unknown>): ReportsSearch => ({
     ...accessSearch(search),
-    report: search.report === 'access' || search.report === 'inactive' ? search.report : undefined,
+    report:
+      search.report === 'access' || search.report === 'inactive' || search.report === 'events'
+        ? search.report
+        : undefined,
     days: Number(search.days) > 0 ? Number(search.days) : undefined,
     never: search.never === true || search.never === 'true' ? true : undefined,
     page: pageFromSearch(search.page),
@@ -81,7 +92,6 @@ function DeadAccountMetrics({ account }: Readonly<{ account: DeadAccount }>) {
 
 function DeadAccountLastLogin({ account }: Readonly<{ account: DeadAccount }>) {
   const t = useText();
-  if (account.never_logged_in) return <Pill tone="danger">{t('reportsNeverLogged')}</Pill>;
   if (account.last_login_at) {
     return (
       <span className="text-sm text-foreground">
@@ -240,54 +250,97 @@ function ReportsPage() {
   const { can } = useSession();
   const report = search.report ?? (can('access.read') ? 'access' : 'inactive');
   const permission = report === 'access' ? 'access.read' : 'audit.read';
-  const days = search.days ?? 90;
+  const days = search.days ?? INACTIVITY_DAYS;
   const page = search.page ?? 1;
   const pageSize = search.pageSize ?? DEFAULT_PAGE_SIZE;
   const filters = search.filters;
-  const dead = useQuery({
-    queryKey: ['reports', 'dead-accounts', { days, never: search.never, page, pageSize, filters }],
-    queryFn: () =>
-      api.reportDeadAccounts({
-        days,
-        never_logged_in: search.never ?? false,
-        filters,
-        limit: pageSize,
-        offset: (page - 1) * pageSize,
-      }),
-    enabled: report === 'inactive' && can('audit.read'),
+  const dead = useInactiveAccounts(report === 'inactive' && can('audit.read'), search);
+  const events = useQuery({
+    queryKey: ['audit', { page, pageSize, filters }],
+    queryFn: () => api.listAuditEvents({ limit: pageSize, offset: (page - 1) * pageSize, filters }),
+    enabled: report === 'events' && can('audit.read'),
   });
   if (!can(permission)) return <PermissionPage title={title} permission={permission} />;
   return (
     <AppShell title={title}>
-      {can('access.read') && can('audit.read') ? (
-        <fieldset className="mb-4 flex min-w-0 flex-wrap gap-1 border-b border-border pb-4">
-          <legend className="sr-only">{t('reportsChooseTask')}</legend>
-          {(['access', 'inactive'] as const).map((value) => (
-            <Button
-              key={value}
-              size="sm"
-              variant={report === value ? 'secondary' : 'ghost'}
-              aria-pressed={report === value}
-              onClick={() => {
-                void navigate({ search: { report: value } });
-              }}
-            >
-              {t(value === 'access' ? 'reportsAccessTitle' : 'reportsDeadTitle')}
-            </Button>
-          ))}
-        </fieldset>
-      ) : null}
-      {report === 'access' ? (
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 border-b pb-3">
+        {can('audit.read') ? (
+          <fieldset className="flex min-w-0 flex-wrap gap-1">
+            <legend className="sr-only">{t('reportsChooseTask')}</legend>
+            {(['access', 'events', 'inactive'] as const)
+              .filter((value) => value !== 'access' || can('access.read'))
+              .map((value) => (
+                <Button
+                  key={value}
+                  size="sm"
+                  variant={report === value ? 'secondary' : 'ghost'}
+                  aria-pressed={report === value}
+                  onClick={() => {
+                    void navigate({ search: { report: value } });
+                  }}
+                >
+                  {t(
+                    value === 'access'
+                      ? 'reportsAccessTitle'
+                      : value === 'events'
+                        ? 'reportsEvents'
+                        : 'reportsDeadTitle',
+                  )}
+                </Button>
+              ))}
+          </fieldset>
+        ) : (
+          <h2 className="text-sm font-medium">{t('reportsAccessTitle')}</h2>
+        )}
+        <ReportPeriod
+          key={report}
+          fields={
+            report === 'events'
+              ? ['time']
+              : report === 'inactive'
+                ? ['lastLogin']
+                : ['observed', 'granted', 'term', 'revoked']
+          }
+          filters={filters}
+          onApply={(next, field) => {
+            const history = field === 'revoked' && parseTableFilters(next).revoked;
+            void navigate({
+              search: {
+                ...search,
+                report,
+                filters: next,
+                page: undefined,
+                ...(history ? { view: 'history' as const } : {}),
+              },
+            });
+          }}
+        />
+      </div>
+      {report === 'events' ? (
+        <QueryBoundary query={events} rows={8}>
+          {(collection) => (
+            <AuditTable
+              report
+              collection={collection}
+              tableState={serverTableState(search, navigate, {
+                page,
+                pageSize,
+                total: collection.total,
+              })}
+            />
+          )}
+        </QueryBoundary>
+      ) : report === 'access' ? (
         <AccessInventory
           embedded={true}
           heading={t('reportsAccessTitle')}
           search={{
-            view: search.view ?? 'attention',
+            view: search.view ?? 'all',
             q: search.q,
             source: search.source,
             page: search.page,
             pageSize: search.pageSize,
-            filters: search.filters,
+            filters: accessSearch({ filters: search.filters }).filters,
           }}
           onSearchChange={(next) => {
             void navigate({ search: { ...next, report: 'access' } });
@@ -303,7 +356,7 @@ function ReportsPage() {
               onChange={(value) =>
                 navigate({ search: { ...search, days: Number(value), page: undefined } })
               }
-              options={[30, 60, 90, 180, 365].map((value) => ({
+              options={[7, 14, 30, 60, 90, 180, 365].map((value) => ({
                 value: String(value),
                 label: t('reportsNoLogin', { span: formatDays(value) }),
               }))}
@@ -317,7 +370,7 @@ function ReportsPage() {
                   });
                 }}
               />
-              {t('reportsNeverLoggedOnly')}
+              {t('reportsIncludeUndated')}
             </label>
           </div>
           <DeadAccountResults

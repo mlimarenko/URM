@@ -3,6 +3,7 @@ import { useState } from 'react';
 export interface PermissionSelection {
   selected: string[];
   toggle: (permission: string) => void;
+  select: (permissions: readonly string[]) => void;
   clear: () => void;
 }
 
@@ -25,6 +26,10 @@ export function usePermissionSelection(
           ? current.filter((item) => item !== permission)
           : [...current, permission],
       );
+    },
+    select: (permissions) => {
+      resetError();
+      setSelected([...permissions]);
     },
     clear: () => {
       setSelected([]);

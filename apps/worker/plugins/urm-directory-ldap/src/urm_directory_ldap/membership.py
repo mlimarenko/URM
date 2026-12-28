@@ -163,8 +163,6 @@ def _predicate(
 
 
 def _require_identity_addressing(config: LdapConfig) -> None:
-    # A group assertion cannot bind member=DN to another entry's UUID. Refuse
-    # OpenLDAP even for apparent no-ops: a reused DN is not identity evidence.
     if config.dialect != "active_directory":
         raise ResourceError("unsupported")
 
@@ -223,6 +221,14 @@ async def membership_write(
         raise ResourceError("invalid_request") from exc
     _ensure_writes_allowed(config)
     _ensure_encrypted_channel(config)
+    if config.dialect == "openldap":
+        from urm_directory_ldap.membership_openldap import (  # noqa: PLC0415 - avoid cycle
+            validate_config,
+            write,
+        )
+
+        validate_config(config)
+        return await write(ctx, config, request)
     _require_identity_addressing(config)
     secret = await ctx.secret(config.bind_password_ref)
     return await asyncio.to_thread(_write_sync, config, secret.get_secret_value(), request)

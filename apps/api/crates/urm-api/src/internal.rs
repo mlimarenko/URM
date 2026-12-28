@@ -3238,7 +3238,12 @@ async fn list_directory_writes(
         .await
         .map_err(|error| InternalError::Database(error.to_string()))?;
 
-    let records = directory_write_records(&rows)?;
+    let mut records = directory_write_records(&rows)?;
+    let mut connection = state.pool.acquire().await?;
+    let catalog = crate::sources::CapabilityCatalog::load(&mut connection).await?;
+    records.retain(|record| {
+        catalog.membership_unavailable_reason(&record.source_kind, &record.source_config).is_none()
+    });
 
     // Count only — an external id or a config value belongs in neither a log
     // nor this response summary.

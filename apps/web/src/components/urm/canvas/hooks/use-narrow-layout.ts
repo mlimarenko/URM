@@ -16,7 +16,8 @@ export function useNarrowLayout(workspace: RefObject<HTMLDivElement | null>) {
     const query = window.matchMedia(NARROW_QUERY);
     const update = (event: MediaQueryListEvent | MediaQueryList) => {
       const width =
-        element.clientWidth / parseFloat(getComputedStyle(document.documentElement).fontSize);
+        element.clientWidth /
+          Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
       setNarrow(event.matches || (width > 0 && width < 40));
       setPaletteDialog(event.matches || (width > 0 && width < 54));
     };

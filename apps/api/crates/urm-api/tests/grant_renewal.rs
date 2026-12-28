@@ -1,7 +1,7 @@
 //! Renewal moves a live grant strictly forward and archives its immutable
 //! notice window. Recorded evidence remains in the old window; the replacement
 //! starts without delivery results. Renewal history stays append-only.
-//! Expired, revoked, failed, indefinite and retired-person grants cannot renew.
+//! Expired, revoked, failed and retired-person grants cannot renew.
 //! Tests cover no-op time precision, explicit policy retention/disable/null, FK pin release,
 //! and recipient/window fencing before and after delivery authorization.
 
@@ -551,42 +551,56 @@ async fn a_revoked_grant_cannot_be_renewed(pool: PgPool) {
     assert_eq!(history_count(&pool, fixture.grant_id).await, 0);
 }
 
-/// An indefinite grant has no window to move. Renewing it would either invent
-/// a window or silently turn it into a term, so it is refused with a precise
-/// 409 and no side effect.
 #[sqlx::test]
-async fn an_indefinite_grant_cannot_be_renewed(pool: PgPool) {
+async fn an_indefinite_grant_can_receive_an_explicit_future_expiry(pool: PgPool) {
     let router = common::router_with_keyring(pool.clone(), common::test_keyring());
     let (cookie, actor) =
         common::authenticated_cookie_and_principal(&router, &pool, "urm-admin").await;
-    let fixture =
-        seed(&pool, &router, actor, &cookie, Duration::days(5), 0, "recorded", false, false).await;
-    sqlx::query("update access_grant set expires_at = null where id = $1")
-        .bind(fixture.grant_id)
-        .execute(&pool)
-        .await
-        .expect("the grant becomes indefinite");
-
-    let (status, body) = renew(
-        &pool,
-        actor,
-        &router,
-        &cookie,
-        &fixture,
-        json!({"expires_at":expiry(future(30)),"notice_policy":policy(fixture.notice_source_id,3)}),
-    )
-    .await;
-
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(body["code"], "access_admission_rejected", "{body}");
-    assert_eq!(history_count(&pool, fixture.grant_id).await, 0);
-    let stored: Option<OffsetDateTime> =
-        sqlx::query_scalar("select expires_at from access_grant where id = $1")
+    for ownership in ["adopted", "urm"] {
+        let fixture =
+            seed(&pool, &router, actor, &cookie, Duration::days(5), 0, "recorded", false, false)
+                .await;
+        sqlx::query("update access_grant set expires_at = null, ownership = $2, apply_state = 'applied', applied_at = now() where id = $1")
             .bind(fixture.grant_id)
-            .fetch_one(&pool)
+            .bind(ownership)
+            .execute(&pool)
             .await
-            .expect("the window is readable");
-    assert!(stored.is_none(), "an indefinite grant must stay indefinite");
+            .unwrap();
+        let policy = json!({"stages":[]});
+        for invalid in [Value::Null, json!(expiry(future(-1)))] {
+            let (status, body) = renew(
+                &pool,
+                actor,
+                &router,
+                &cookie,
+                &fixture,
+                json!({"expires_at":invalid,"notice_policy":policy}),
+            )
+            .await;
+            assert_ne!(status, StatusCode::OK, "{body}");
+            assert_eq!(history_count(&pool, fixture.grant_id).await, 0);
+        }
+        let target = future(30);
+        let (status, body) = renew(
+            &pool,
+            actor,
+            &router,
+            &cookie,
+            &fixture,
+            json!({"expires_at":expiry(target),"notice_policy":policy}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let row = sqlx::query("select previous_expires_at, new_expires_at from access_grant_renewal where grant_id = $1")
+            .bind(fixture.grant_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(row.get::<Option<OffsetDateTime>, _>("previous_expires_at"), None);
+        assert_eq!(
+            row.get::<OffsetDateTime, _>("new_expires_at"),
+            window(&pool, fixture.grant_id).await.0
+        );
+        assert_eq!(history_count(&pool, fixture.grant_id).await, 1);
+        assert_eq!(renewal_audit_count(&pool, fixture.grant_id).await, 1);
+    }
 }
 
 #[sqlx::test]

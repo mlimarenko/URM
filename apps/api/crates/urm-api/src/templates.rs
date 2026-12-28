@@ -406,6 +406,7 @@ pub(crate) async fn notification_source_gate(
             .get("action")
             .and_then(Value::as_str)
             .is_some_and(crate::access::process::requires_notice_policy)
+            || (node["action"] == "access.renew" && node["inputs"]["notice_policy"] == "retain")
         {
             continue;
         }
@@ -531,7 +532,7 @@ fn system_template_names(dir: &std::path::Path) -> Result<BTreeSet<String>, Temp
         .map_err(|error| TemplatesError::Database(error.to_string()))
 }
 
-fn template_display_title(name: &str, body: &Value) -> String {
+pub(crate) fn template_display_title(name: &str, body: &Value) -> String {
     let form = &body["launch_form"];
     if form["kind"] == "inline"
         && let Some(title) =

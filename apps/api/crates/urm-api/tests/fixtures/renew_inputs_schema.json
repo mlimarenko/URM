@@ -1,0 +1,227 @@
+{
+    "$defs": {
+        "Addresses": {
+            "additionalProperties": false,
+            "properties": {
+                "kind": {
+                    "const": "addresses",
+                    "title": "Kind",
+                    "type": "string"
+                },
+                "addresses": {
+                    "items": {
+                        "type": "string"
+                    },
+                    "maxItems": 100,
+                    "minItems": 1,
+                    "title": "Addresses",
+                    "type": "array"
+                }
+            },
+            "required": [
+                "kind",
+                "addresses"
+            ],
+            "title": "Addresses",
+            "type": "object"
+        },
+        "BeforeExpiry": {
+            "additionalProperties": false,
+            "properties": {
+                "kind": {
+                    "const": "before_expiry",
+                    "title": "Kind",
+                    "type": "string"
+                },
+                "offset_seconds": {
+                    "maximum": 315360000,
+                    "minimum": 0,
+                    "title": "Offset Seconds",
+                    "type": "integer"
+                }
+            },
+            "required": [
+                "kind",
+                "offset_seconds"
+            ],
+            "title": "BeforeExpiry",
+            "type": "object"
+        },
+        "Expired": {
+            "additionalProperties": false,
+            "properties": {
+                "kind": {
+                    "const": "expired",
+                    "title": "Kind",
+                    "type": "string"
+                }
+            },
+            "required": [
+                "kind"
+            ],
+            "title": "Expired",
+            "type": "object"
+        },
+        "GrantNoticePolicy": {
+            "additionalProperties": false,
+            "properties": {
+                "stages": {
+                    "items": {
+                        "$ref": "#/$defs/GrantNoticeStage"
+                    },
+                    "maxItems": 20,
+                    "title": "Stages",
+                    "type": "array"
+                }
+            },
+            "required": [
+                "stages"
+            ],
+            "title": "GrantNoticePolicy",
+            "type": "object"
+        },
+        "GrantNoticeStage": {
+            "additionalProperties": false,
+            "properties": {
+                "id": {
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                    "title": "Id",
+                    "type": "string"
+                },
+                "timing": {
+                    "discriminator": {
+                        "mapping": {
+                            "before_expiry": "#/$defs/BeforeExpiry",
+                            "expired": "#/$defs/Expired"
+                        },
+                        "propertyName": "kind"
+                    },
+                    "oneOf": [
+                        {
+                            "$ref": "#/$defs/BeforeExpiry"
+                        },
+                        {
+                            "$ref": "#/$defs/Expired"
+                        }
+                    ],
+                    "title": "Timing"
+                },
+                "source_id": {
+                    "format": "uuid",
+                    "title": "Source Id",
+                    "type": "string"
+                },
+                "recipients": {
+                    "discriminator": {
+                        "mapping": {
+                            "addresses": "#/$defs/Addresses",
+                            "holder": "#/$defs/Holder",
+                            "manager": "#/$defs/Manager"
+                        },
+                        "propertyName": "kind"
+                    },
+                    "oneOf": [
+                        {
+                            "$ref": "#/$defs/Holder"
+                        },
+                        {
+                            "$ref": "#/$defs/Manager"
+                        },
+                        {
+                            "$ref": "#/$defs/Addresses"
+                        }
+                    ],
+                    "title": "Recipients"
+                },
+                "subject": {
+                    "maxLength": 160,
+                    "minLength": 1,
+                    "title": "Subject",
+                    "type": "string"
+                },
+                "body": {
+                    "maxLength": 4000,
+                    "title": "Body",
+                    "type": "string"
+                }
+            },
+            "required": [
+                "id",
+                "timing",
+                "source_id",
+                "recipients",
+                "subject",
+                "body"
+            ],
+            "title": "GrantNoticeStage",
+            "type": "object"
+        },
+        "Holder": {
+            "additionalProperties": false,
+            "properties": {
+                "kind": {
+                    "const": "holder",
+                    "title": "Kind",
+                    "type": "string"
+                }
+            },
+            "required": [
+                "kind"
+            ],
+            "title": "Holder",
+            "type": "object"
+        },
+        "Manager": {
+            "additionalProperties": false,
+            "properties": {
+                "kind": {
+                    "const": "manager",
+                    "title": "Kind",
+                    "type": "string"
+                }
+            },
+            "required": [
+                "kind"
+            ],
+            "title": "Manager",
+            "type": "object"
+        }
+    },
+    "additionalProperties": false,
+    "properties": {
+        "person_id": {
+            "format": "uuid",
+            "title": "Person Id",
+            "type": "string"
+        },
+        "grant_id": {
+            "format": "uuid",
+            "title": "Grant Id",
+            "type": "string"
+        },
+        "expires_at": {
+            "title": "Expires At",
+            "type": "string"
+        },
+        "notice_policy": {
+            "anyOf": [
+                {
+                    "$ref": "#/$defs/GrantNoticePolicy"
+                },
+                {
+                    "const": "retain",
+                    "type": "string"
+                }
+            ],
+            "title": "Notice Policy"
+        }
+    },
+    "required": [
+        "person_id",
+        "grant_id",
+        "expires_at",
+        "notice_policy"
+    ],
+    "title": "RenewInputs",
+    "type": "object"
+}

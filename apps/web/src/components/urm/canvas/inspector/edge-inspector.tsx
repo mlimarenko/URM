@@ -59,7 +59,7 @@ export function EdgeInspector({
               })}
         </span>
         {edge.when ? null : (
-          <span className="rounded-sm border border-border px-1 text-[11px] text-muted-foreground">
+          <span className="rounded-sm border border-border px-1 text-xs text-muted-foreground">
             {t('inspectorEdgeDefault')}
           </span>
         )}
@@ -81,7 +81,7 @@ export function EdgeInspector({
         <span className="block text-xs text-foreground">
           {t('inspectorEdgeWhen', { row: index + 1 })}
         </span>
-        <p className="text-[11px] text-muted-foreground">{t('inspectorExpressionHint')}</p>
+        <p className="text-xs text-muted-foreground">{t('inspectorExpressionHint')}</p>
         <WhenField
           index={index}
           label={t('inspectorEdgeWhen', { row: index + 1 })}

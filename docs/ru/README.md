@@ -1,7 +1,7 @@
 # Документация URM
 
 [![Последний выпуск](https://img.shields.io/github/v/release/mlimarenko/URM?style=flat-square&logo=github&color=16855b)](https://github.com/mlimarenko/URM/releases)
-[![Установка через Docker Compose](https://img.shields.io/badge/Docker-Compose-1769aa?style=flat-square&logo=docker&logoColor=white)](installation.md)
+[![Установка через Docker Compose v2 (минимум)](https://img.shields.io/badge/Docker-Compose_v2-1769aa?style=flat-square&logo=docker&logoColor=white)](installation.md)
 
 [Репозиторий](../../README.md) · [English](../en/README.md)
 

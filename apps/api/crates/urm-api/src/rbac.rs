@@ -201,6 +201,17 @@ pub(crate) struct Guard<P: Permission> {
 }
 
 impl<P: Permission> Guard<P> {
+    pub(crate) fn authorize(authorization: PrincipalAuthorization) -> Result<Self, GuardError> {
+        if !authorization.holds(P::NAME) {
+            return Err(GuardError::Forbidden);
+        }
+        Ok(Self {
+            principal_id: authorization.principal_id,
+            authorization,
+            _permission: PhantomData,
+        })
+    }
+
     pub(crate) fn authorization(&self) -> &PrincipalAuthorization {
         &self.authorization
     }
@@ -237,15 +248,7 @@ impl<P: Permission> FromRequestParts<AppState> for Guard<P> {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let authorization = session_identity(parts, state).await?;
-        if !authorization.holds(P::NAME) {
-            return Err(GuardError::Forbidden);
-        }
-        Ok(Self {
-            principal_id: authorization.principal_id,
-            authorization,
-            _permission: PhantomData,
-        })
+        Self::authorize(session_identity(parts, state).await?)
     }
 }
 
@@ -256,6 +259,17 @@ pub(crate) struct AnyOf<P1: Permission, P2: Permission> {
     _permissions: PhantomData<(P1, P2)>,
 }
 impl<P1: Permission, P2: Permission> AnyOf<P1, P2> {
+    pub(crate) fn authorize(authorization: PrincipalAuthorization) -> Result<Self, GuardError> {
+        if !authorization.holds(P1::NAME) && !authorization.holds(P2::NAME) {
+            return Err(GuardError::Forbidden);
+        }
+        Ok(Self {
+            principal_id: authorization.principal_id,
+            authorization,
+            _permissions: PhantomData,
+        })
+    }
+
     pub(crate) fn holds<P3: Permission>(&self) -> bool {
         self.authorization.holds(P3::NAME)
     }
@@ -266,15 +280,7 @@ impl<P1: Permission, P2: Permission> FromRequestParts<AppState> for AnyOf<P1, P2
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let authorization = session_identity(parts, state).await?;
-        if !authorization.holds(P1::NAME) && !authorization.holds(P2::NAME) {
-            return Err(GuardError::Forbidden);
-        }
-        Ok(Self {
-            principal_id: authorization.principal_id,
-            authorization,
-            _permissions: PhantomData,
-        })
+        Self::authorize(session_identity(parts, state).await?)
     }
 }
 

@@ -346,7 +346,7 @@ function ToolResultRow({
         <p className="text-xs text-warn">{t('toolOutputTruncated')}</p>
       ) : null}
       {row.stdout_line_split || row.stderr_line_split ? (
-        <p className="text-[11px] text-muted-foreground">{t('toolLineSplit')}</p>
+        <p className="text-xs text-muted-foreground">{t('toolLineSplit')}</p>
       ) : null}
       {row.redaction_gap ? <p className="text-xs text-danger">{t('toolRedactionGap')}</p> : null}
       {row.capture_errors.length ? (
@@ -387,7 +387,7 @@ function ToolResultRow({
                 )}
               </div>
               {artifact.state === 'captured' ? (
-                <details className="min-w-0 text-[11px] text-muted-foreground">
+                <details className="min-w-0 text-xs text-muted-foreground">
                   <summary className="cursor-pointer focus-visible:outline focus-visible:outline-ring">
                     SHA-256
                   </summary>

@@ -211,7 +211,7 @@ function managementUnavailableReason(
   src: ReturnType<typeof directorySources>[number],
 ): string | null {
   if (src.config.dialect === 'openldap')
-    return 'OpenLDAP membership writes are unavailable because member DNs can be reused';
+    return 'OpenLDAP membership writes require transactional opt-in, encryption and explicit parent DNs';
   return src.allows_writes ? null : 'the source does not allow writes';
 }
 

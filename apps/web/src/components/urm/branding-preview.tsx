@@ -6,7 +6,8 @@ import { brandColorForeground, type BrandingColors } from '@/theme/branding';
 export function BrandingPreview({
   colors,
   logo,
-}: Readonly<{ colors: BrandingColors; logo: string }>) {
+  favicon,
+}: Readonly<{ colors: BrandingColors; logo: string; favicon: string }>) {
   const t = useText();
   return (
     <section className="flex flex-col gap-3" aria-labelledby="branding-preview-title">
@@ -32,7 +33,9 @@ export function BrandingPreview({
               }
               aria-label={t(mode === 'light' ? 'brandingPreviewLight' : 'brandingPreviewDark')}
             >
-              <div className="flex items-center gap-2 border-b bg-muted/50 px-4 py-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 border-b bg-muted/50 px-4 py-2 text-xs">
+                <img src={favicon} alt="" className="size-4 object-contain" />
+                <span className="mr-auto">URM Console</span>
                 <Icon className="size-3.5" aria-hidden="true" />
                 {t(mode === 'light' ? 'brandingLightMode' : 'brandingDarkMode')}
               </div>
@@ -47,12 +50,11 @@ export function BrandingPreview({
                   <span className="h-1.5 w-5 rounded-full bg-foreground/15" />
                 </div>
                 <div className="flex min-w-0 flex-1 flex-col items-start gap-3">
-                  <span className="text-sm font-semibold">URM Console</span>
                   <div className="flex w-full flex-col gap-2" aria-hidden="true">
                     <span className="h-2 w-3/4 rounded-full bg-muted" />
                     <span className="h-2 w-full rounded-full bg-muted" />
                   </div>
-                  <span className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground">
+                  <span className="max-w-full rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground wrap-anywhere">
                     {t('brandingPreviewAction')}
                   </span>
                 </div>

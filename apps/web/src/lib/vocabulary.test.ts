@@ -43,9 +43,9 @@ describe('source connection vocabulary', () => {
     );
   });
   it('uses the UI language for built-in connections and the schema for a custom module', () => {
-    expect(sourceTypeLabel('directory.ldap', 'ru')).toBe('Каталог пользователей');
-    expect(sourceTypeLabel('notify.smtp', 'en')).toBe('Send email');
-    expect(sourceTypeHint('mail.stalwart', 'ru')).toContain('Stalwart');
+    expect(sourceTypeLabel('directory.ldap', 'ru')).toBe('LDAP / Active Directory');
+    expect(sourceTypeLabel('notify.smtp', 'en')).toBe('SMTP');
+    expect(sourceTypeHint('mail.stalwart', 'ru')).toBe('Ящики и учётные записи.');
     expect(sourceTypeLabel('example.hr', 'ru', 'Кадровый учёт')).toBe('Кадровый учёт');
     expect(sourceTypeHint('example.hr', 'ru', 'Обмен с HR')).toBe('Обмен с HR');
     expect(sourceTypeLabel('example.hr', 'ru')).toBe('example.hr');
@@ -63,10 +63,10 @@ describe('source connection vocabulary', () => {
         onFailLabel,
         roleLabel,
         permissionLabel,
-        auditActionLabel,
       ]) {
         expect(label(code, 'ru')).toBe(code);
       }
+      expect(auditActionLabel(code, 'ru')).toBe('Другое событие');
       expect(runStatusLabel(code, 'ru')).toBe(runStatusLabel('unknown', 'ru'));
       expect(stepStatusLabel(code, 'ru')).toBe(stepStatusLabel('unknown', 'ru'));
       expect(grantStateLabel(code, 'ru')).toBe(grantStateLabel('unknown', 'ru'));

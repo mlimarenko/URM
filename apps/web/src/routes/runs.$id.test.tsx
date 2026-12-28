@@ -741,6 +741,18 @@ function runStep(input: {
   };
 }
 
+it('does not present successful execution as an unconfirmed compensation', async () => {
+  vi.mocked(api.getRun).mockResolvedValue({
+    ...detail,
+    run: { ...detail.run, status: 'succeeded', error: null, cancel_requested_at: null },
+    steps: [runStep({ id: 'e-1', node_id: 'start', phase: 'execution', status: 'succeeded' })],
+  });
+  renderRoutePage({ Route }, { withSession: false });
+
+  expect(await screen.findByRole('heading', { name: 'Шаги' })).toBeVisible();
+  expect(screen.queryByRole('heading', { name: 'Результаты компенсации' })).not.toBeInTheDocument();
+});
+
 it.each([
   ['running', 'Отмена запрошена', 'Temporal останавливает шаги не сразу.'],
   [

@@ -3,6 +3,7 @@ import { renderRoutePage } from '@/test/render-route';
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { api } from '@/api';
 import * as RouteModule from './runs';
 
 const { navigate } = vi.hoisted(() => ({ navigate: vi.fn() }));
@@ -31,6 +32,7 @@ vi.mock('@/api', (importOriginal) =>
       ],
       total: 1,
     }),
+    cancelRun: vi.fn(),
   }),
 );
 
@@ -59,7 +61,7 @@ describe('run list scan order', () => {
 
   it('starts with process identity and keeps status, execution mode and timing visible', async () => {
     renderRoutePage(RouteModule);
-    const link = await screen.findByRole('link', { name: /Join the team/ });
+    const link = await screen.findByRole('link', { name: /^Join the team/ });
     const row = link.closest('tr');
     expect(row).not.toBeNull();
     const cells = within(row as HTMLElement);
@@ -77,7 +79,7 @@ describe('run list scan order', () => {
   it('keeps process identity and status out of the column chooser', async () => {
     const user = userEvent.setup();
     renderRoutePage(RouteModule);
-    await screen.findByRole('link', { name: /Join the team/ });
+    await screen.findByRole('link', { name: /^Join the team/ });
     await user.click(screen.getByRole('button', { name: 'Колонки' }));
     expect(await screen.findByRole('menuitemcheckbox', { name: 'Процесс' })).toHaveAttribute(
       'aria-disabled',
@@ -91,5 +93,51 @@ describe('run list scan order', () => {
       'aria-disabled',
       'true',
     );
+  });
+
+  it('offers completed runs for copying but not cancellation', async () => {
+    const user = userEvent.setup();
+    renderRoutePage(RouteModule);
+    await user.click(await screen.findByRole('checkbox', { name: /Выбрать Join the team/ }));
+    expect(screen.getByRole('button', { name: 'Копировать ссылки' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Запросить отмену' })).not.toBeInTheDocument();
+  });
+
+  it('confirms cancellation and reports each result without replaying failures', async () => {
+    vi.mocked(api.listRuns).mockResolvedValueOnce({
+      items: [
+        {
+          id: 'active-one',
+          template_name: 'Active one',
+          workflow_type: 'onboarding',
+          source_name: 'Directory',
+          status: 'running',
+          started_at: '2026-10-07T09:00:00Z',
+        },
+        {
+          id: 'active-two',
+          template_name: 'Active two',
+          workflow_type: 'onboarding',
+          source_name: 'Directory',
+          status: 'running',
+          started_at: '2026-10-07T09:00:00Z',
+        },
+      ] as Awaited<ReturnType<typeof api.listRuns>>['items'],
+      total: 2,
+    });
+    vi.mocked(api.cancelRun)
+      .mockResolvedValueOnce({} as Awaited<ReturnType<typeof api.cancelRun>>)
+      .mockRejectedValueOnce(new Error('failed'));
+    const user = userEvent.setup();
+    renderRoutePage(RouteModule);
+    await user.click(await screen.findByRole('checkbox', { name: 'Выбрать все на странице' }));
+    await user.click(screen.getByRole('button', { name: 'Запросить отмену' }));
+    expect(api.cancelRun).not.toHaveBeenCalled();
+    await user.type(screen.getByRole('textbox'), 'отменить');
+    await user.click(screen.getByRole('button', { name: 'Запросить отмену' }));
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      /Active two.*Не удалось запросить отмену/,
+    );
+    expect(api.cancelRun).toHaveBeenCalledTimes(2);
   });
 });

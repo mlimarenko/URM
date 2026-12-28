@@ -52,8 +52,15 @@ for a grant that might have existed already. External permissions and source
 write settings still apply.
 
 For AD groups, use [Grant access on a person](access.md). This requires a
-synced account and a writable group. OpenLDAP membership writes using
-reusable DNs are not safe and are refused. Do not substitute direct LDAP writes.
+synced account and a writable group. OpenLDAP membership writes are off by
+default; enabling them requires `openldap_transactional_memberships`,
+`allow_writes`, explicit `user_parent_dn` and `group_parent_dn`, LDAPS or
+STARTTLS, RFC 5805 transactions, UUID/CSN assertions, the `memberOf` overlay
+and readback. Only `groupOfNames` and verified dual-mirror `posixGroup` +
+`extensibleObject` groups are writable; pure POSIX, mixed and unsupported
+groups stay read-only. Existing observed membership requires explicit
+adoption. See [directory dialect limits](access.md). Do not substitute direct
+LDAP writes.
 
 ## Keycloak
 
@@ -65,11 +72,11 @@ A manual sync request does not start an import while sync is disabled. Service a
 
 Only list groups whose memberships are managed exclusively by the URM registry. Keycloak returns the same response for a new membership and an existing one. If other writers can change the same groups, leave them off the list. Revoke active managed grants before removing a group from the list.
 
-Delegate specific groups and accounts to the operator as described in [Grant access](access.md). The operator selects groups by name, sets a shared expiry and confirms once. Direct Keycloak administration requires separate permissions. Do not use direct join or leave operations for dedicated groups.
+Delegate specific groups and accounts to the operator as described in [Grant access](access.md). The operator selects groups by name, optionally sets a shared expiry and confirms once. Direct Keycloak administration requires separate permissions. Do not use direct join or leave operations for dedicated groups.
 
 ### Onboarding and offboarding
 
-- **Onboarding** (`keycloak-onboarding`). Choose a synced Keycloak source and enter a new username, email, first name and last name. Select one or two managed groups by name from the same source; changing the source clears the selection. Set a shared expiry. URM creates a disabled account, resolves it in the registry by the ID returned by Keycloak and grants access through `access.grant`. Only after the grants succeed does URM enable the account. The process does not set a password.
+- **Onboarding** (`keycloak-onboarding`). Choose a synced Keycloak source and enter a new username, email, first name and last name. Select one or two managed groups by name from the same source; changing the source clears the selection. For temporary access, set a shared expiry. URM creates a disabled account, resolves it in the registry by the ID returned by Keycloak and grants access through `access.grant`. Only after the grants succeed does URM enable the account. The process does not set a password.
 - **Offboarding** (`keycloak-offboarding`). Sync the source with `sync_memberships` enabled, open the person's card and choose **Start a process**. Select or confirm the person, account and Keycloak source. Check the person, login and source before confirming. No group IDs are needed.
 
 URM disables the selected account, ends its sessions and uses `access.revoke` to revoke **all managed grants for this person across all sources**, including onboarding grants. Roles and direct memberships outside the registry remain intact, including direct memberships from earlier onboarding revisions. Use `keycloak-group-membership` and `keycloak-realm-role` separately for unmanaged groups and roles.

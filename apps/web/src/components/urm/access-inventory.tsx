@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { UserCog, Users } from 'lucide-react';
+import { CalendarClock, UserMinus, UserCog, Users } from 'lucide-react';
 import { api, type AccessEntry, type AccessGrant } from '@/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -13,6 +13,7 @@ import {
   type AccessSearch,
   type AccessView,
 } from '@/lib/access-inventory';
+import { humanText } from '@/lib/account-label';
 import { formatDateTime, formatNumber } from '@/lib/format';
 import { directoryState, grantStateLabel } from '@/lib/vocabulary';
 import { useLanguage } from '@/i18n/context';
@@ -20,7 +21,8 @@ import { DEFAULT_PAGE_SIZE } from '@/lib/pagination';
 import { encodeTableFilters, parseTableFilters, type TableFilters } from '@/lib/table-filters';
 import { FilterSelect } from './list-controls';
 import { DataTable, type DataColumn, type DataTablePagination } from './data-table';
-import { RowActionBar } from './row-actions';
+import { RowActionBar, type RowInlineAction } from './row-actions';
+import { AccessActionDialog, type Intent } from './access-row-actions';
 import { DnValue, Panel, PanelHeader, Pill } from './primitives';
 import { GrantNoticePolicyDetails, GrantNoticeSummary } from './grant-notice-policy';
 import { GrantNoticeDeliveries } from './grant-notice-deliveries';
@@ -37,8 +39,6 @@ function registryId(id: string): boolean {
 
 const VIEW_LABELS: Record<AccessView, MessageKey> = {
   all: 'accessAll',
-  managed: 'accessManaged',
-  observed: 'accessObserved',
   approaching: 'accessTabApproaching',
   attention: 'accessAttention',
   history: 'accessHistory',
@@ -48,31 +48,6 @@ function entryManageable(entry: AccessEntry): boolean {
   return (
     entry.management_available && Boolean(entry.account_external_id && entry.group_external_id)
   );
-}
-
-/** Management annotation of one row: whether the grant can be managed from here. */
-function ManagementTerm({ entry }: Readonly<{ entry: AccessEntry }>) {
-  const t = useText();
-  return (
-    <div>
-      <dt className="text-xs text-muted-foreground">{t('accessManagement')}</dt>
-      <dd>{t(managementLabel(entry))}</dd>
-    </div>
-  );
-}
-
-function managementLabel(entry: AccessEntry): MessageKey {
-  if (!entryManageable(entry)) return 'accessReadOnlyShort';
-  const grant = entry.grant;
-  if (!grant) return 'accessObserved';
-  if (grant.ownership === 'unknown') return 'grantRowRecorded';
-  return 'accessManaged';
-}
-
-/** Column state of the same row: the list keeps the ownership nuance in the details. */
-function managementCellLabel(entry: AccessEntry): MessageKey {
-  if (!entryManageable(entry)) return 'accessReadOnlyShort';
-  return entry.grant ? 'accessManaged' : 'accessObserved';
 }
 
 /** Raw directory identifiers stay out of the readable row and are shown on demand. */
@@ -150,10 +125,10 @@ function EntryHistory({ entry }: Readonly<{ entry: AccessEntry }>) {
               <dd>{t('accessObservedAt', { date: formatDateTime(entry.observed_at) })}</dd>
             </div>
           ) : null}
-          <ManagementTerm entry={entry} />
+
           {!entryManageable(entry) ? (
             <div>
-              <dt className="sr-only">{t('accessManagement')}</dt>
+              <dt>{t('accessReadOnlyShort')}</dt>
               <dd className="text-muted-foreground">
                 {t(managementReasonLabel(entry.management_unavailable_reason))}
               </dd>
@@ -234,7 +209,7 @@ function EntryStatus({ entry }: Readonly<{ entry: AccessEntry }>) {
 }
 
 function accessName(entry: AccessEntry): string {
-  return entry.group_name;
+  return humanText(entry.group_name) ?? '—';
 }
 
 type Text = ReturnType<typeof useText>;
@@ -273,10 +248,10 @@ function personCell(canReadPeople: boolean) {
         params={{ id: entry.person_id }}
         className="inline-flex min-h-6 min-w-6 items-center font-medium hover:underline"
       >
-        {entry.person_name}
+        {humanText(entry.person_name) ?? '—'}
       </Link>
     ) : (
-      entry.person_name
+      (humanText(entry.person_name) ?? '—')
     );
 }
 
@@ -301,74 +276,128 @@ function termCell(entry: AccessEntry): ReactNode {
   return entry.grant ? <EntryTerm grant={entry.grant} /> : '—';
 }
 
-/** Launch actions exist only for manageable registry entries. */
-function actionsCell(
-  t: Text,
-  onLaunch: ((context: LaunchContext) => void) | undefined,
-  launchable: (entry: AccessEntry) => boolean,
-) {
-  return (entry: AccessEntry): ReactNode => {
-    const launch = onLaunch;
-    if (!launch) return null;
-    if (!launchable(entry)) return null;
-    return (
-      <RowActionBar
-        menuLabel={t('entityActions', { name: accessName(entry) })}
-        inline={[
-          {
-            id: 'launch-account',
-            label: t('accessLaunchAccountProcess'),
-            icon: <UserCog className="size-4" aria-hidden="true" />,
-            onSelect: () => {
-              launch({ kind: 'account', id: entry.account_id, label: entry.account_name });
-            },
-          },
-          {
-            id: 'launch-group',
-            label: t('accessLaunchGroupProcess'),
-            icon: <Users className="size-4" aria-hidden="true" />,
-            onSelect: () => {
-              launch({ kind: 'group', id: entry.group_id, label: accessName(entry) });
-            },
-          },
-        ]}
-      />
-    );
-  };
+function canChange(entry: AccessEntry) {
+  const { grant } = entry;
+  return (
+    entryManageable(entry) &&
+    !entry.account_absent_since &&
+    entry.active_grant_count <= 1 &&
+    entry.observed &&
+    !!humanText(entry.group_name) &&
+    !!humanText(entry.account_name) &&
+    (!grant ||
+      (!grant.write_in_flight &&
+        !grant.revoked_at &&
+        grant.state === 'active' &&
+        grant.apply_state === 'applied' &&
+        grant.ownership !== 'unknown'))
+  );
 }
+
+const reportDates = [
+  { id: 'observed', label: 'reportsObserved', date: (entry: AccessEntry) => entry.observed_at },
+  { id: 'granted', label: 'reportsGranted', date: (entry: AccessEntry) => entry.grant?.granted_at },
+  { id: 'revoked', label: 'reportsRevoked', date: (entry: AccessEntry) => entry.grant?.revoked_at },
+] as const;
 
 function AccessTable({
   entries,
+  scope,
   showPerson,
   showAccount = false,
   onLaunch,
   pagination,
   showControls = true,
+  emptyState,
   filters,
   onFiltersChange,
   sources = [],
+  revokeSelection = false,
 }: Readonly<{
   entries: readonly AccessEntry[];
+  scope?: string;
   showPerson: boolean;
   showAccount?: boolean;
   onLaunch?: ((context: LaunchContext) => void) | undefined;
   pagination?: DataTablePagination;
   showControls?: boolean;
+  emptyState?: ReactNode;
   filters?: TableFilters | undefined;
   onFiltersChange?: ((filters: TableFilters) => void) | undefined;
   sources?: readonly { id: string; name: string }[];
+  revokeSelection?: boolean;
 }>) {
   const t = useText();
   const { can } = useSession();
   const { language } = useLanguage();
   const launchable = (entry: AccessEntry) =>
-    Boolean(
-      onLaunch &&
-      can('runs.start') &&
-      entryManageable(entry) &&
-      registryId(entry.account_id) &&
-      registryId(entry.group_id),
+    (onLaunch !== undefined || revokeSelection) &&
+    can('runs.start') &&
+    entryManageable(entry) &&
+    registryId(entry.account_id) &&
+    registryId(entry.group_id);
+  const [dialog, setDialog] = useState<{
+    entries: AccessEntry[];
+    intent: Intent;
+    clear?: () => void;
+  } | null>(null);
+  const editable = (entry: AccessEntry) =>
+    can('access.manage') && can('access.read') && launchable(entry) && canChange(entry);
+  const expiryLabel = language === 'ru' ? 'Задать срок' : 'Set expiry';
+  const revokeLabel = language === 'ru' ? 'Отозвать доступ' : 'Revoke access';
+  const actionsCell = (entry: AccessEntry) => {
+    if (!onLaunch || !launchable(entry) || revokeSelection) return null;
+    const actions: RowInlineAction[] = [];
+    if (editable(entry)) {
+      const expiry = entry.grant?.expires_at ? t('accessRenewTitle') : expiryLabel;
+      actions.push(
+        {
+          id: 'expiry',
+          label: expiry,
+          ariaLabel: `${expiry}: ${entry.group_name}`,
+          icon: <CalendarClock className="size-4" />,
+          onSelect: () => {
+            setDialog({ entries: [entry], intent: 'expiry' });
+          },
+        },
+        {
+          id: 'revoke',
+          label: revokeLabel,
+          ariaLabel: `${revokeLabel}: ${entry.group_name}`,
+          destructive: true,
+          icon: <UserMinus className="size-4" />,
+          onSelect: () => {
+            setDialog({ entries: [entry], intent: 'revoke' });
+          },
+        },
+      );
+    }
+    actions.push(
+      {
+        id: 'launch-account',
+        label: t('accessLaunchAccountProcess'),
+        icon: <UserCog className="size-4" />,
+        onSelect: () => {
+          onLaunch({
+            kind: 'account',
+            id: entry.account_id,
+            label: humanText(entry.account_name) ?? '—',
+          });
+        },
+      },
+      {
+        id: 'launch-group',
+        label: t('accessLaunchGroupProcess'),
+        icon: <Users className="size-4" />,
+        onSelect: () => {
+          onLaunch({ kind: 'group', id: entry.group_id, label: accessName(entry) });
+        },
+      },
     );
+    return (
+      <RowActionBar menuLabel={t('entityActions', { name: accessName(entry) })} inline={actions} />
+    );
+  };
   const columns: DataColumn<AccessEntry>[] = [
     {
       id: 'access',
@@ -423,7 +452,7 @@ function AccessTable({
       header: t('accountLabel'),
       ...(onFiltersChange ? { filter: { kind: 'text' as const } } : {}),
       defaultHidden: !showAccount,
-      cell: (entry) => entry.account_name,
+      cell: (entry) => humanText(entry.account_name) ?? '—',
     },
     {
       id: 'source',
@@ -436,62 +465,106 @@ function AccessTable({
             },
           }
         : {}),
-      defaultHidden: sources.length < 2,
+      defaultHidden: !revokeSelection && sources.length < 2,
       cell: (entry) => entry.source_name,
     },
     {
       id: 'term',
       header: t('accessTermColumn'),
       ...(onFiltersChange ? { filter: { kind: 'date' as const } } : {}),
-      defaultHidden: true,
+      defaultHidden: !entries.some((entry) => entry.grant && !entry.grant.revoked_at),
       cell: termCell,
     },
-    {
-      id: 'management',
-      header: t('accessManagement'),
-      ...(onFiltersChange
-        ? {
-            filter: {
-              kind: 'select' as const,
-              options: [
-                { value: 'read_only', label: t('accessReadOnlyShort') },
-                { value: 'managed', label: t('accessManaged') },
-                { value: 'observed', label: t('accessObserved') },
-              ],
-            },
-          }
-        : {}),
-      defaultHidden: true,
-      cell: (entry) => t(managementCellLabel(entry)),
-    },
-    ...(entries.some(launchable)
+    ...(showPerson
+      ? reportDates.map(({ id, label, date }): DataColumn<AccessEntry> => ({
+          id,
+          header: t(label),
+          filter: { kind: 'date' },
+          defaultHidden: true,
+          cell: (entry) => {
+            const value = date(entry);
+            return value ? formatDateTime(value) : '—';
+          },
+        }))
+      : []),
+    ...(!revokeSelection && entries.some(launchable)
       ? [
           {
             id: 'actions',
             header: t('tableActions'),
             required: true,
             className: 'w-px whitespace-nowrap text-right',
-            cell: actionsCell(t, onLaunch, launchable),
+            cell: actionsCell,
           },
         ]
       : []),
   ];
   return (
-    <DataTable
-      id={showPerson ? 'access.report' : 'access.person'}
-      label={t('grantsTitle')}
-      data={entries}
-      rowKey={(entry) => entry.grant?.id ?? entry.id}
-      rowLabel={accessName}
-      columns={columns}
-      {...(onFiltersChange
-        ? { columnFilters: filters ?? {}, onColumnFiltersChange: onFiltersChange }
-        : {})}
-      renderDetails={(entry) => <EntryHistory entry={entry} />}
-      {...(pagination ? { pagination } : {})}
-      showControls={showControls}
-      emptyState={<EmptyState title={t('accessNoMatches')} hint={t('accessNoMatchesHint')} />}
-    />
+    <>
+      <DataTable
+        selection={
+          scope && entries.some(editable)
+            ? {
+                scope,
+                eligible: editable,
+                label: accessName,
+                actions: (rows, clear) => (
+                  <>
+                    {!revokeSelection && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setDialog({ entries: rows, intent: 'expiry', clear });
+                        }}
+                      >
+                        <CalendarClock />
+                        {expiryLabel}
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="text-danger"
+                      onClick={() => {
+                        setDialog({ entries: rows, intent: 'revoke', clear });
+                      }}
+                    >
+                      <UserMinus />
+                      {revokeLabel}
+                    </Button>
+                  </>
+                ),
+              }
+            : false
+        }
+        id={showPerson ? 'access.report' : 'access.person'}
+        label={t('grantsTitle')}
+        data={entries}
+        rowKey={(entry) => entry.grant?.id ?? entry.id}
+        rowLabel={accessName}
+        columns={columns}
+        {...(onFiltersChange
+          ? { columnFilters: filters ?? {}, onColumnFiltersChange: onFiltersChange }
+          : {})}
+        renderDetails={(entry) => <EntryHistory entry={entry} />}
+        {...(pagination ? { pagination } : {})}
+        showControls={showControls}
+        emptyState={
+          emptyState ?? <EmptyState title={t('accessNoMatches')} hint={t('accessNoMatchesHint')} />
+        }
+      />
+      {dialog && (
+        <AccessActionDialog
+          entries={dialog.entries}
+          intent={dialog.intent}
+          onClose={() => {
+            dialog.clear?.();
+            setDialog(null);
+          }}
+        />
+      )}
+    </>
   );
 }
 
@@ -526,7 +599,7 @@ function InventorySearch({
   const [term, setTerm] = useState(value);
   return (
     <form
-      className="col-span-2 flex min-w-0 gap-2 lg:col-span-1"
+      className="flex min-w-0 gap-2 sm:col-span-2 lg:col-span-1"
       role="search"
       onSubmit={(event) => {
         event.preventDefault();
@@ -557,6 +630,7 @@ export function AccessInventory({
   embedded = false,
   search,
   onSearchChange,
+  revokeSelection = false,
 }: Readonly<{
   personId?: string;
   heading?: string;
@@ -564,6 +638,7 @@ export function AccessInventory({
   embedded?: boolean;
   search: AccessSearch;
   onSearchChange: (search: AccessSearch) => void;
+  revokeSelection?: boolean;
 }>) {
   const t = useText();
   const { can } = useSession();
@@ -596,10 +671,10 @@ export function AccessInventory({
       <PanelHeader
         title={heading ?? t('grantsTitle')}
         subtitle={description}
-        className={embedded ? 'sr-only' : undefined}
+        className={embedded || personId ? 'sr-only' : undefined}
       />
       <div className="flex flex-col gap-2 pb-4">
-        <div className="grid min-w-0 grid-cols-2 gap-2 lg:grid-cols-[minmax(0,1fr)_auto_auto]">
+        <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_auto_auto]">
           <InventorySearch
             key={search.q ?? ''}
             personScoped={Boolean(personId)}
@@ -620,7 +695,7 @@ export function AccessInventory({
               label: t(label),
             }))}
           />
-          {search.source ? (
+          {search.source || (!personId && sources.length > 1) ? (
             <FilterSelect
               label={t('allSources')}
               className="w-full sm:w-full lg:w-auto"
@@ -639,6 +714,9 @@ export function AccessInventory({
             />
           ) : null}
         </div>
+        {!personId && view === 'history' && (
+          <p className="text-xs text-muted-foreground">{t('reportsHistoryHint')}</p>
+        )}
         {query.data ? (
           <span className="text-xs text-muted-foreground" aria-live="polite">
             {t('accessFound', { count: formatNumber(query.data.total) })}
@@ -648,6 +726,30 @@ export function AccessInventory({
       <QueryBoundary query={query} rows={5}>
         {(data) => (
           <AccessTable
+            emptyState={
+              !personId && (view !== 'all' || search.q || search.filters || search.source) ? (
+                <div className="pb-4 text-center">
+                  <EmptyState
+                    title={t(
+                      view === 'attention' && !search.q && !search.filters && !search.source
+                        ? 'reportsAttentionEmpty'
+                        : 'accessNoMatches',
+                    )}
+                    hint={t('accessNoMatchesHint')}
+                  />
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      onSearchChange({ view: 'all' });
+                    }}
+                  >
+                    {t('reportsShowAll')}
+                  </Button>
+                </div>
+              ) : undefined
+            }
+            scope={JSON.stringify([personId, search])}
             entries={data.items}
             showPerson={!personId}
             showAccount={new Set(data.items.map((entry) => entry.account_id)).size > 1}
@@ -657,6 +759,7 @@ export function AccessInventory({
               onSearchChange({ ...search, filters: encodeTableFilters(next), page: undefined });
             }}
             sources={sources}
+            revokeSelection={revokeSelection}
             pagination={{
               page,
               pageSize,
@@ -672,13 +775,15 @@ export function AccessInventory({
           />
         )}
       </QueryBoundary>
-      <ProcessLaunchPicker
-        open={launchContext !== null}
-        {...(launchContext ? { context: launchContext } : {})}
-        onOpenChange={(open) => {
-          if (!open) setLaunchContext(null);
-        }}
-      />
+      {!revokeSelection && (
+        <ProcessLaunchPicker
+          open={launchContext !== null}
+          {...(launchContext ? { context: launchContext } : {})}
+          onOpenChange={(open) => {
+            if (!open) setLaunchContext(null);
+          }}
+        />
+      )}
     </Panel>
   );
 }

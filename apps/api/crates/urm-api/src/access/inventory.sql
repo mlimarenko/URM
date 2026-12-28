@@ -53,26 +53,6 @@ with live as (
         coalesce(m.active_grant_count, 0) as active_grant_count,
         coalesce(m.approaching, false) as approaching,
         coalesce(m.needs_attention, false) as needs_attention,
-        -- The same `management_available` decision the page derives per entry
-        -- from the catalog, evaluated before the page exists so a column filter
-        -- cannot disagree with the rendered cell: `$5` is the bounded list of
-        -- sources whose validated config allows membership writes and the
-        -- group model comes from the joined row.
-        (s.id = any($5::uuid[])
-            and case
-                when s.kind = 'idp.keycloak' then
-                    coalesce(dg.attributes->>'membership_support', '') = 'keycloak_direct'
-                    and exists (
-                        select 1 from jsonb_array_elements_text(
-                            case when jsonb_typeof(s.config->'managed_group_ids') = 'array'
-                                then s.config->'managed_group_ids' else '[]'::jsonb end
-                        ) managed(id)
-                        where managed.id = dg.external_id
-                    )
-                else coalesce(dg.attributes->>'membership_support', '') = 'member_dn'
-            end
-            and a.absent_since is null and pe.retired_at is null)
-            as manageable,
         g.id, g.granted_at, g.expires_at, g.revoked_at,
         (select policy from grant_notice_window where grant_id = g.id and current) as notice_policy,
         g.apply_state, g.applied_at,
@@ -102,8 +82,6 @@ with live as (
             e.person_name, e.account_name, e.group_name, e.source_name,
             e.account_external_id, e.group_external_id))) > 0)
         and (case $4
-            when 'observed' then e.observed and not e.has_managed
-            when 'managed' then e.has_managed
             when 'approaching' then e.approaching
             when 'attention' then e.active_grant_count > 1 or e.absent_since is not null
                 or e.needs_attention

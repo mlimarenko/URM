@@ -1664,21 +1664,22 @@ async def test_keycloak_membership_write_and_preexisting(
         group_ref=ResourceRef(source_id=source, resource_type="group", external_id=group),
         kind="apply",
     )
+    ctx = _ctx()
     for changes in (
         {"sync_memberships": False},
         {"allow_writes": False},
         {"managed_group_ids": []},
     ):
+        updated = config.model_copy(update=changes)
         with pytest.raises(ResourceError):
-            await provider.membership_write(_ctx(), config.model_copy(update=changes), request)
+            await provider.membership_write(ctx, updated, request)
     assert not calls
-    assert (await provider.membership_write(_ctx(), config, request)).changed
-    assert not (await provider.membership_write(_ctx(), config, request)).changed
+    assert (await provider.membership_write(ctx, config, request)).changed
+    assert not (await provider.membership_write(ctx, config, request)).changed
     divergent = True
+    removal = request.model_copy(update={"kind": "remove"})
     with pytest.raises(ResourceError):
-        await provider.membership_write(
-            _ctx(), config, request.model_copy(update={"kind": "remove"})
-        )
+        await provider.membership_write(ctx, config, removal)
     divergent = False
     assert (
         await provider.membership_write(
@@ -1716,7 +1717,9 @@ async def test_keycloak_snapshot_nested_and_incomplete(monkeypatch: pytest.Monke
     config = plugin.KeycloakConfig.model_validate(
         {**_SOURCE, "sync_memberships": True, "managed_group_ids": [child]}
     )
-    users, groups, pairs = await plugin.KeycloakProvider().membership_snapshot(_ctx(), config)
+    provider = plugin.KeycloakProvider()
+    ctx = _ctx()
+    users, groups, pairs = await provider.membership_snapshot(ctx, config)
     assert users[0]["attributes"] == {
         "login": "alice",
         "mail": "alice@example.test",
@@ -1733,11 +1736,11 @@ async def test_keycloak_snapshot_nested_and_incomplete(monkeypatch: pytest.Monke
     assert pairs == [(user, child)]
     divergent = True
     with pytest.raises(ResourceError):
-        await plugin.KeycloakProvider().membership_snapshot(_ctx(), config)
+        await provider.membership_snapshot(ctx, config)
     divergent = False
     incomplete = True
     with pytest.raises(ResourceError):
-        await plugin.KeycloakProvider().membership_snapshot(_ctx(), config)
+        await provider.membership_snapshot(ctx, config)
 
 
 @pytest.mark.asyncio
@@ -1747,12 +1750,13 @@ async def test_keycloak_direct_actions_reject_managed_group(
 ) -> None:
     group = str(uuid4())
     calls = _transport(monkeypatch, lambda _: httpx.Response(204))
+    group_id = group.upper()
     with pytest.raises(ApplicationError, match="Unsupported"):
         await _invoke(
             action_name,
             source={**_SOURCE, "managed_group_ids": [group]},
             user_id="u",
-            group_id=group.upper(),
+            group_id=group_id,
         )
     assert calls == []
 

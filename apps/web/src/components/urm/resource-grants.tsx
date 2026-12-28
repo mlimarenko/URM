@@ -1,3 +1,5 @@
+import { Pencil, Trash2 } from 'lucide-react';
+import { RowActionBar } from './row-actions';
 import { useMemo, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -95,26 +97,28 @@ function grantActionsCell(
   onDelete: (grant: ResourceOperationGrant) => void,
 ) {
   return (grant: ResourceOperationGrant): ReactNode => (
-    <div className="flex flex-wrap gap-1">
-      <Button
-        size="sm"
-        variant="outline"
-        onClick={() => {
-          onEdit(grant);
-        }}
-      >
-        {t('resourceGrantEdit')}
-      </Button>
-      <Button
-        size="sm"
-        variant="ghost"
-        onClick={() => {
-          onDelete(grant);
-        }}
-      >
-        {t('resourceGrantDelete')}
-      </Button>
-    </div>
+    <RowActionBar
+      menuLabel={t('entityActions', { name: grant.operation })}
+      inline={[
+        {
+          id: 'edit',
+          label: t('resourceGrantEdit'),
+          icon: <Pencil />,
+          onSelect: () => {
+            onEdit(grant);
+          },
+        },
+        {
+          id: 'delete',
+          label: t('resourceGrantDelete'),
+          icon: <Trash2 />,
+          destructive: true,
+          onSelect: () => {
+            onDelete(grant);
+          },
+        },
+      ]}
+    />
   );
 }
 
@@ -340,6 +344,9 @@ function GrantsTable({
       label={t('resourceGrantsTitle')}
       data={data}
       rowKey={grantKey}
+      rowLabel={(grant) =>
+        `${principalName(grant.principal_id)} · ${grant.resource_type} · ${grant.operation}`
+      }
       columns={[
         {
           id: 'principal',
@@ -505,6 +512,7 @@ export function ResourceGrantsPanel({
       </div>
       {editor ? (
         <GrantEditorDialog
+          key={source.id}
           source={source}
           types={types}
           editing={editor === 'new' ? null : editor}
@@ -574,6 +582,7 @@ function GrantScopeFields({
         }}
       />
       <PrincipalPicker
+        key={draft.scope}
         value={draft.principalId ? [draft.principalId] : []}
         onChange={(ids) => {
           onChange({ ...draft, principalId: ids[0] ?? '' });

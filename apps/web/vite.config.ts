@@ -60,6 +60,12 @@ export default defineConfig(({ mode }) => ({
     },
   },
   build: {
+    rollupOptions: {
+      input: {
+        index: fileURLToPath(new URL('./index.html', import.meta.url)),
+        swagger: fileURLToPath(new URL('./swagger.html', import.meta.url)),
+      },
+    },
     // Produced for symbolication but never referenced from the served assets.
     sourcemap: 'hidden',
   },
@@ -72,6 +78,7 @@ export default defineConfig(({ mode }) => ({
     // ci-medium guarantees one CPU; four is only its burst ceiling. Avoid
     // dividing that guaranteed CPU among four wall-clock-bounded test workers.
     maxWorkers: 1,
+    testTimeout: process.env.CI ? 20_000 : 5_000,
     coverage: {
       provider: 'v8',
       reporter: [

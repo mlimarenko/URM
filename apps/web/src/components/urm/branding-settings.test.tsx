@@ -59,7 +59,6 @@ it('saves colors, refreshes brand/favicon, and resets persisted settings', async
   });
   const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
   const client = setup();
-  await userEvent.click(screen.getByText('Customize colors'));
   const color = screen.getByLabelText('Light theme primary color');
   await userEvent.clear(color);
   await userEvent.type(color, '#123456');
@@ -173,12 +172,11 @@ it('locks the draft while saving so the submitted pair cannot change underneath 
   expect(screen.getByRole('radio', { name: 'Ocean' })).toBeChecked();
 });
 
-it('preserves a saved custom pair and opens its editable controls', () => {
+it('preserves a saved custom pair and shows its editable controls', () => {
   const custom = { ...brandingFixture, light_primary: '#123456', dark_primary: '#abcdef' };
   vi.mocked(api.getBranding).mockResolvedValue(custom);
   setup(custom);
   expect(screen.getByText('Custom palette')).toBeInTheDocument();
-  expect(screen.getByText('Customize colors').closest('details')).toHaveAttribute('open');
   expect(screen.getByLabelText('Light theme primary color')).toHaveValue('#123456');
   expect(screen.getByLabelText('Dark theme primary color')).toHaveValue('#abcdef');
   expect(screen.getAllByRole('radio').every((radio) => !(radio as HTMLInputElement).checked)).toBe(
@@ -200,19 +198,30 @@ it('keeps an unsaved preset on failure and never displays the raw server error',
   expect(screen.queryByText('raw private backend failure')).not.toBeInTheDocument();
 });
 
-it('reopens invalid custom fields on submission and leaves the shared style valid', async () => {
+it('keeps invalid custom fields visible and leaves the shared style valid', async () => {
   setup();
   const user = userEvent.setup();
-  await user.click(screen.getByText('Customize colors'));
   const input = screen.getByLabelText('Light theme primary color');
   await user.clear(input);
   await user.type(input, '#bad');
-  await user.click(screen.getByText('Customize colors'));
   await user.click(screen.getByRole('button', { name: 'Apply branding' }));
-  expect(screen.getByText('Customize colors').closest('details')).toHaveAttribute('open');
   expect(input).toHaveAttribute('aria-invalid', 'true');
   expect(screen.getByLabelText('Light theme preview').style.getPropertyValue('--primary')).toBe('');
   expect(api.putBranding).not.toHaveBeenCalled();
+});
+
+it('blocks unreadable colors and keeps the color picker available for correction', async () => {
+  setup();
+  const user = userEvent.setup();
+  const light = screen.getByLabelText('Light theme primary color');
+  await user.clear(light);
+  expect(screen.getByLabelText('Pick color: Light theme primary color')).toBeVisible();
+  await user.type(light, '#FFFFFF');
+  expect(screen.getByText('Choose a darker color for the light theme.')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Apply branding' })).toBeDisabled();
+  await user.click(screen.getByRole('radio', { name: 'Ocean' }));
+  expect(light).toHaveValue('#0369a1');
+  expect(screen.getByRole('button', { name: 'Apply branding' })).toBeEnabled();
 });
 
 it('rejects SVG and oversized files before sending and displays a safe error', async () => {
@@ -224,7 +233,7 @@ it('rejects SVG and oversized files before sending and displays a safe error', a
   ]) {
     await user.upload(screen.getByLabelText('PNG logo'), file);
     expect(screen.getByRole('alert')).toHaveTextContent(
-      'Check color syntax, contrast and PNG limits.',
+      'Choose a PNG up to 256 KiB and 1024 × 1024 pixels, at most 1 MP.',
     );
     expect(screen.getByRole('button', { name: 'Apply branding' })).toBeDisabled();
   }

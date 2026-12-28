@@ -18,6 +18,7 @@ import { Button } from '@/components/ui/button';
 import {
   Dialog,
   DialogContent,
+  DialogFooter,
   DialogDescription,
   DialogHeader,
   DialogTitle,
@@ -47,6 +48,10 @@ import { useSession } from '@/hooks/use-session';
 import { track } from '@/telemetry/client';
 import { ConfirmDangerous } from './confirm-dangerous';
 import { ErrorState, NoPermission, SkeletonRows } from './states';
+import { ProcessRevokeDialog } from './process-revoke-dialog';
+import adoptTemplate from '../../../../../templates/access-adopt.json';
+import revokeTemplate from '../../../../../templates/access-revoke.json';
+import removeObservedTemplate from '../../../../../templates/access-remove-observed.json';
 
 type LaunchIntent = { kind: 'run' } | { kind: 'schedule'; everySeconds: number };
 const resourceContract = z
@@ -478,7 +483,7 @@ function LaunchButtonsBlock({
 }>) {
   const t = useText();
   return (
-    <div className="flex flex-wrap justify-end gap-2">
+    <DialogFooter className="flex-col sm:flex-wrap">
       {onBack ? (
         <Button type="button" variant="outline" disabled={pending} onClick={onBack}>
           {t('processBackToPicker')}
@@ -508,7 +513,7 @@ function LaunchButtonsBlock({
           {t('processAddSchedule')}
         </Button>
       )}
-    </div>
+    </DialogFooter>
   );
 }
 
@@ -524,9 +529,10 @@ function LaunchContextSummary({
   return (
     <>
       <p className="text-sm text-muted-foreground">{context.label}</p>
-      <p className="break-all text-sm">
+      <details className="break-all text-xs text-muted-foreground">
+        <summary className="cursor-pointer">{t('runTechnicalDetails')}</summary>
         {context.ref.source_id} · {context.ref.resource_type} · {context.ref.external_id}
-      </p>
+      </details>
       {resourceValid ? null : <p role="alert">{t('resourceContextInvalid')}</p>}
     </>
   );
@@ -551,10 +557,28 @@ function MissingContextFieldNotice({
   );
 }
 
+function adoptDisplaySchema(t: ReturnType<typeof useText>) {
+  const schema = adoptTemplate.launch_form.schema;
+  const { properties } = schema;
+  return {
+    ...schema,
+    properties: {
+      ...properties,
+      expires_at: { type: properties.expires_at.type, title: t('accessDuration') },
+      accept_management: {
+        ...properties.accept_management,
+        title: t('adoptConsent'),
+        description: t('adoptConditions'),
+      },
+    },
+  };
+}
+
 function ReadyLaunchDialog({
   name,
   intent,
   form,
+  adoption,
   context,
   onOpenChange,
   onBack,
@@ -564,6 +588,7 @@ function ReadyLaunchDialog({
 }: Readonly<
   LaunchDialogProps & {
     form: RunForm;
+    adoption: boolean;
     draft?: LaunchDraft | undefined;
     onDraft: (draft: LaunchDraft) => void;
     onClearDraft: () => void;
@@ -613,7 +638,8 @@ function ReadyLaunchDialog({
     });
   };
   const nativeForm = useRef<HTMLFormElement>(null);
-  const missing = missingFormFields(form.schema, values);
+  const schema = adoption ? adoptDisplaySchema(t) : form.schema;
+  const missing = missingFormFields(schema, values);
   const hasFields = launchFormFields(form.schema).length > 0;
   const answers = launchFormAnswers(values, form.schema);
   const supported = supportsSchema(form.schema) && answers !== null;
@@ -716,7 +742,14 @@ function ReadyLaunchDialog({
     <>
       <Dialog open={!confirm} onOpenChange={changeOpen}>
         <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
-          <LaunchHeading name={name} intent={intent} />
+          {adoption ? (
+            <DialogHeader>
+              <DialogTitle>{t('adoptTitle')}</DialogTitle>
+              <DialogDescription>{t('adoptIntro')}</DialogDescription>
+            </DialogHeader>
+          ) : (
+            <LaunchHeading name={name} intent={intent} />
+          )}
           {stale ? (
             <p role="alert" className="text-sm text-destructive">
               {t('processLaunchConflict')}
@@ -750,11 +783,16 @@ function ReadyLaunchDialog({
             <fieldset disabled={pending} className="m-0 min-w-0 border-0 p-0">
               {context?.kind !== 'resource' || resourceValid ? (
                 <SchemaForm
-                  schema={form.schema}
+                  schema={schema}
+                  referenceLabel={context?.kind === 'resource' ? undefined : context}
                   lockedValues={lockedValues}
                   runtimeState={runtimeState}
                   value={values}
                   onChange={(next, nextRuntime) => {
+                    if (adoption && next.accept_management === false) {
+                      next = { ...next };
+                      delete next.accept_management;
+                    }
                     saveValues(next, contextBound, nextRuntime);
                     setDryRun(null);
                     setPreflightIssues([]);
@@ -775,7 +813,7 @@ function ReadyLaunchDialog({
             {missing.length && attempted ? (
               <p className="text-xs text-muted-foreground">
                 {t('processFillVariables', {
-                  fields: missing.map((name) => formFieldTitle(form.schema, name)).join(', '),
+                  fields: missing.map((name) => formFieldTitle(schema, name)).join(', '),
                 })}
               </p>
             ) : null}
@@ -810,7 +848,7 @@ function ReadyLaunchDialog({
           if (!pending) setConfirm(next);
         }}
         title={t(intentKey(intent, 'processConfirmRunTitle', 'processConfirmScheduleTitle'))}
-        description={t('processConfirmRunDescription', { name })}
+        description={t('processConfirmRunDescription', { name: adoption ? t('adoptTitle') : name })}
         confirmWord={t('processConfirmRunWord')}
         confirmLabel={t(intentKey(intent, 'processConfirmRunLabel', 'processAddSchedule'))}
         consequences={[
@@ -923,6 +961,16 @@ function LoadLaunchDialog(
     refetchOnMount: 'always',
     enabled: !resourceDenied,
   });
+  const stockCandidate =
+    intent.kind === 'run' &&
+    props.context?.kind !== 'resource' &&
+    (!props.context || props.context.kind === 'person') &&
+    (name === 'access-revoke' || name === 'access-remove-observed' || name === 'access-adopt');
+  const catalog = useQuery({
+    queryKey: ['templates', { published_only: true }],
+    queryFn: () => api.listTemplates({ published_only: true }),
+    enabled: stockCandidate,
+  });
   const unavailable = contextUnavailable(props.context, can('people.read'), person);
   if (resourceDenied)
     return (
@@ -972,14 +1020,53 @@ function LoadLaunchDialog(
     form.isFetchedAfterMount &&
     !unavailable &&
     personContextResolved(props.context, person)
-  )
+  ) {
+    if (stockCandidate && catalog.isPending) {
+      return (
+        <Dialog open onOpenChange={onOpenChange}>
+          <DialogContent>
+            <LaunchHeading name={name} intent={intent} />
+            <SkeletonRows rows={2} />
+          </DialogContent>
+        </Dialog>
+      );
+    }
+    const stockSchema =
+      name === 'access-adopt'
+        ? adoptTemplate.launch_form.schema
+        : name === 'access-revoke'
+          ? revokeTemplate.launch_form.schema
+          : removeObservedTemplate.launch_form.schema;
+    const stock =
+      stockCandidate &&
+      catalog.data?.some(
+        (item) =>
+          item.name === name &&
+          item.is_system &&
+          item.published &&
+          item.revision === form.data.revision,
+      ) &&
+      sameSchema(form.data.schema, stockSchema);
+    if (stock && name !== 'access-adopt') {
+      return (
+        <ProcessRevokeDialog
+          key={JSON.stringify([name, contextIdentity(props.context)])}
+          personId={personId}
+          personLabel={props.context?.kind === 'person' ? props.context.label : undefined}
+          onBack={props.onBack}
+          onOpenChange={onOpenChange}
+        />
+      );
+    }
     return (
       <ReadyLaunchDialog
         key={JSON.stringify([name, form.data.revision, contextIdentity(props.context)])}
         {...props}
         form={form.data}
+        adoption={Boolean(stock && name === 'access-adopt')}
       />
     );
+  }
   const personPending = Boolean(personId) && !person.data;
   return (
     <Dialog open onOpenChange={onOpenChange}>
@@ -1003,6 +1090,30 @@ function LoadLaunchDialog(
       </DialogContent>
     </Dialog>
   );
+}
+
+function sameSchema(left: unknown, right: unknown): boolean {
+  if (Array.isArray(left) && Array.isArray(right))
+    return (
+      left.length === right.length && left.every((value, index) => sameSchema(value, right[index]))
+    );
+  if (
+    left &&
+    right &&
+    typeof left === 'object' &&
+    typeof right === 'object' &&
+    !Array.isArray(left) &&
+    !Array.isArray(right)
+  ) {
+    const a = left as Record<string, unknown>;
+    const b = right as Record<string, unknown>;
+    const keys = Object.keys(a);
+    return (
+      keys.length === Object.keys(b).length &&
+      keys.every((key) => Object.hasOwn(b, key) && sameSchema(a[key], b[key]))
+    );
+  }
+  return left === right;
 }
 
 function contextIdentity(context?: LaunchContext): unknown {

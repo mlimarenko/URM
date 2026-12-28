@@ -5,10 +5,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { Plus } from 'lucide-react';
-import { api, type ApiError, type Secret } from '@/api';
+import { api, ApiError, type Secret } from '@/api';
 import { AppShell } from '@/components/urm/app-shell';
 import { DataTable, type DataColumn } from '@/components/urm/data-table';
-import { RowActions } from '@/components/urm/row-actions';
+import { RowActionBar } from '@/components/urm/row-actions';
 import { Panel, FormActions } from '@/components/urm/primitives';
 import { EmptyState, NoPermission, QueryBoundary } from '@/components/urm/states';
 import { ConfirmDangerous } from '@/components/urm/confirm-dangerous';
@@ -82,20 +82,18 @@ function buildSecretColumns({
       required: true,
       className: 'w-px whitespace-nowrap text-right',
       cell: (secret) => (
-        <div className="flex justify-end">
-          <RowActions
-            label={t('entityActions', { name: secret.name })}
-            items={[
-              {
-                label: t('secretDelete'),
-                destructive: true,
-                onSelect: () => {
-                  onDelete(secret);
-                },
+        <RowActionBar
+          menuLabel={t('entityActions', { name: secret.name })}
+          menu={[
+            {
+              label: t('secretDelete'),
+              destructive: true,
+              onSelect: () => {
+                onDelete(secret);
               },
-            ]}
-          />
-        </div>
+            },
+          ]}
+        />
       ),
     },
   ];
@@ -110,13 +108,6 @@ export function SecretsPage() {
   const [deleteTarget, setDeleteTarget] = useState<Secret | null>(null);
   const [form, setForm] = useState({ name: '', value: '' });
   const [valueTouched, setValueTouched] = useState(false);
-  const changeCreateOpen = (next: boolean) => {
-    setCreateOpen(next);
-    if (!next) {
-      setForm({ name: '', value: '' });
-      setValueTouched(false);
-    }
-  };
 
   const secrets = useQuery({
     queryKey: ['secrets'],
@@ -124,33 +115,37 @@ export function SecretsPage() {
     enabled: can('secrets.manage'),
   });
 
+  // Обновляем список даже после закрытия. reset отсоединяет от запроса только диалог
+  // и его обработчик успеха, переданный в mutate.
+  const refreshSecrets = () => {
+    void queryClient.invalidateQueries({ queryKey: ['secrets'] });
+  };
   const create = useMutation({
     mutationFn: () => api.createSecret(form),
-    onSuccess: () => {
-      toast.success(t('secretSaved'));
-      changeCreateOpen(false);
-      void queryClient.invalidateQueries({ queryKey: ['secrets'] });
-    },
-    onError: (error: ApiError) =>
-      toast.error(error.status === 409 ? t('secretNameConflict') : error.message),
+    gcTime: 0,
+    retry: false,
+    onSuccess: refreshSecrets,
   });
+  const nameConflict = create.error instanceof ApiError && create.error.status === 409;
+  const changeCreateOpen = (next: boolean) => {
+    setCreateOpen(next);
+    if (!next) {
+      create.reset();
+      setForm({ name: '', value: '' });
+      setValueTouched(false);
+    }
+  };
 
   const remove = useMutation({
     mutationFn: (secret: Secret) => api.deleteSecret(secret.name),
-    onSuccess: () => {
-      toast.success(t('secretDeleted'));
-      setDeleteTarget(null);
-      void queryClient.invalidateQueries({ queryKey: ['secrets'] });
-    },
-    onError: (error: ApiError) => toast.error(error.message),
+    retry: false,
+    onSuccess: refreshSecrets,
   });
-
-  const columns = buildSecretColumns({
-    t,
-    onDelete: (secret) => {
-      setDeleteTarget(secret);
-    },
-  });
+  const changeDeleteTarget = (secret: Secret | null) => {
+    remove.reset();
+    setDeleteTarget(secret);
+  };
+  const columns = buildSecretColumns({ t, onDelete: changeDeleteTarget });
 
   if (!can('secrets.manage')) {
     return (
@@ -210,11 +205,14 @@ export function SecretsPage() {
             <Input
               value={form.name}
               aria-label={t('secretNameLabel')}
+              readOnly={create.isPending}
               onChange={(e) => {
+                if (nameConflict) create.reset();
                 setForm((prev) => ({ ...prev, name: e.target.value }));
               }}
               placeholder="ad-bind-password"
-              aria-describedby="secret-name-hint"
+              aria-invalid={nameConflict}
+              aria-describedby={nameConflict ? 'secret-name-hint secret-name-error' : 'secret-name-hint'}
               className="mt-1 w-full font-mono text-sm"
             />
             <span
@@ -223,6 +221,11 @@ export function SecretsPage() {
             >
               {t('secretNameHint')}
             </span>
+            {nameConflict ? (
+              <span id="secret-name-error" role="alert" className="mt-1 block text-sm text-danger">
+                {t('secretNameConflict')} {t('secretChooseAnotherName')}
+              </span>
+            ) : null}
           </label>
           <label className="block">
             <span className="text-xs font-medium text-muted-foreground">
@@ -231,6 +234,7 @@ export function SecretsPage() {
             <Input
               type="password"
               value={form.value}
+              readOnly={create.isPending}
               onChange={(e) => {
                 setValueTouched(true);
                 setForm((prev) => ({ ...prev, value: e.target.value }));
@@ -242,17 +246,30 @@ export function SecretsPage() {
               className="mt-1 w-full font-mono text-sm"
             />
             {valueTouched && !form.value ? (
-              <p id="secret-value-required" role="alert" className="mt-1 text-[11px] text-danger">
+              <p id="secret-value-required" role="alert" className="mt-1 text-xs text-danger">
                 {t('secretValueRequired')}
               </p>
             ) : null}
           </label>
+          {create.isError && !nameConflict ? (
+            <p role="alert" className="text-sm text-danger">
+              {create.error instanceof ApiError && create.error.status === 403
+                ? t('secretActionForbidden')
+                : t('secretSaveUnconfirmed')}
+            </p>
+          ) : null}
           <FormActions
             onCancel={() => {
               changeCreateOpen(false);
             }}
             onSubmit={() => {
-              create.mutate();
+              if (create.isPending || !form.name || !form.value) return;
+              create.mutate(undefined, {
+                onSuccess: () => {
+                  toast.success(t('secretSaved'));
+                  changeCreateOpen(false);
+                },
+              });
             }}
             submitLabel={t('save')}
             disabled={!form.name || !form.value || create.isPending}
@@ -261,22 +278,38 @@ export function SecretsPage() {
       </Dialog>
 
       <ConfirmDangerous
+        key={deleteTarget?.name}
         open={Boolean(deleteTarget)}
         onOpenChange={(next) => {
-          if (!next) setDeleteTarget(null);
+          if (!next) changeDeleteTarget(null);
         }}
         title={t('secretDeleteTitle')}
         description={deleteTarget ? t('secretDeleteDescription', { name: deleteTarget.name }) : ''}
         confirmWord={t('secretDeleteConfirmWord')}
         confirmLabel={t('secretDeleteConfirmLabel')}
         pending={remove.isPending}
+        extra={
+          remove.isError ? (
+            <p role="alert" className="text-sm text-danger">
+              {remove.error instanceof ApiError && remove.error.status === 403
+                ? t('secretActionForbidden')
+                : t('secretDeleteUnconfirmed')}
+            </p>
+          ) : null
+        }
         consequences={[
           t('secretDeleteConsequence1'),
           t('secretDeleteConsequence2'),
           t('secretDeleteConsequence3'),
         ]}
         onConfirm={() => {
-          if (deleteTarget) remove.mutate(deleteTarget);
+          if (!deleteTarget || remove.isPending) return;
+          remove.mutate(deleteTarget, {
+            onSuccess: () => {
+              toast.success(t('secretDeleted'));
+              changeDeleteTarget(null);
+            },
+          });
         }}
       />
     </AppShell>

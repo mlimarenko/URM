@@ -1019,6 +1019,127 @@ async fn insert_grant_fixture(
     .expect("inserting a grant succeeds")
 }
 
+#[tokio::test]
+async fn global_page_labels_respect_object_permissions() {
+    let (router, pool) = common::router_and_pool().await;
+    let (source, person) = insert_person_fixture(&pool, "Readable Person").await;
+    let grant = insert_grant_fixture(&pool, source, person).await;
+    let actor = insert_principal(&pool, &format!("audit-label-{}", common::unique_suffix())).await;
+    let (run, run_request) = insert_run_fixture(&pool, actor).await;
+    let step: sqlx::types::Uuid = sqlx::query_scalar(
+        "insert into run_step(run_id,name,node_id,phase) values($1,'Form','form','execution') returning id",
+    ).bind(run).fetch_one(&pool).await.unwrap();
+    sqlx::query("insert into run_step_attempt(step_id,attempt,max_attempts,status,started_at,open_fingerprint) values($1,1,1,'running',now(),decode(repeat('00',32),'hex'))")
+        .bind(step).execute(&pool).await.unwrap();
+    let wait: sqlx::types::Uuid = sqlx::query_scalar(
+        "insert into run_form_wait(run_id,step_id,attempt,template_run_request_id,requested_by_principal_id,schema) values($1,$2,1,$3,$4,'{}'::jsonb) returning id",
+    ).bind(run).bind(step).bind(run_request).bind(actor).fetch_one(&pool).await.unwrap();
+    let (run_target, run_name): (String, String) =
+        sqlx::query_as("select temporal_run_id, template_name from run where id=$1")
+            .bind(run)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let request: sqlx::types::Uuid = sqlx::query_scalar(
+        "insert into person_request(source_name,payload,requested_by_principal_id) values('test', $1, $2) returning id",
+    )
+    .bind(json!({"given_name": "Ada", "surname": "Example"}))
+    .bind(actor)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let person_name: String = sqlx::query_scalar("select display_name from person where id=$1")
+        .bind(person)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let group_name = "Readable group";
+    sqlx::query("update directory_group set attributes=$2 where id=(select group_id from access_grant where id=$1)")
+        .bind(grant).bind(json!({"name": group_name})).execute(&pool).await.unwrap();
+    sqlx::query("update template set body=$2, published=true, execution_manifest=$3 where name=$1")
+        .bind(&run_name)
+        .bind(json!({"launch_form": {"kind": "inline", "schema": {"title": "  Catalog title  "}}}))
+        .bind(common::empty_execution_manifest())
+        .execute(&pool)
+        .await
+        .unwrap();
+    insert_event(&pool, "person.retire", &person.to_string()).await;
+    insert_event(&pool, "access.grant.renew", &grant.to_string()).await;
+    insert_event(&pool, "run.cancel_requested", &run_target).await;
+    insert_event(&pool, "run.form.submit", &wait.to_string()).await;
+    insert_event(&pool, "person.create.requested", &request.to_string()).await;
+    insert_event(&pool, "person.create", &request.to_string()).await;
+    insert_event(&pool, "template.catalog.publish", &run_name).await;
+    let schedule_target = format!("{}/{}", run_name, sqlx::types::Uuid::new_v4());
+    insert_event(&pool, "template.schedule.delete", &schedule_target).await;
+    let allowed = cookie_with_permissions(
+        &router,
+        &pool,
+        &[
+            "audit.read",
+            "people.read",
+            "access.read",
+            "runs.read",
+            "people.approve",
+            "templates.publish",
+        ],
+    )
+    .await;
+    let denied = cookie_with_permissions(&router, &pool, &["audit.read"]).await;
+    let starter = cookie_with_permissions(&router, &pool, &["audit.read", "runs.start"]).await;
+    for (cookie, visible) in [(&allowed, true), (&denied, false)] {
+        let (status, body) = common::request(&router, "GET", EVENTS_PATH, Some(cookie), None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let items = body["items"].as_array().unwrap();
+        for (target, label) in [
+            (person.to_string(), person_name.as_str()),
+            (grant.to_string(), group_name),
+            (run_target.clone(), run_name.as_str()),
+            (wait.to_string(), run_name.as_str()),
+            (request.to_string(), "Ada Example"),
+            (run_name.clone(), "Catalog title"),
+            (schedule_target.clone(), "Catalog title"),
+        ] {
+            let event = items.iter().find(|item| item["target"] == target).unwrap();
+            if visible {
+                assert_eq!(event["target_label"], label);
+            } else {
+                assert!(event.get("target_label").is_none(), "{event}");
+            }
+        }
+        let created = items
+            .iter()
+            .find(|item| item["target"] == request.to_string() && item["action"] == "person.create")
+            .unwrap();
+        assert_eq!(
+            created.get("target_label").and_then(|v| v.as_str()),
+            visible.then_some("Ada Example")
+        );
+    }
+    let (status, body) = common::request(&router, "GET", EVENTS_PATH, Some(&starter), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let catalog = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["target"] == run_name && item["action"] == "template.catalog.publish")
+        .unwrap();
+    assert_eq!(catalog["target_label"], "Catalog title");
+    sqlx::query("update template set published=false where name=$1")
+        .bind(&run_name)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("update directory_group set attributes='{}'::jsonb, locator_dn='CN=private,DC=example' where id=(select group_id from access_grant where id=$1)")
+        .bind(grant).execute(&pool).await.unwrap();
+    for (cookie, target) in [(&starter, run_name.as_str()), (&allowed, &grant.to_string())] {
+        let (_, body) = common::request(&router, "GET", EVENTS_PATH, Some(cookie), None).await;
+        let event =
+            body["items"].as_array().unwrap().iter().find(|item| item["target"] == target).unwrap();
+        assert!(event.get("target_label").is_none(), "{event}");
+    }
+}
+
 async fn insert_run_fixture(
     pool: &PgPool,
     actor: sqlx::types::Uuid,

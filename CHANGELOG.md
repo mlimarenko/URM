@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.0.5
+
+- The dashboard and inactive accounts report now use the same sign-in filter. Missing login dates are not evidence of inactivity.
+- Quick search opens the current match on Enter. Narrow table headers keep filters reachable. Successful runs no longer show an unconfirmed rollback for ordinary steps.
+
+### На русском
+
+- Обзор и отчёт одинаково считают неактивные учётные записи. Если источник не передал дату входа, это больше не считается признаком неактивности.
+- Быстрый поиск открывает актуальный результат по Enter. На телефоне доступны фильтры узких столбцов. Успешные запуски не показывают ложное предупреждение об откате.
+
 ## 0.0.4
 
 ### Upgrade notes

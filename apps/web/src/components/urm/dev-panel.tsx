@@ -72,7 +72,7 @@ export function DevPanel() {
                 className="w-full justify-start gap-2"
               >
                 <span>{item.label}</span>
-                <span className="ml-auto text-[10px] text-muted-foreground">{item.hint}</span>
+                <span className="ml-auto text-xs text-muted-foreground">{item.hint}</span>
               </Button>
             ))}
           </div>

@@ -43,7 +43,7 @@ function IntegerInput({
   descriptionId,
   disabled = false,
   onValueChange,
-}: IntegerInputProps) {
+}: Readonly<IntegerInputProps>) {
   const input = React.useRef<HTMLInputElement>(null);
 
   function step(direction: -1 | 1) {

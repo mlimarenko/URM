@@ -172,6 +172,9 @@ const CATALOG_ACTIONS: &[&str] = &[
 
 fn catalog_action_input_schema(action: &str) -> Value {
     match action {
+        "access.renew" => {
+            serde_json::from_str(include_str!("../fixtures/renew_inputs_schema.json")).unwrap()
+        }
         "directory.check_user_create" => serde_json::json!({"type":"object","properties":{
                 "source":{"type":"string"},"login":{"type":"string"},"given_name":{"type":"string"},"surname":{"type":"string"},"mail":{"type":"string"}
             },"required":["source","login","given_name","surname","mail"]}),

@@ -1,4 +1,13 @@
-import { Fragment, useId, useState, type ReactNode } from 'react';
+import {
+  Fragment,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
+import { toast } from 'sonner';
 import { ArrowDown, ArrowDownUp, ArrowUp, ChevronRight, Filter, Settings2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -97,6 +106,28 @@ function storedColumns(id: string): string[] | null {
       : null;
   } catch {
     return null;
+  }
+}
+
+const MIN_COLUMN_WIDTH = 64;
+const MAX_COLUMN_WIDTH = 1200;
+const DEFAULT_COLUMN_WIDTH = 220;
+
+function storedWidths(id: string): Record<string, number> {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(`urm.table.widths.${id}`) ?? '{}');
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+    return Object.fromEntries(
+      Object.entries(value).filter(
+        ([, width]) =>
+          typeof width === 'number' &&
+          Number.isFinite(width) &&
+          width >= MIN_COLUMN_WIDTH &&
+          width <= MAX_COLUMN_WIDTH,
+      ),
+    );
+  } catch {
+    return {};
   }
 }
 
@@ -266,7 +297,7 @@ function FilterActions({
 }>) {
   const t = useText();
   return (
-    <div className="mt-2 flex items-center justify-between gap-2 border-t border-border pt-2">
+    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
       <Button type="button" variant="ghost" size="xs" className="max-sm:min-h-11" onClick={onClear}>
         {t('tableFilterClear')}
       </Button>
@@ -396,12 +427,14 @@ function SelectFilterForm<T>({
   }
 >) {
   const t = useText();
+  const searchInput = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState('');
   const [draft, setDraft] = useState<string[]>(value?.values ?? []);
   const options = facetOptions(column, columns, data, filters, serverPaged);
   const needle = search.trim().toLowerCase();
+  const matchesSearch = (option: FilterOption) => option.label.toLowerCase().includes(needle);
   const shown = needle
-    ? options.filter((option) => option.label.toLowerCase().includes(needle))
+    ? options.filter((option) => matchesSearch(option) || draft.includes(option.value))
     : options;
   return (
     <form
@@ -411,12 +444,13 @@ function SelectFilterForm<T>({
         onClose();
       }}
     >
-      <fieldset>
+      <fieldset className="min-w-0">
         <legend className="mb-1 text-xs text-foreground/80">{column.header}</legend>
         {options.length > 8 ? (
           <label className="mb-2 block space-y-1">
             <span className="text-xs text-foreground/80">{t('tableFilterFindOption')}</span>
             <Input
+              ref={searchInput}
               autoFocus
               className="h-8 text-sm"
               aria-label={t('tableFilterFindOption')}
@@ -433,11 +467,13 @@ function SelectFilterForm<T>({
             return (
               <label
                 key={option.value}
-                className="flex min-h-9 cursor-pointer items-center gap-2 rounded-sm px-1 text-sm hover:bg-accent/60 max-sm:min-h-11"
+                className="flex min-h-9 cursor-pointer items-start gap-2 rounded-sm px-1 py-2 text-sm hover:bg-accent/60 max-sm:min-h-11"
               >
                 <Checkbox
+                  className="mt-0.5 shrink-0"
                   checked={checked}
                   onCheckedChange={(next) => {
+                    if (next !== true && !matchesSearch(option)) searchInput.current?.focus();
                     setDraft((previous) => {
                       if (next === true) {
                         return previous.includes(option.value)
@@ -448,7 +484,9 @@ function SelectFilterForm<T>({
                     });
                   }}
                 />
-                <span className="min-w-0 truncate">{option.label}</span>
+                <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">
+                  {option.label}
+                </span>
               </label>
             );
           })}
@@ -629,7 +667,7 @@ function ColumnsMenu<T>({
               >
                 <span className="min-w-0 flex-1 truncate">{column.header}</span>
                 {filtered ? (
-                  <span aria-hidden="true" className="text-[10px] font-medium text-primary">
+                  <span aria-hidden="true" className="text-xs font-medium text-primary">
                     {t('tableFilterActive')}
                   </span>
                 ) : null}
@@ -664,6 +702,9 @@ function TableHead<T>({
   onColumnsReset,
   onFilterChange,
   onSort,
+  selectionControl,
+  widths,
+  onWidthChange,
 }: Readonly<{
   visible: readonly DataColumn<T>[];
   columns: readonly DataColumn<T>[];
@@ -680,10 +721,27 @@ function TableHead<T>({
   onColumnsReset: () => void;
   onFilterChange: (columnId: string, next: TableFilterValue | undefined) => void;
   onSort?: ((columnId: string) => void) | undefined;
+  selectionControl?: ReactNode;
+  widths: Record<string, number>;
+  onWidthChange: (id: string, width: number | null) => void;
 }>) {
   const t = useText();
+  const { language } = useLanguage();
+  const drag = useRef<{ id: string; x: number; width: number; pointer: number } | null>(null);
+  const startResize = (event: ReactPointerEvent<HTMLDivElement>, id: string) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    drag.current = {
+      id,
+      x: event.clientX,
+      width:
+        event.currentTarget.parentElement?.getBoundingClientRect().width ?? DEFAULT_COLUMN_WIDTH,
+      pointer: event.pointerId,
+    };
+  };
   return (
-    <thead className="sticky top-0 z-10 border-b border-border bg-muted">
+    <thead className="border-b border-border bg-muted">
       <tr>
         {visible.map((column, index) => {
           const direction = sorting?.columnId === column.id ? sorting.direction : undefined;
@@ -697,20 +755,22 @@ function TableHead<T>({
             <th
               key={column.id}
               scope="col"
+              data-column-id={column.id}
               aria-label={column.header}
               aria-sort={direction}
               className={cn(
-                'min-w-28 px-2 py-1.5 align-middle text-xs font-medium text-foreground/80',
-                index === 0 && 'sticky left-0 z-20 bg-muted',
+                'sticky top-0 z-10 bg-muted px-3 py-1.5 pr-5 align-middle text-xs font-medium text-foreground/80',
+                index === 0 && 'sm:left-0 sm:z-[11]',
                 column.className,
               )}
             >
               <div
                 className={cn(
-                  'flex min-w-max items-center gap-1',
+                  'flex min-w-0 flex-wrap items-center gap-1',
                   column.className?.includes('text-right') && 'justify-end',
                 )}
               >
+                {index === 0 ? selectionControl : null}
                 {onSort && column.getSortValue ? (
                   <Button
                     type="button"
@@ -754,6 +814,55 @@ function TableHead<T>({
                   />
                 ) : null}
               </div>
+              <div
+                role="separator"
+                aria-label={
+                  language === 'ru'
+                    ? `Ширина колонки: ${column.header}`
+                    : `Column width: ${column.header}`
+                }
+                aria-orientation="vertical"
+                aria-valuemin={MIN_COLUMN_WIDTH}
+                aria-valuemax={MAX_COLUMN_WIDTH}
+                aria-valuenow={widths[column.id] ?? DEFAULT_COLUMN_WIDTH}
+                tabIndex={0}
+                title={
+                  language === 'ru'
+                    ? 'Перетащите или используйте стрелки; Home сбрасывает'
+                    : 'Drag or use arrow keys; Home resets'
+                }
+                className="absolute inset-y-0 right-0 z-20 w-4 cursor-col-resize touch-none select-none after:absolute after:inset-y-2 after:right-0 after:w-px after:bg-input hover:after:w-0.5 hover:after:bg-primary focus-visible:outline-2 focus-visible:outline-ring"
+                onPointerDown={(event) => {
+                  startResize(event, column.id);
+                }}
+                onPointerMove={(event) => {
+                  const current = drag.current;
+                  if (current?.pointer === event.pointerId)
+                    onWidthChange(current.id, current.width + event.clientX - current.x);
+                }}
+                onPointerUp={() => {
+                  drag.current = null;
+                }}
+                onPointerCancel={() => {
+                  drag.current = null;
+                }}
+                onDoubleClick={() => {
+                  onWidthChange(column.id, null);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Home') onWidthChange(column.id, null);
+                  else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                    const measured =
+                      event.currentTarget.parentElement?.getBoundingClientRect().width;
+                    const width =
+                      measured === 0
+                        ? (widths[column.id] ?? DEFAULT_COLUMN_WIDTH)
+                        : (measured ?? widths[column.id] ?? DEFAULT_COLUMN_WIDTH);
+                    onWidthChange(column.id, width + (event.key === 'ArrowRight' ? 10 : -10));
+                  } else return;
+                  event.preventDefault();
+                }}
+              />
             </th>
           );
         })}
@@ -772,6 +881,9 @@ function TableBody<T>({
   detailId,
   emptyState,
   onToggleRow,
+  selection,
+  selectedKeys,
+  onSelect,
 }: Readonly<{
   rows: readonly T[];
   visible: readonly DataColumn<T>[];
@@ -782,6 +894,9 @@ function TableBody<T>({
   detailId: string;
   emptyState?: ReactNode;
   onToggleRow: (key: string) => void;
+  selection?: DataTableSelection<T> | false | undefined;
+  selectedKeys: ReadonlySet<string>;
+  onSelect: (key: string, checked: boolean) => void;
 }>) {
   const t = useText();
   return (
@@ -792,37 +907,50 @@ function TableBody<T>({
         const details = `${detailId}-${encodeURIComponent(key)}`;
         return (
           <Fragment key={key}>
-            <tr data-entity-id={key} className="transition-colors hover:bg-muted/30">
+            <tr data-entity-id={key} className="transition-colors hover:bg-muted/30 sm:h-10">
               {visible.map((column, index) => (
                 <td
                   key={column.id}
                   className={cn(
-                    'min-w-28 px-3 py-2.5 align-top [overflow-wrap:anywhere]',
-                    index === 0 && 'sticky left-0 z-10 bg-card',
+                    'px-3 py-1 align-middle [overflow-wrap:anywhere]',
+                    index === 0 && 'sm:sticky sm:left-0 sm:z-[1] bg-card',
                     column.className,
                   )}
                 >
-                  {renderDetails && index === 0 ? (
-                    <div className="flex min-w-0 items-start gap-2">
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="-my-1 -ml-1 size-11 shrink-0 sm:size-8"
-                        aria-label={t('accessDetails', { name: rowLabel?.(item) ?? key })}
-                        aria-expanded={open}
-                        aria-controls={details}
-                        onClick={() => {
-                          onToggleRow(key);
-                        }}
-                      >
-                        <ChevronRight
-                          className={cn(
-                            'size-4 transition-transform motion-reduce:transition-none',
-                            open && 'rotate-90',
-                          )}
-                          aria-hidden="true"
+                  {(renderDetails || selection) && index === 0 ? (
+                    <div className="flex min-w-0 items-center gap-2">
+                      {selection ? (
+                        <Checkbox
+                          aria-label={selection.label(item)}
+                          checked={selectedKeys.has(key)}
+                          disabled={!selection.eligible(item)}
+                          className="focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                          onCheckedChange={(checked) => {
+                            onSelect(key, checked === true);
+                          }}
                         />
-                      </Button>
+                      ) : null}
+                      {renderDetails ? (
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="-my-1 -ml-1 size-11 shrink-0 sm:size-8"
+                          aria-label={t('accessDetails', { name: rowLabel?.(item) ?? key })}
+                          aria-expanded={open}
+                          aria-controls={details}
+                          onClick={() => {
+                            onToggleRow(key);
+                          }}
+                        >
+                          <ChevronRight
+                            className={cn(
+                              'size-4 transition-transform motion-reduce:transition-none',
+                              open && 'rotate-90',
+                            )}
+                            aria-hidden="true"
+                          />
+                        </Button>
+                      ) : null}
                       <div className="min-w-0">{column.cell(item)}</div>
                     </div>
                   ) : (
@@ -852,6 +980,13 @@ function TableBody<T>({
   );
 }
 
+export interface DataTableSelection<T> {
+  scope: string;
+  eligible: (row: T) => boolean;
+  label: (row: T) => string;
+  actions: (rows: T[], clear: () => void) => ReactNode;
+}
+
 export function DataTable<T>({
   id,
   label,
@@ -866,6 +1001,7 @@ export function DataTable<T>({
   emptyState,
   columnFilters,
   onColumnFiltersChange,
+  selection: suppliedSelection,
 }: Readonly<{
   id: string;
   label: string;
@@ -884,11 +1020,122 @@ export function DataTable<T>({
    */
   columnFilters?: TableFilters;
   onColumnFiltersChange?: (next: TableFilters) => void;
+  selection?: DataTableSelection<T> | false | undefined;
 }>) {
   const t = useText();
   const { language } = useLanguage();
   const detailId = useId();
+  const viewport = useRef<HTMLFieldSetElement>(null);
+  useLayoutEffect(() => {
+    const element = viewport.current;
+    const main = element?.closest('main');
+    if (!element || !main || element.closest('details') || typeof ResizeObserver === 'undefined')
+      return;
+
+    const measure = () => {
+      const top = element.getBoundingClientRect().top + main.scrollTop;
+      const pager = element.nextElementSibling?.getBoundingClientRect().height ?? 0;
+      const available = main.getBoundingClientRect().bottom - top - pager - 52;
+      element.style.maxHeight = `max(16rem, ${String(available)}px)`;
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(main);
+
+    if (element.parentElement) observer.observe(element.parentElement);
+    window.addEventListener('resize', measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  });
+  const selection: DataTableSelection<T> | undefined =
+    suppliedSelection === false
+      ? undefined
+      : (suppliedSelection ??
+        (rowLabel && showControls && data.length
+          ? {
+              scope: id,
+              eligible: (row) => Boolean(rowLabel(row).trim()),
+              label: (row) => t('resourceSelect', { name: rowLabel(row) }),
+              actions: (selected) => (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    void Promise.resolve()
+                      .then(() => navigator.clipboard.writeText(selected.map(rowLabel).join('\n')))
+                      .then(
+                        () => {
+                          toast.success(language === 'ru' ? 'Скопировано' : 'Copied');
+                        },
+                        () => {
+                          toast.error(
+                            language === 'ru' ? 'Не удалось скопировать' : 'Could not copy',
+                          );
+                        },
+                      );
+                  }}
+                >
+                  {language === 'ru' ? 'Копировать выбранное' : 'Copy selected'}
+                </Button>
+              ),
+            }
+          : undefined));
   const [preferences, setPreferences] = useState(() => ({ id, hidden: storedColumns(id) }));
+  const [widthPreferences, setWidthPreferences] = useState(() => ({
+    id,
+    widths: storedWidths(id),
+  }));
+  const widths = widthPreferences.id === id ? widthPreferences.widths : storedWidths(id);
+  const [baseline, setBaseline] = useState<{ id: string; sizes: Record<string, number> } | null>(
+    null,
+  );
+  const measuredWidths = baseline?.id === id ? baseline.sizes : undefined;
+  const fixed = measuredWidths !== undefined && Object.keys(widths).length > 0;
+  useLayoutEffect(() => {
+    const element = viewport.current;
+    if (!element || typeof ResizeObserver === 'undefined') return;
+    const update = () => {
+      element.querySelectorAll('th[data-column-id]').forEach((header) => {
+        const separator = header.querySelector('[role="separator"]');
+        const width = header.getBoundingClientRect().width;
+        if (width > 0) separator?.setAttribute('aria-valuenow', String(Math.round(width)));
+      });
+    };
+    const observer = new ResizeObserver(() => {
+      update();
+      if (fixed || !Object.keys(widths).length || !element.clientWidth) return;
+      const sizes: Record<string, number> = {};
+      for (const header of element.querySelectorAll<HTMLTableCellElement>('th[data-column-id]')) {
+        if (header.dataset.columnId)
+          sizes[header.dataset.columnId] = header.getBoundingClientRect().width;
+      }
+      setBaseline({ id, sizes });
+    });
+    element.querySelectorAll('th[data-column-id]').forEach((header) => {
+      observer.observe(header);
+    });
+    update();
+    return () => {
+      observer.disconnect();
+    };
+  });
+  const changeWidth = (columnId: string, width: number | null) => {
+    const next = Object.fromEntries(Object.entries(widths).filter(([key]) => key !== columnId));
+    if (width !== null)
+      next[columnId] = Math.round(Math.max(MIN_COLUMN_WIDTH, Math.min(MAX_COLUMN_WIDTH, width)));
+    if (!Object.keys(next).length) setBaseline(null);
+    setWidthPreferences({ id, widths: next });
+    try {
+      if (Object.keys(next).length)
+        localStorage.setItem(`urm.table.widths.${id}`, JSON.stringify(next));
+      else localStorage.removeItem(`urm.table.widths.${id}`);
+    } catch {
+      /* Storage is optional. */
+    }
+  };
   const [pageState, setPageState] = useState({ filterKey: '', page: 1 });
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
@@ -949,6 +1196,13 @@ export function DataTable<T>({
     setSorting(undefined);
     setPreferences({ id, hidden: null });
     persistColumns(id, null);
+    setWidthPreferences({ id, widths: {} });
+    setBaseline(null);
+    try {
+      localStorage.removeItem(`urm.table.widths.${id}`);
+    } catch {
+      /* Storage is optional. */
+    }
   };
   const toggleRow = (key: string) => {
     setExpanded((previous) => {
@@ -969,6 +1223,40 @@ export function DataTable<T>({
     pagination === undefined && showControls
       ? rowsSource.slice((currentPage - 1) * pageSize, currentPage * pageSize)
       : rowsSource;
+  const eligibleRows = selection ? rows.filter(selection.eligible) : [];
+  const selectionContext = JSON.stringify([
+    id,
+    selection?.scope,
+    externalPaged ? pagination.page : currentPage,
+    filterKey,
+    rows.map(rowKey),
+    eligibleRows.map(rowKey),
+  ]);
+  const [selectionState, setSelectionState] = useState<{
+    context: string;
+    keys: ReadonlySet<string>;
+  }>(() => ({ context: selectionContext, keys: new Set() }));
+  if (selectionState.context !== selectionContext) {
+    setSelectionState({ context: selectionContext, keys: new Set() });
+  }
+  const selectedKeys =
+    selectionState.context === selectionContext ? selectionState.keys : new Set<string>();
+  const selectedRows = eligibleRows.filter((row) => selectedKeys.has(rowKey(row)));
+  const clearSelection = () => {
+    setSelectionState((previous) =>
+      previous.context === selectionContext
+        ? { context: selectionContext, keys: new Set() }
+        : previous,
+    );
+  };
+  const selectRow = (key: string, checked: boolean) => {
+    setSelectionState((previous) => {
+      const keys = new Set(previous.context === selectionContext ? previous.keys : []);
+      if (checked) keys.add(key);
+      else keys.delete(key);
+      return { context: selectionContext, keys };
+    });
+  };
   const paging: DataTablePagination =
     pagination === false || pagination === undefined
       ? {
@@ -997,12 +1285,62 @@ export function DataTable<T>({
           }}
         />
       ) : null}
+      {selection && selectedRows.length > 0 ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-md bg-muted px-3 py-2 text-sm [&>button]:text-xs sm:[&>button]:h-8">
+          <span aria-live="polite" className="mr-1 tabular-nums">
+            {t('resourceSelected', { count: selectedRows.length })}
+          </span>
+          {selection.actions(selectedRows, clearSelection)}
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="ml-auto"
+            onClick={clearSelection}
+          >
+            {t('resourceClear')}
+          </Button>
+        </div>
+      ) : null}
       <fieldset
+        ref={viewport}
         aria-label={label}
         tabIndex={0}
-        className="max-h-[min(32rem,60dvh)] min-w-0 max-w-full overflow-auto overscroll-contain rounded-md border border-border focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        className="isolate max-h-[60dvh] min-w-0 max-w-full overflow-auto overscroll-contain rounded-md border border-border focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
       >
-        <table className="w-full border-collapse text-left text-sm">
+        <table
+          className={cn(
+            'border-collapse text-left text-sm',
+            !fixed && showControls && '[&_th]:min-w-28',
+            fixed &&
+              '[&_td]:whitespace-normal [&_td]:wrap-anywhere [&_td_.whitespace-nowrap]:whitespace-normal [&_td_.flex]:flex-wrap',
+          )}
+          style={
+            fixed
+              ? {
+                  tableLayout: 'fixed',
+                  width: visible.reduce(
+                    (sum, column) =>
+                      sum +
+                      (widths[column.id] ?? measuredWidths[column.id] ?? DEFAULT_COLUMN_WIDTH),
+                    0,
+                  ),
+                }
+              : { width: '100%' }
+          }
+        >
+          {fixed ? (
+            <colgroup>
+              {visible.map((column) => (
+                <col
+                  key={column.id}
+                  style={{
+                    width: widths[column.id] ?? measuredWidths[column.id] ?? DEFAULT_COLUMN_WIDTH,
+                  }}
+                />
+              ))}
+            </colgroup>
+          ) : null}
           <caption className="sr-only">{label}</caption>
           <TableHead
             visible={visible}
@@ -1016,10 +1354,34 @@ export function DataTable<T>({
             hidden={hidden}
             activeIds={activeIds}
             sorting={sort}
+            widths={widths}
+            onWidthChange={changeWidth}
             onColumnsChange={changeColumns}
             onColumnsReset={resetColumns}
             onFilterChange={setColumnFilter}
             onSort={!externalPaged && showControls ? sortBy : undefined}
+            selectionControl={
+              selection ? (
+                <Checkbox
+                  aria-label={language === 'ru' ? 'Выбрать все на странице' : 'Select all on page'}
+                  checked={
+                    selectedRows.length === 0
+                      ? false
+                      : selectedRows.length === eligibleRows.length
+                        ? true
+                        : 'indeterminate'
+                  }
+                  disabled={eligibleRows.length === 0}
+                  className="relative mr-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring data-[state=indeterminate]:bg-primary data-[state=indeterminate]:text-primary-foreground data-[state=indeterminate]:after:absolute data-[state=indeterminate]:after:inset-x-1 data-[state=indeterminate]:after:top-1/2 data-[state=indeterminate]:after:h-0.5 data-[state=indeterminate]:after:-translate-y-1/2 data-[state=indeterminate]:after:bg-current data-[state=indeterminate]:[&_svg]:hidden"
+                  onCheckedChange={(checked) => {
+                    setSelectionState({
+                      context: selectionContext,
+                      keys: new Set(checked === true ? eligibleRows.map(rowKey) : []),
+                    });
+                  }}
+                />
+              ) : null
+            }
           />
           <TableBody
             rows={rows}
@@ -1033,6 +1395,9 @@ export function DataTable<T>({
               emptyState ?? (filtering && activeIds.length ? t('tableFilterNoMatch') : undefined)
             }
             onToggleRow={toggleRow}
+            selection={selection}
+            selectedKeys={selectedKeys}
+            onSelect={selectRow}
           />
         </table>
       </fieldset>

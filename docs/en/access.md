@@ -8,7 +8,7 @@ For an existing Keycloak user, first [configure sync and dedicated groups](provi
 
 1. In People, open the person, verify their name and source, then choose **Grant access**.
 2. If multiple accounts are available, choose the account and select groups. Switch accounts to add groups from another system without losing the selection. Check the source and account for each row.
-3. Set a common expiry. Presets select 18:00 local time on the indicated day. Submit separate sets for different expiry times.
+3. Access lasts until revoked by default. For temporary access, expand **Access duration** and choose a date for the selected groups.
 4. Choose **Review selection**. Use **Edit selection** to change rows, then confirm the entire selection once.
 
 Each account and group pair is checked independently and starts the published `access-grant` process. A rejection does not undo other requests. **Run request accepted** means queued. Check Runs and the person's access for the outcome. If a response was lost, check the group and run log before resubmitting anything.
@@ -17,11 +17,17 @@ This flow requires `people.read`, `access.read`, `runs.start` and `access.manage
 
 An administrator delegates two scopes in the same source: `group` / `grant` for specific groups and `user` / `access.grant` for specific accounts. Select objects rather than a whole collection in both cases. Configure each additional source separately. If only two of three groups are allowed, URM submits those two requests and identifies the rejected group. This does not authorize revocation, adoption or source configuration.
 
-Already observed memberships cannot be granted again. Adopting existing membership requires a separate process and consent to future revocation. Do not enable directory writes just to test the interface.
+For existing access, set an expiry or revoke access from the group row. Check the person, account and group before confirming. You do not need to grant access again.
 
 For retirement (archival), first run a published revocation or managed offboarding process and wait for removal. Check for pending operations or unconfirmed effects, then choose **Retire** from the person's menu. Retirement does not replace revocation.
 
-Set an expiry date in the shipped `access-grant`, `access-adopt`, `onboarding` and `keycloak-onboarding` processes. An omitted date fails validation before launch. Indefinite assignments require a process with explicit `expires_at: null` and an empty notice policy. Accepted requests retain their original revision.
+Expiry is optional in `access-grant`, `access-adopt`, `onboarding` and `keycloak-onboarding`. Adoption requires consent to future revocation. Accepted requests retain their original revision.
+
+## Bulk actions
+
+In **People**, select the recipients and choose **Grant access**. Pick a source and group. If a person has several accounts in that source, choose the intended one. Review the recipients and shared expiry before submitting.
+
+In the access list, select groups and choose **Set expiry** or **Revoke access**. The header checkbox selects only eligible rows on the current page. Changing pages or filters clears the selection. Check each result before retrying individual requests. Do not resubmit the whole batch.
 
 ## Reading the registry
 
@@ -29,11 +35,9 @@ Set an expiry date in the shipped `access-grant`, `access-adopt`, `onboarding` a
 directory memberships and URM access grants. It is not a third assignment
 table. Reading requires `access.read`.
 
-The registry is read-only. There is no public route that grants, adopts, renews
-or revokes access, and no public `directory.add_to_groups` or
-`directory.remove_from_groups` action. Every write happens inside a published
-process through the access actions below, under the initiator's current rights
-and a one-shot write claim.
+`GET /api/access` only reads data. Row actions launch published processes
+that check the operator's current permissions. You can set a future expiry for
+indefinite access or extend an existing expiry.
 
 ```json
 {
@@ -55,13 +59,11 @@ without exposing their configuration.
 | `view` | Content |
 | --- | --- |
 | `all` | Observed memberships, unrevoked grants and unfinished deletions |
-| `managed` | Current records with a URM grant |
-| `observed` | Observed membership without a current grant |
 | `approaching` | Grants inside a notice window |
 | `attention` | Conflicts, errors, expiry, missing account, unconfirmed ownership or writes after the snapshot |
 | `history` | Each revoked or expired grant separately |
 
-## Observed membership and managed grants
+## Reading an access row
 
 One `account_id + group_id` pair is one row. An observed membership without a
 grant has `grant: null`; its expiry is unknown and URM must not delete it. Inside
@@ -220,7 +222,7 @@ failure on one grant does not cancel the rest.
 The author configures a literal `notice_policy.stages` on the grant or renewal
 action. It is frozen in the process snapshot and cannot be replaced by a launch
 form answer. Intervals are stored as whole seconds, and stage ids survive
-editing and reordering. Renewal requires the complete policy:
+editing and reordering. The built-in renewal uses `"notice_policy": "retain"` to keep current notifications. To replace them, supply the complete policy:
 `{"stages": []}` disables external mail, and a missing key does not inherit an
 older setting.
 
@@ -348,21 +350,37 @@ stores the observed model: `membership_support`, `object_classes`, allowed DNs
 in `members` and POSIX provenance in `posix_members`. Observed `member_dn` alone
 never permits a write.
 
-For OpenLDAP, membership management is unavailable even with
-`allow_writes=true`: an assertion on the group's UUID or CSN cannot atomically
-tie the `member` value to the participant's UUID, because the participant's DN
-can change and the old DN can be reused. Apply, remove and an apparent no-op
-return `unsupported` before a secret is read or a connection is opened, and that
-refusal proves neither grant nor removal. Synchronization and viewing remain
-available.
+OpenLDAP membership writes are off by default. Enabling them requires
+`openldap_transactional_memberships: true`, `allow_writes: true`, explicit
+non-empty `user_parent_dn` and `group_parent_dn`, and `mode` `ldaps` or
+`starttls` (`plain` is refused). The server must provide RFC 5805 transactions,
+the assertion control and the `memberOf` overlay. A write asserts the immutable
+`entryUUID` and `entryCSN` of the group and participant, runs one transaction,
+and proves success only by reading back the same immutable identities and the
+membership. The transaction includes an empty asserted `Modify`; its operational
+metadata changes (`entryCSN`, `modifiersName`, `modifyTimestamp`) are
+intentional even when no user-visible attribute is edited.
+
+Eligible groups are `groupOfNames` and dual `posixGroup` + `extensibleObject`
+groups whose `member` and `memberUid` mirrors are verified consistent. Pure
+POSIX groups (`memberUid` only), mixed models, unknown models and mismatched
+mirrors stay read-only and return `unsupported`. Removal never clears or changes
+a primary GID (`gidNumber`): membership implied only by the primary GID is not
+removed, and both mirrors are updated together or not at all. An `unsupported`
+result is a refusal, not a successful no-op, and proves neither grant nor
+removal. Synchronization and viewing remain available.
+
+Existing observed membership is not added again: `access.grant` is refused and
+`access.adopt` with explicit consent is required before URM manages or removes
+it.
 
 For AD, the writer addresses the group and the participant value by GUID, after
 a fresh claim with immutable `member_ref` and `group_ref`; DN is not a claim
 target. This is not a multi-object CAS promise. `posix_member_uid`, `mixed`,
 `unsupported`, a missing model or an unknown model block management, and POSIX
 or mixed groups stay read-only. Writing `memberUid` and changing a primary GID
-are not implemented. Managed profile operations accept only declared profile
-fields, never `member`, `memberUid`, `gidNumber` or `objectClass`.
+are not implemented for AD. Managed profile operations accept only declared
+profile fields, never `member`, `memberUid`, `gidNumber` or `objectClass`.
 
 Dialect capabilities and ADWS details are in [providers](providers.md) and
 [ADWS and directory writes](adws.md).

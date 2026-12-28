@@ -73,9 +73,15 @@ import {
   SourcePickerField,
   type GroupSelectionOrigin,
 } from './entity-pickers';
-import { accountLoginLabel } from '@/lib/account-label';
+import { accountLoginLabel, humanText } from '@/lib/account-label';
 
 export type FormRuntimeState = Record<string, GroupSelectionOrigin>;
+interface ReferenceLabel {
+  id: string;
+  label: string;
+  kind: string;
+}
+const ReferenceContext = createContext<ReferenceLabel | undefined>(undefined);
 const FormRuntimeContext = createContext<FormRuntimeState | null>(null);
 
 /** Presentation-only sentinel for an absent optional value, never sent as data. */
@@ -262,7 +268,7 @@ function BooleanField({
     );
   }
   return (
-    <label className="flex min-w-0 cursor-pointer items-start gap-2.5 rounded-md border border-border bg-muted/20 p-3 sm:col-span-2">
+    <label className="flex min-h-11 min-w-0 cursor-pointer items-start gap-2.5 py-3 text-sm leading-5 sm:col-span-2">
       <Checkbox
         {...attributes}
         aria-label={title}
@@ -272,7 +278,7 @@ function BooleanField({
           onChange(next === true);
         }}
       />
-      <span className="min-w-0 flex-1 space-y-0.5">
+      <span className="grid min-w-0 flex-1 gap-1">
         {label}
         {help}
       </span>
@@ -822,6 +828,19 @@ function hasTypedSinglePersonId(root: JsonObject): boolean {
   return registry?.kind === 'person' && registry.shape === 'scalar';
 }
 
+/** Managed group binding: the source chosen in the form, when the field names one. */
+function managedGroupSourceId(field: JsonObject, formValues: JsonObject): string | undefined {
+  const binding = field['x-urm-managed-group-source'];
+  if (typeof binding !== 'string') return undefined;
+  const source = formValues[binding];
+  return typeof source === 'string' ? source : '';
+}
+
+function managedRoleGroups(field: JsonObject): JsonObject | undefined {
+  const groups = field['x-urm-role-groups'];
+  return isObject(groups) ? groups : undefined;
+}
+
 function runtimeField(
   props: RuntimeFieldProps,
   formValues: JsonObject,
@@ -846,13 +865,8 @@ function runtimeField(
     );
   }
   if (registry === 'group') {
-    const binding = field['x-urm-managed-group-source'];
-    const source = typeof binding === 'string' ? formValues[binding] : undefined;
-    const managedSourceId =
-      typeof binding === 'string' ? (typeof source === 'string' ? source : '') : undefined;
-    const roleGroups = isObject(field['x-urm-role-groups'])
-      ? field['x-urm-role-groups']
-      : undefined;
+    const managedSourceId = managedGroupSourceId(field, formValues);
+    const roleGroups = managedRoleGroups(field);
     return (
       <GroupPickerField
         {...props}
@@ -937,7 +951,32 @@ function ReadOnlyTextInput({
   );
 }
 
-/** Human labels for readonly registry and source references, always falling back to the raw ID. */
+/** The person a readonly projection resolves through: itself or the form's account owner. */
+function readOnlyPersonId(
+  identity: ReadOnlyIdentity,
+  value: unknown,
+  formValues: JsonObject,
+): string | undefined {
+  if (identity === 'account') return formPersonId(formValues);
+  if (identity !== 'person') return undefined;
+  return typeof value === 'string' && value ? value : undefined;
+}
+
+/** A readonly projection keeps the label of its own registry or source. */
+function readOnlyLabel(
+  identity: ReadOnlyIdentity,
+  labels: {
+    person: string | undefined;
+    account: string | undefined;
+    source: string | undefined;
+  },
+): string | undefined {
+  if (identity === 'person') return labels.person;
+  if (identity === 'account') return labels.account;
+  return labels.source;
+}
+
+/** Keep registry IDs in form data, not in the displayed label. */
 function ResolvedReadOnlyField({
   identity,
   ...props
@@ -947,14 +986,7 @@ function ResolvedReadOnlyField({
   const session = useContext(SessionContext);
   const canReadPeople = session?.can('people.read') ?? false;
   const raw = readOnlyFieldValue(value);
-  const personId =
-    identity === 'person'
-      ? typeof value === 'string' && value
-        ? value
-        : undefined
-      : identity === 'account'
-        ? formPersonId(formValues)
-        : undefined;
+  const personId = readOnlyPersonId(identity, value, formValues);
   const personQuery = useQuery({
     queryKey: ['person', personId],
     queryFn: () => api.getPerson(personId ?? ''),
@@ -969,19 +1001,25 @@ function ResolvedReadOnlyField({
   });
   const account =
     identity === 'account' ? personQuery.data?.accounts.find((item) => item.id === raw) : undefined;
-  const resolved =
-    identity === 'person'
-      ? personQuery.data?.display_name
-      : identity === 'account'
-        ? account
-          ? accountLoginLabel(account)
-          : undefined
-        : sourcesQuery.data?.find((item) => item.id === raw)?.name;
-  return <ReadOnlyTextInput {...props} displayed={resolved?.trim() ? resolved : raw} />;
+  const resolved = readOnlyLabel(identity, {
+    person: personQuery.data?.display_name,
+    account: account ? accountLoginLabel(account) : undefined,
+    source: sourcesQuery.data?.find((item) => item.id === raw)?.name,
+  });
+  return <ReadOnlyTextInput {...props} displayed={humanText(resolved) ?? humanText(raw) ?? '—'} />;
 }
 
 function ReadOnlyField(props: SimpleFieldProps) {
   const { field, title, value, label, help, attributes } = props;
+  const reference = useContext(ReferenceContext);
+  const format = field.type === 'array' ? schemaObject(field.items)?.format : field.format;
+  if (
+    reference &&
+    format === `urm-${reference.kind}-id` &&
+    readOnlyFieldValue(value) === reference.id
+  ) {
+    return <ReadOnlyTextInput {...props} displayed={humanText(reference.label) ?? '—'} />;
+  }
   if (field.type === 'boolean') {
     return (
       <label className="flex min-w-0 items-start gap-2.5 sm:col-span-2">
@@ -1045,7 +1083,7 @@ function fieldMissing(field: JsonObject, value: unknown): boolean {
 
 function FieldLabel({ title, required }: Readonly<{ title: string; required: boolean }>) {
   return (
-    <span className="text-xs font-medium text-foreground [overflow-wrap:anywhere]">
+    <span className="text-sm font-medium leading-5 text-foreground [overflow-wrap:anywhere]">
       {title}
       {required ? ' *' : ''}
     </span>
@@ -1068,7 +1106,7 @@ function FieldHelp({
   return (
     <span id={id}>
       {description ? (
-        <span className="block text-[11px] leading-snug text-muted-foreground [overflow-wrap:anywhere]">
+        <span className="block text-xs leading-snug text-muted-foreground [overflow-wrap:anywhere]">
           {description}
         </span>
       ) : null}
@@ -1272,7 +1310,9 @@ export function SchemaForm<Data extends object = object>({
   registerInvalidDraft,
   lockedValues,
   runtimeState,
+  referenceLabel,
 }: Readonly<{
+  referenceLabel?: ReferenceLabel | undefined;
   schema: unknown;
   value: JsonObject;
   onChange: (value: JsonObject, runtimeState?: FormRuntimeState) => void;
@@ -1340,72 +1380,77 @@ export function SchemaForm<Data extends object = object>({
   const multiColumn = !fieldDecoration && Object.keys(fields).length > 2;
   return (
     <AuthoringDraftContext.Provider value={authoringDraft}>
-      <FormValuesContext.Provider value={shownValues}>
-        <FormRuntimeContext.Provider value={runtimeState ?? null}>
-          <div
-            className={cn(
-              'min-w-0',
-              multiColumn ? 'grid items-start gap-3 sm:grid-cols-2' : 'space-y-3',
-            )}
-          >
-            {orderedProperties({ ...root, properties: fields }).map(([name, child]) => {
-              const childSchema = schemaObject(child);
-              return childSchema &&
-                !Object.hasOwn(lockedValues ?? {}, name) &&
-                (fieldDecoration || state.visible.has(name)) ? (
-                <Field
-                  key={name}
-                  name={name}
-                  path={[name]}
-                  fieldDecoration={fieldDecoration}
-                  fieldAttributes={fieldAttributes}
-                  schema={childSchema}
-                  root={root}
-                  value={fieldValue(shownValues, name)}
-                  onChange={(next, origin) => {
-                    if (!fieldDecoration && typeof childSchema['x-urm-compute'] === 'string') {
-                      setOverrides((previous) => {
-                        const updated = new Set(previous);
-                        if (next === undefined || next === null || next === '')
-                          updated.delete(name);
-                        else updated.add(name);
-                        return updated;
-                      });
-                    }
-                    const previous = currentValues.current;
-                    const retained =
-                      !fieldDecoration && previous[name] !== next
-                        ? Object.fromEntries(
-                            Object.entries(previous).filter(
-                              ([key]) =>
-                                schemaObject(fields[key])?.['x-urm-managed-group-source'] !== name,
-                            ),
-                          )
-                        : previous;
-                    const updated = { ...retained, [name]: next };
-                    const nextValues = fieldDecoration ? updated : formState(root, updated).values;
-                    const mergedValues = lockedValues
-                      ? { ...nextValues, ...lockedValues }
-                      : nextValues;
-                    const mergedRuntime =
-                      origin && currentRuntime.current
-                        ? { ...currentRuntime.current, [name]: origin }
-                        : currentRuntime.current;
-                    currentValues.current = mergedValues;
-                    currentRuntime.current = mergedRuntime;
-                    if (mergedRuntime) onChange(mergedValues, mergedRuntime);
-                    else onChange(mergedValues);
-                  }}
-                  secretNames={secretNames}
-                  secretMode={secretMode}
-                  required={required.has(name)}
-                  attempted={attempted}
-                />
-              ) : null;
-            })}
-          </div>
-        </FormRuntimeContext.Provider>
-      </FormValuesContext.Provider>
+      <ReferenceContext.Provider value={referenceLabel}>
+        <FormValuesContext.Provider value={shownValues}>
+          <FormRuntimeContext.Provider value={runtimeState ?? null}>
+            <div
+              className={cn(
+                'min-w-0',
+                multiColumn ? 'grid items-start gap-3 sm:grid-cols-2' : 'space-y-3',
+              )}
+            >
+              {orderedProperties({ ...root, properties: fields }).map(([name, child]) => {
+                const childSchema = schemaObject(child);
+                return childSchema &&
+                  !Object.hasOwn(lockedValues ?? {}, name) &&
+                  (fieldDecoration || state.visible.has(name)) ? (
+                  <Field
+                    key={name}
+                    name={name}
+                    path={[name]}
+                    fieldDecoration={fieldDecoration}
+                    fieldAttributes={fieldAttributes}
+                    schema={childSchema}
+                    root={root}
+                    value={fieldValue(shownValues, name)}
+                    onChange={(next, origin) => {
+                      if (!fieldDecoration && typeof childSchema['x-urm-compute'] === 'string') {
+                        setOverrides((previous) => {
+                          const updated = new Set(previous);
+                          if (next === undefined || next === null || next === '')
+                            updated.delete(name);
+                          else updated.add(name);
+                          return updated;
+                        });
+                      }
+                      const previous = currentValues.current;
+                      const retained =
+                        !fieldDecoration && previous[name] !== next
+                          ? Object.fromEntries(
+                              Object.entries(previous).filter(
+                                ([key]) =>
+                                  schemaObject(fields[key])?.['x-urm-managed-group-source'] !==
+                                  name,
+                              ),
+                            )
+                          : previous;
+                      const updated = { ...retained, [name]: next };
+                      const nextValues = fieldDecoration
+                        ? updated
+                        : formState(root, updated).values;
+                      const mergedValues = lockedValues
+                        ? { ...nextValues, ...lockedValues }
+                        : nextValues;
+                      const mergedRuntime =
+                        origin && currentRuntime.current
+                          ? { ...currentRuntime.current, [name]: origin }
+                          : currentRuntime.current;
+                      currentValues.current = mergedValues;
+                      currentRuntime.current = mergedRuntime;
+                      if (mergedRuntime) onChange(mergedValues, mergedRuntime);
+                      else onChange(mergedValues);
+                    }}
+                    secretNames={secretNames}
+                    secretMode={secretMode}
+                    required={required.has(name)}
+                    attempted={attempted}
+                  />
+                ) : null;
+              })}
+            </div>
+          </FormRuntimeContext.Provider>
+        </FormValuesContext.Provider>
+      </ReferenceContext.Provider>
     </AuthoringDraftContext.Provider>
   );
 }

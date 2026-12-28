@@ -294,6 +294,7 @@ export function RetentionSettings() {
             label={t('retentionHistory')}
             data={history.data.items}
             rowKey={(item) => item.id}
+            rowLabel={(item) => formatDateTime(item.finished_at)}
             columns={[
               {
                 id: 'finished',

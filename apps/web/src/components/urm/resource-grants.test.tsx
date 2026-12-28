@@ -220,7 +220,21 @@ it('hides the grant entrypoint without settings.manage', () => {
 it('creates a target grant from immutable selected refs and refetches', async () => {
   renderWithProviders(<ResourceGrantsPanel source={source} types={types} />);
   await userEvent.click(screen.getByRole('button', { name: 'Выдать доступ' }));
-  await userEvent.click(await screen.findByRole('button', { name: 'Администратор URM' }));
+  const input = screen.getByRole('combobox', { name: 'Кому' });
+  const option = await screen.findByRole('option', { name: admin.display_name });
+  await userEvent.click(input);
+  await userEvent.keyboard('{ArrowDown}');
+  expect(input).toHaveAttribute('aria-activedescendant', option.id);
+  expect(option).toHaveAttribute('aria-selected', 'true');
+  await userEvent.keyboard('{Escape}');
+  expect(input).toHaveFocus();
+  expect(input).toHaveAttribute('aria-expanded', 'false');
+  expect(input).not.toHaveAttribute('aria-activedescendant');
+  await userEvent.keyboard('{ArrowDown}{Enter}');
+  expect(screen.getByText(/Достигнут лимит выбора/)).toBeInTheDocument();
+  expect(screen.queryByRole('option', { name: editor.display_name })).toBeNull();
+  await userEvent.click(await screen.findByRole('button', { name: `Убрать ${admin.display_name}` }));
+  await userEvent.click(await screen.findByRole('option', { name: admin.display_name }));
   await userEvent.click(screen.getByRole('combobox', { name: 'Тип ресурса' }));
   await userEvent.click(await screen.findByRole('option', { name: 'User' }));
   expect(screen.queryByText('Для выбранного типа нет доступных операций.')).toBeNull();
@@ -298,7 +312,7 @@ it('requires an explicit choice for all future referenced accounts', async () =>
   });
   renderWithProviders(<ResourceGrantsPanel source={source} types={[userType, accessGroup]} />);
   await userEvent.click(screen.getByRole('button', { name: 'Выдать доступ' }));
-  await userEvent.click(await screen.findByRole('button', { name: 'Администратор URM' }));
+  await userEvent.click(await screen.findByRole('option', { name: 'Администратор URM' }));
   await userEvent.click(screen.getByRole('combobox', { name: 'Тип ресурса' }));
   await userEvent.click(await screen.findByRole('option', { name: 'User' }));
   await userEvent.click(screen.getByRole('combobox', { name: 'Операция' }));
@@ -386,7 +400,7 @@ it('requires an explicit choice for all future referenced accounts', async () =>
 it('creates a destination grant with an empty attribute set', async () => {
   renderWithProviders(<ResourceGrantsPanel source={source} types={types} />);
   await userEvent.click(screen.getByRole('button', { name: 'Выдать доступ' }));
-  await userEvent.click(await screen.findByRole('button', { name: 'Администратор URM' }));
+  await userEvent.click(await screen.findByRole('option', { name: 'Администратор URM' }));
   await userEvent.click(screen.getByRole('combobox', { name: 'Область правила' }));
   await userEvent.click(await screen.findByRole('option', { name: 'Назначение' }));
   await userEvent.click(screen.getByRole('combobox', { name: 'Тип ресурса' }));
@@ -485,7 +499,7 @@ it('debounces the principal search and hydrates selected names with limit 100', 
     );
   });
   await userEvent.click(screen.getByRole('button', { name: 'Выдать доступ' }));
-  const search = screen.getByRole('textbox', { name: 'Кому' });
+  const search = screen.getByRole('combobox', { name: 'Кому' });
   await userEvent.type(search, 'Редактор');
   await waitFor(() => {
     expect(api.listPrincipalOptions).toHaveBeenCalledWith(

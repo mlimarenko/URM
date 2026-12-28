@@ -34,6 +34,7 @@ export type EditorAction =
       kind: ProcessNodeType;
       /** Action name for an `action` block filled in by the palette. */
       action?: string;
+      inputs?: Record<string, unknown>;
       /** Insert right after this node in `nodes` order; `null`/absent appends. */
       after?: string | null;
       /** Automatically connect `connectFrom -> newNode` when dropping onto a node card. */
@@ -173,6 +174,7 @@ function reduceAddNode(state: EditorState, action: ActionOf<'addNode'>): EditorS
     action.action === undefined
       ? { id, type: action.kind }
       : { id, type: action.kind, action: action.action };
+  if (action.inputs !== undefined) node.inputs = action.inputs;
   const nodes = [...state.doc.body.nodes];
   if (action.kind === 'form') {
     node.form = { kind: 'inline', schema: formSchemaFromDraft(formDraftFromSchema({ title: id })) };

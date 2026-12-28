@@ -598,6 +598,7 @@ pub(crate) struct ManagedAccessOperation {
 
 /// One provider operation the resource owner manages, as an MCP tool sees it.
 pub(crate) struct McpOperation<'a> {
+    pub(crate) destination_required: bool,
     pub(crate) resource_type: &'a str,
     pub(crate) title: &'a str,
     pub(crate) name: &'a str,
@@ -629,6 +630,8 @@ impl ResourceProviderSpec {
                         && !operation.action.starts_with("access.")
                 })
                 .map(|operation| McpOperation {
+                    destination_required: operation.destination
+                        == ResourceDestinationMode::Required,
                     resource_type: &resource.name,
                     title: &resource.title,
                     name: &operation.name,

@@ -23,6 +23,7 @@ vi.mock('@/hooks/use-session', async () => {
 vi.mock('@/api', (importOriginal) =>
   createApiMock(importOriginal, {
     reportDeadAccounts: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+    listAuditEvents: vi.fn().mockResolvedValue({ items: [], total: 0 }),
     listAccess: vi.fn().mockResolvedValue({ items: [], total: 0, sources: [] }),
   }),
 );
@@ -54,7 +55,7 @@ describe('report navigation', () => {
     expect(navigate).toHaveBeenCalledWith({ search: resetSearch });
   });
 
-  it('offers two report tasks without linking to a removed standalone section', async () => {
+  it('offers report tasks without linking to a removed standalone section', async () => {
     renderRoutePage(RouteModule);
     const taskGroup = screen.getByRole('group', { name: 'Что проверить' });
     expect(taskGroup.tagName).toBe('FIELDSET');
@@ -78,14 +79,14 @@ describe('report navigation', () => {
     expect(api.listAccess).not.toHaveBeenCalled();
   });
 
-  it('starts with access problems for an access-only reader and makes no audit request', async () => {
+  it('starts with all access for an access-only reader and makes no audit request', async () => {
     search.value = {};
     can.mockImplementation((...args: unknown[]) => args[0] === 'access.read');
     renderRoutePage(RouteModule);
     expect(
       await screen.findByRole('region', { name: translate('reportsAccessTitle', 'ru') }),
     ).toBeInTheDocument();
-    expect(api.listAccess).toHaveBeenCalledWith(expect.objectContaining({ view: 'attention' }));
+    expect(api.listAccess).toHaveBeenCalledWith(expect.objectContaining({ view: 'all' }));
     expect(api.reportDeadAccounts).not.toHaveBeenCalled();
   });
 
@@ -141,7 +142,7 @@ describe('report navigation', () => {
     expect(screen.getByText('anna')).toBeVisible();
     expect(screen.getByText('anna').parentElement).toHaveTextContent('ad');
     expect(screen.getByText('Анна').closest('tr')).toHaveTextContent('не связан');
-    expect(screen.getByText('ни разу не входил')).toBeVisible();
+    expect(screen.getByText(translate('reportsLoginUnknown', 'ru'))).toBeVisible();
     await userEvent.click(screen.getByRole('button', { name: 'Подробности: Анна' }));
     expect(screen.getByText('CN=Anna,OU=People,DC=example,DC=org')).toBeVisible();
   });
@@ -172,7 +173,7 @@ describe('report navigation', () => {
     });
     renderRoutePage(RouteModule);
     expect(await screen.findByText(/последний вход 15\.01\.2026/)).toBeVisible();
-    expect(screen.queryByText('ни разу не входил')).toBeNull();
+    expect(screen.queryByText(translate('reportsLoginUnknown', 'ru'))).toBeNull();
     expect(screen.getByText(/требуется смена пароля/)).toBeVisible();
     expect(screen.getByText(/заблокирована 16\.01\.2026/)).toBeVisible();
     expect(screen.queryByText(/пароль сменён 01\.06\.2025/)).toBeNull();

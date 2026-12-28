@@ -473,6 +473,16 @@ class LaunchFormSchema(BaseModel):
 
     @model_validator(mode="after")
     def _canonical(self) -> Self:
+        self._validate_property_names()
+        self._validate_order()
+        self._validate_property_defaults()
+        self._validate_visibility_references()
+        self._validate_required_if_references()
+        self._validate_role_groups()
+        self.dependency_order()
+        return self
+
+    def _validate_property_names(self) -> None:
         if len(self.properties) > MAX_FORM_PROPERTIES or any(
             re.fullmatch(r"[A-Za-z_]\w{0,79}", name, flags=re.ASCII) is None
             for name in self.properties
@@ -483,34 +493,39 @@ class LaunchFormSchema(BaseModel):
             or set(self.required) - self.properties.keys()
         ):
             raise ValueError("invalid required form properties")
+
+    def _validate_order(self) -> None:
         if "order" in self.model_fields_set and self.order is None:
             raise ValueError("null form order")
         if self.order is not None and (
             len(set(self.order)) != len(self.order) or set(self.order) != self.properties.keys()
         ):
             raise ValueError("x-urm-order must name every property exactly once")
+
+    def _validate_property_defaults(self) -> None:
         for name, prop in self.properties.items():
             if self._is_source_field(name, prop) and "default" in prop.model_fields_set:
                 self._validate_source_id(prop.default)
-            if prop.managed_group_source is not None:
-                source = self.properties.get(prop.managed_group_source)
-                if (
-                    prop.format != "urm-group-id"
-                    or prop.type != "string"
-                    or prop.managed_group_source == name
-                    or prop.managed_group_source not in self.required
-                    or source is None
-                    or source.source_kind != "idp.keycloak"
-                    or source.secret
-                    or source.visible_if is not None
-                    or source.required_if is not None
-                ):
-                    raise ValueError("managed group requires a mandatory Keycloak source")
-        self._validate_visibility_references()
-        self._validate_required_if_references()
-        self._validate_role_groups()
-        self.dependency_order()
-        return self
+            managed_source = prop.managed_group_source
+            if managed_source is not None:
+                self._validate_managed_group(name, prop, managed_source)
+
+    def _validate_managed_group(
+        self, name: str, prop: LaunchFormProperty, managed_source: str
+    ) -> None:
+        source = self.properties.get(managed_source)
+        if (
+            prop.format != "urm-group-id"
+            or prop.type != "string"
+            or managed_source == name
+            or managed_source not in self.required
+            or source is None
+            or source.source_kind != "idp.keycloak"
+            or source.secret
+            or source.visible_if is not None
+            or source.required_if is not None
+        ):
+            raise ValueError("managed group requires a mandatory Keycloak source")
 
     @staticmethod
     def _is_source_field(name: str, prop: LaunchFormProperty) -> bool:

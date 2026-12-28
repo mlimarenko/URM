@@ -35,6 +35,108 @@ const LAUNCH_ENTRY = {
 };
 
 describe('unified access inventory', () => {
+  it('confirms the selected page once and reports refused and uncertain results separately', async () => {
+    rights.add('runs.start');
+    const items = ['Design', 'Finance', 'Ops'].map((group_name, index) => ({
+      ...LAUNCH_ENTRY,
+      id: group_name,
+      group_name,
+      group_id: `550e8400-e29b-41d4-a716-44665544001${String(index)}`,
+    }));
+    const inventory = vi
+      .spyOn(api, 'listAccess')
+      .mockResolvedValueOnce({
+        items,
+        total: 40,
+        limit: 25,
+        offset: 0,
+        sources: [],
+      })
+      .mockRejectedValue(new Error('refresh failed'));
+    vi.spyOn(api, 'listTemplates').mockResolvedValue([
+      {
+        name: 'access-remove-observed',
+        display_title: 'Remove',
+        is_system: true,
+        category: 'access',
+        revision: 3,
+        published: true,
+        updated_at: '2026-10-08T00:00:00Z',
+      },
+    ]);
+    vi.spyOn(api, 'checkAccessEligibility')
+      .mockResolvedValueOnce({ eligible: true, reason: null })
+      .mockResolvedValueOnce({ eligible: false, reason: 'target_unavailable' })
+      .mockResolvedValue({ eligible: true, reason: null });
+    vi.spyOn(api, 'preflightTemplate').mockResolvedValue({ valid: true, issues: [] });
+    const submit = vi
+      .spyOn(api, 'runTemplate')
+      .mockRejectedValueOnce(new Error('network'))
+      .mockResolvedValue({ id: 'accepted' } as Awaited<ReturnType<typeof api.runTemplate>>);
+    renderPeople(<AccessInventory personId="person" search={{}} onSearchChange={vi.fn()} />, {
+      withSession: false,
+    });
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать все на странице' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Отозвать доступ' }));
+    expect(submit).not.toHaveBeenCalled();
+    await userEvent.dblClick(screen.getByRole('button', { name: 'Отозвать доступ (3)' }));
+    await screen.findByText('Заявка отправлена');
+    expect(screen.getByText(/Ответ не получен/)).toBeVisible();
+    expect(screen.getByText(/Не отправлено/)).toBeVisible();
+    expect(inventory).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByText('Закрыть'));
+    expect(inventory).toHaveBeenCalledTimes(2);
+    expect(submit.mock.calls.map(([, input]) => input.group_id)).toEqual([
+      items[0]?.group_id,
+      items[2]?.group_id,
+    ]);
+  });
+  it.each([
+    ['access-revoke', true, true],
+    ['access-remove-observed', false, true],
+    ['access-renew', true, false],
+    ['access-adopt', false, false],
+  ] as const)('confirms the exact group before invoking %s', async (name, existing, revoke) => {
+    rights.add('runs.start');
+    const entry = { ...LAUNCH_ENTRY, grant: existing ? MANAGED_GRANT : null };
+    vi.spyOn(api, 'listTemplates').mockResolvedValue([
+      {
+        name,
+        display_title: name,
+        is_system: true,
+        category: 'access',
+        revision: 3,
+        published: true,
+        updated_at: '2026-10-08T00:00:00Z',
+      },
+    ]);
+    vi.spyOn(api, 'checkAccessEligibility').mockResolvedValue({ eligible: true, reason: null });
+    vi.spyOn(api, 'preflightTemplate').mockResolvedValue({ valid: true, issues: [] });
+    const run = vi
+      .spyOn(api, 'runTemplate')
+      .mockResolvedValue({ id: 'accepted' } as Awaited<ReturnType<typeof api.runTemplate>>);
+    renderPeople(<AccessEntryRow entry={entry} showPerson={false} onLaunch={vi.fn()} />, {
+      withSession: false,
+    });
+    const title = revoke ? 'Отозвать доступ' : 'Задать срок';
+    await userEvent.click(screen.getByRole('button', { name: `${title}: Developers` }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('Developers');
+    if (!revoke) await userEvent.click(screen.getByRole('button', { name: /^\+7/ }));
+    expect(run).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: title }));
+    await screen.findByText(/Заявка отправлена/);
+    expect(run).toHaveBeenCalledExactlyOnceWith(
+      name,
+      {
+        person_id: entry.person_id,
+        ...(existing
+          ? { grant_id: MANAGED_GRANT.id }
+          : { account_id: entry.account_id, group_id: entry.group_id, accept_management: true }),
+        ...(!revoke ? { expires_at: expect.stringMatching(/T.*Z$/) as unknown } : {}),
+      },
+      3,
+    );
+  });
   it('requests the selected primary status and resets the page', async () => {
     const filters = '{"status":{"values":["present"]}}';
     const list = vi.spyOn(api, 'listAccess').mockResolvedValue({
@@ -57,7 +159,7 @@ describe('unified access inventory', () => {
     expect(list).toHaveBeenCalledWith(expect.objectContaining({ filters, offset: 25 }));
     await userEvent.click(screen.getByRole('button', { name: 'Фильтр: Статус' }));
     expect(screen.getByRole('checkbox', { name: 'Есть доступ' })).toBeChecked();
-    await userEvent.click(screen.getByRole('checkbox', { name: 'Членство не обнаружено' }));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Нет доступа' }));
     await userEvent.click(screen.getByRole('button', { name: 'Применить' }));
     expect(onSearchChange).toHaveBeenCalledWith({
       page: undefined,
@@ -121,11 +223,14 @@ describe('unified access inventory', () => {
       renderPeople(<AccessInventory personId="person" search={{}} onSearchChange={vi.fn()} />, {
         withSession: false,
       });
-      await userEvent.click(
-        await screen.findByRole('button', {
-          name: kind === 'account' ? 'Процесс для учётной записи' : 'Процесс для группы',
-        }),
-      );
+      if (kind === 'account') {
+        await userEvent.click(
+          await screen.findByRole('button', { name: 'Процесс для учётной записи' }),
+        );
+      } else {
+        await userEvent.click(await screen.findByRole('button', { name: 'Действия: Developers' }));
+        await userEvent.click(await screen.findByRole('menuitem', { name: 'Процесс для группы' }));
+      }
       await userEvent.click(await screen.findByRole('button', { name: 'Published published' }));
       expect(choices).toHaveBeenCalledWith({ published_only: true });
       expect(launch).toHaveBeenLastCalledWith({
@@ -203,13 +308,13 @@ describe('unified access inventory', () => {
     expect(screen.queryByText('Срок неизвестен')).not.toBeInTheDocument();
     expect(screen.queryByText('бессрочно')).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Подробности: Developers' }));
-    expect(screen.getByText('Только наблюдение')).toBeVisible();
+    expect(screen.queryByText('Только наблюдение')).not.toBeInTheDocument();
     expect(screen.queryByText('Срок')).not.toBeInTheDocument();
   });
   it.each([
     { expires_at: null, label: 'бессрочно' },
     { expires_at: '2027-01-21T15:00:00Z', label: /^до / },
-  ])('keeps the optional term in details for $expires_at', async ({ expires_at, label }) => {
+  ])('shows the optional term directly for $expires_at', ({ expires_at, label }) => {
     renderPeople(
       <AccessEntryRow
         entry={{ ...OBSERVED_ACCESS, grant: { ...MANAGED_GRANT, expires_at } }}
@@ -217,13 +322,10 @@ describe('unified access inventory', () => {
       />,
       { withSession: false },
     );
-    expect(screen.queryByText('Срок')).not.toBeInTheDocument();
-    expect(screen.queryByText(label)).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Подробности: Developers' }));
     expect(screen.getByText('Срок')).toBeVisible();
     expect(screen.getByText(label)).toBeVisible();
   });
-  it('keeps expired access visible without a dedicated deadline column', () => {
+  it('shows the deadline for expired access', () => {
     renderPeople(
       <AccessEntryRow
         entry={{
@@ -235,7 +337,7 @@ describe('unified access inventory', () => {
       { withSession: false },
     );
     expect(screen.getByText('истёк')).toBeVisible();
-    expect(screen.queryByText('Срок')).not.toBeInTheDocument();
+    expect(screen.getByText('Срок')).toBeVisible();
   });
   it('uses a readable locator label while retaining the immutable target in details', async () => {
     const entry = {
@@ -370,14 +472,14 @@ describe('unified access inventory', () => {
     renderPeople(
       <AccessInventory
         personId="person"
-        search={{ page: 2, view: 'observed' }}
+        search={{ page: 2, view: 'all' }}
         onSearchChange={onSearch}
       />,
       { withSession: false },
     );
     await userEvent.type(screen.getByRole('textbox', { name: 'Найти доступ…' }), 'LDAP');
     await userEvent.click(screen.getByRole('button', { name: 'Поиск' }));
-    expect(onSearch).toHaveBeenCalledWith({ page: undefined, view: 'observed', q: 'LDAP' });
+    expect(onSearch).toHaveBeenCalledWith({ page: undefined, view: 'all', q: 'LDAP' });
     expect(screen.queryByRole('navigation', { name: 'Страницы списка' })).not.toBeInTheDocument();
   });
   it('keeps a recorded assignment separate from source confirmation and exposes history', async () => {
@@ -447,7 +549,11 @@ describe('unified access inventory', () => {
     expect(screen.queryByText('Только чтение')).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Подробности: Developers' }));
     expect(screen.getByText('Только чтение')).toBeVisible();
-    expect(screen.getByText('POSIX-группа доступна только для чтения.')).toBeVisible();
+    expect(
+      screen.getByText(
+        'Эта группа POSIX доступна только для просмотра. Измените состав в каталоге.',
+      ),
+    ).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Удалить из группы' })).not.toBeInTheDocument();
   });
   it('does not link a person without people.read', () => {

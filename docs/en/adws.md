@@ -81,11 +81,23 @@ identity and exact version before the effect and read back afterward. The plan
 reports `external_writer_race`: another writer can change the object between
 check and effect. This is not `backend_atomic`.
 
-OpenLDAP membership writes are unsupported by policy, including apparent
-no-ops; group creation is also unsupported because required initial membership
-belongs to the access lifecycle. Deletion of `groupOfNames` groups is unsupported
-and is not advertised: the empty-group guard conflicts with the schema's
-required `member` attribute. The guard is not relaxed to permit deletion.
+OpenLDAP membership writes are off by default. Enabling them requires
+`openldap_transactional_memberships: true`, `allow_writes: true`, explicit
+non-empty `user_parent_dn` and `group_parent_dn`, and `ldaps` or `starttls`.
+The server must support RFC 5805 transactions and assertions and run the
+`memberOf` overlay. Each write asserts immutable `entryUUID` and `entryCSN`,
+commits one transaction that includes an empty asserted `Modify` with
+intentional operational metadata changes, and succeeds only after readback of
+the same identities and memberships. Only `groupOfNames` and dual `posixGroup` +
+`extensibleObject` groups with verified `member`/`memberUid` mirrors are
+eligible; pure POSIX, mixed, unknown and mismatched groups return `unsupported`,
+which is a refusal, not a no-op success. Primary GID (`gidNumber`) is never
+removed or changed, and existing observed membership requires explicit adoption.
+In this mode, a new `groupOfNames` under `group_parent_dn` uses
+`cn=empty-membership-placeholder` instead of granting access to a person.
+Deletion of `groupOfNames` groups is unsupported and is
+not advertised: the empty-group guard conflicts with the schema's required
+`member` attribute. The guard is not relaxed to permit deletion.
 OpenLDAP state operations require the target's `pwdPolicySubentry` and a readable
 policy with `pwdLockout=TRUE`; otherwise state is unavailable and the operations
 are unsupported.

@@ -94,7 +94,7 @@ export function ErrorState({
         {status ? ` (HTTP ${String(status)})` : ''}
       </p>
       {traceId ? (
-        <p className="max-w-full font-mono text-[11px] leading-4 break-all text-muted-foreground">
+        <p className="max-w-full font-mono text-xs leading-4 break-all text-muted-foreground">
           {t('traceReference', { traceId })}
         </p>
       ) : null}
@@ -121,9 +121,11 @@ export function SkeletonRows({
   rows?: number | undefined;
   className?: string | undefined;
 }>) {
+  const t = useText();
   const rowKeys = Array.from({ length: rows }, (_, index) => `skeleton-row-${String(index)}`);
   return (
     <div className={cn('flex flex-col gap-2 p-4', className)} aria-busy="true" aria-live="polite">
+      <span className="text-sm text-foreground">{t('loading')}</span>
       {rowKeys.map((key, index) => (
         <div
           key={key}
