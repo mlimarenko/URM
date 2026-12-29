@@ -879,8 +879,8 @@ const messages = {
     en: 'Access as of the last sync.',
   },
   accessSearch: {
-    ru: 'Человек, система, учётная запись или группа…',
-    en: 'Person, system, account or group…',
+    ru: 'Пользователь, система, учётная запись или группа…',
+    en: 'User, system, account or group…',
   },
   accessFound: { ru: 'Найдено: {count}', en: 'Found: {count}' },
   accessNoMatches: {
@@ -1165,7 +1165,7 @@ const messages = {
   },
   search: { ru: 'Поиск', en: 'Search' },
   paletteTitle: { ru: 'Поиск по URM', en: 'Search URM' },
-  palettePlaceholder: { ru: 'Человек или раздел…', en: 'Person or section…' },
+  palettePlaceholder: { ru: 'Пользователь или раздел…', en: 'User or section…' },
   palettePeople: { ru: 'Люди', en: 'People' },
   paletteSections: { ru: 'Разделы', en: 'Sections' },
   retired: { ru: 'уволен', en: 'retired' },
@@ -1244,6 +1244,8 @@ const messages = {
   riskOpenAccountReport: { ru: 'Открыть отчёт по учётным записям', en: 'Open account report' },
   riskOpenFailedRuns: { ru: 'Открыть сбои запусков', en: 'Open failed runs' },
   deadAccounts: { ru: 'Неактивные учётные записи', en: 'Inactive accounts' },
+  allFailures: { ru: 'Все сбои за всё время', en: 'All failures across all dates' },
+  noWindowFailures: { ru: 'В этой выборке сбоев нет', en: 'No failures in this window' },
   failuresWindowDay: { ru: 'Сбои запусков за 24 ч', en: 'Failed runs in 24 h' },
   failuresWindowPage: {
     ru: 'Сбои среди последних {count} запусков',
@@ -1275,7 +1277,7 @@ const messages = {
   tableEmail: { ru: 'Почта', en: 'Email' },
   tableDate: { ru: 'Дата', en: 'Date' },
   tablePeople: { ru: 'Люди', en: 'People' },
-  tablePerson: { ru: 'Человек', en: 'Person' },
+  tablePerson: { ru: 'Пользователь', en: 'User' },
   tableRequests: { ru: 'Заявки', en: 'Requests' },
   tableCategory: { ru: 'Категория', en: 'Category' },
   tableVisibility: { ru: 'В каталоге', en: 'Catalog visibility' },

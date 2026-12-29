@@ -10,13 +10,12 @@ import { GrantNoticeSummary } from '@/components/urm/grant-notice-policy';
 import { PersonHistory } from '@/components/urm/person-history';
 import { Button } from '@/components/ui/button';
 import { INACTIVITY_DAYS, useInactiveAccounts } from '@/hooks/use-inactive-accounts';
+import { failureSearch, useRunFeed } from '@/hooks/use-run-feed';
 import { useSession } from '@/hooks/use-session';
 import { formatDateTime, formatNumber, formatRelativeDays } from '@/lib/format';
 import { directoryState, runStatusLabel, workflowTypeLabel } from '@/lib/vocabulary';
 import { directoryLabel } from '@/lib/directory-label';
 import {
-  RUN_FEED_LIMIT,
-  failuresInWindow,
   groupRunFeed,
   selectPrimaryRisk,
   type FailureWindow,
@@ -228,7 +227,7 @@ function RiskAction({ risk }: Readonly<{ risk: PrimaryRisk }>) {
   if (risk.kind === 'failed-runs')
     return (
       <Button variant="outline" className={RISK_ACTION_CLASS} asChild>
-        <Link to="/runs" search={{ status: 'failed' }}>
+        <Link to="/runs" search={failureSearch}>
           {t('riskOpenFailedRuns')} <ArrowRight aria-hidden="true" />
         </Link>
       </Button>
@@ -320,6 +319,8 @@ function MetricTile({
 const TILE_CLASS =
   'min-w-0 rounded-lg border border-border bg-card p-4 transition-colors hover:bg-accent/50';
 
+const UNKNOWN_WINDOW: FailureWindow = { scope: 'unknown', count: 0, runs: [], sampleSize: 0 };
+
 function runCoverageOf(window: FailureWindow) {
   return window.scope === 'unknown' ? null : { scope: window.scope, sample: window.sampleSize };
 }
@@ -343,19 +344,8 @@ function DashboardPage() {
     queryFn: () => api.reportAccessGrants({ state: 'overdue' }),
     enabled: canReadAudit,
   });
-  const runs = useQuery({
-    queryKey: ['runs', { limit: RUN_FEED_LIMIT }],
-    queryFn: async () => ({
-      ...(await api.listRuns({ limit: RUN_FEED_LIMIT })),
-      observedAt: Date.now(),
-    }),
-    enabled: canReadRuns,
-    refetchInterval: 8000,
-  });
-  const failureWindow = useMemo(
-    () => failuresInWindow(runs.data?.items ?? [], runs.data?.observedAt ?? 0, RUN_FEED_LIMIT),
-    [runs.data],
-  );
+  const runs = useRunFeed(canReadRuns);
+  const failureWindow = runs.data?.failures ?? UNKNOWN_WINDOW;
   const risk = useMemo(
     () =>
       selectPrimaryRisk({
@@ -442,7 +432,7 @@ function DashboardPage() {
           >
             {(body) =>
               canReadRuns ? (
-                <Link to="/runs" search={{ status: 'failed' }} className={TILE_CLASS}>
+                <Link to="/runs" search={failureSearch} className={TILE_CLASS}>
                   {body}
                 </Link>
               ) : (

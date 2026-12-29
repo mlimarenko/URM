@@ -12,6 +12,7 @@ import { FilterSelect, ListTabs } from '@/components/urm/list-controls';
 import { Mono, Panel, Pill, type Tone } from '@/components/urm/primitives';
 import { EmptyState, NoPermission, QueryBoundary } from '@/components/urm/states';
 import { RowActionBar } from '@/components/urm/row-actions';
+import { useRunFeed } from '@/hooks/use-run-feed';
 import { useSession } from '@/hooks/use-session';
 import { useSectionTitle } from '@/navigation';
 import { formatDateTime, formatDuration } from '@/lib/format';
@@ -32,12 +33,14 @@ export const Route = createFileRoute('/runs')({
   validateSearch: (
     search: Record<string, unknown>,
   ): {
+    window?: 'overview' | undefined;
     status?: string | undefined;
     type?: string | undefined;
     page?: number | undefined;
     pageSize?: number | undefined;
     filters?: string | undefined;
   } => ({
+    window: search.window === 'overview' && search.status === 'failed' ? 'overview' : undefined,
     status: typeof search.status === 'string' && search.status ? search.status : undefined,
     type: typeof search.type === 'string' && search.type ? search.type : undefined,
     ...canonicalTableSearch(search),
@@ -83,6 +86,7 @@ function buildRunColumns({
   return [
     {
       id: 'process',
+      getFilterValue: (run) => [run.template_name ?? '', run.source_name ?? ''],
       header: t('processTitle'),
       required: true,
       filter: { kind: 'text', hint: t('tableFilterProcessHint') },
@@ -101,6 +105,7 @@ function buildRunColumns({
     },
     {
       id: 'status',
+      getFilterValue: (run) => run.status,
       header: t('columnStatus'),
       required: true,
       filter: {
@@ -121,6 +126,7 @@ function buildRunColumns({
     },
     {
       id: 'started',
+      getFilterValue: (run) => run.started_at,
       header: t('columnTime'),
       filter: { kind: 'date' },
       className: 'whitespace-nowrap tabular-nums',
@@ -128,6 +134,13 @@ function buildRunColumns({
     },
     {
       id: 'duration',
+      getFilterValue: (run) =>
+        run.finished_at
+          ? Math.max(
+              0,
+              Math.round((Date.parse(run.finished_at) - Date.parse(run.started_at)) / 1000),
+            )
+          : null,
       header: t('columnDuration'),
       filter: { kind: 'number', hint: t('tableFilterSecondsHint') },
       className: 'whitespace-nowrap tabular-nums',
@@ -171,6 +184,8 @@ function RunsPage() {
   const pageSize = search.pageSize ?? DEFAULT_PAGE_SIZE;
   const filters = search.filters;
 
+  const scoped = search.window === 'overview';
+  const feed = useRunFeed(scoped && can('runs.read'));
   const runs = useQuery({
     queryKey: ['runs', { status: search.status, type: search.type, page, pageSize, filters }],
     queryFn: () =>
@@ -181,7 +196,7 @@ function RunsPage() {
         limit: pageSize,
         offset: (page - 1) * pageSize,
       }),
-    enabled: can('runs.read'),
+    enabled: !scoped && can('runs.read'),
     placeholderData: keepPreviousData,
     refetchInterval: 10_000,
   });
@@ -222,7 +237,14 @@ function RunsPage() {
               label: status ? runStatusLabel(status, language) : t('runsAll'),
             }))}
             onChange={(status) =>
-              navigate({ search: { ...search, status: status || undefined, page: undefined } })
+              navigate({
+                search: {
+                  ...search,
+                  window: undefined,
+                  status: status || undefined,
+                  page: undefined,
+                },
+              })
             }
           />
           <FilterSelect
@@ -237,23 +259,51 @@ function RunsPage() {
           />
         </div>
 
-        <QueryBoundary query={runs} rows={8}>
+        <QueryBoundary query={scoped ? feed : runs} rows={8}>
           {(collection) => {
-            const tableState = serverTableState(search, navigate, {
-              page,
-              pageSize,
-              total: collection.total,
-            });
+            const failures = scoped ? feed.data?.failures : undefined;
+            const items = failures
+              ? failures.runs.filter((run) => !search.type || run.workflow_type === search.type)
+              : collection.items;
+            const tableState = scoped
+              ? {}
+              : serverTableState(search, navigate, { page, pageSize, total: collection.total });
             return (
               <DataTable
+                key={scoped ? 'overview' : 'all'}
                 id="runs"
                 label={title}
                 columns={columns}
-                data={collection.items}
+                data={items}
                 rowKey={(run) => run.id}
                 rowLabel={(run) => runLabel(run, language)}
+                toolbar={
+                  failures && (
+                    <>
+                      <span className="text-sm text-muted-foreground">
+                        {failures.scope === 'page'
+                          ? t('failuresWindowPage', { count: failures.sampleSize })
+                          : t('failuresWindowDay')}
+                      </span>
+                      <Link
+                        className="text-sm text-primary hover:underline"
+                        to="/runs"
+                        search={{ status: 'failed' }}
+                      >
+                        {t('allFailures')}
+                      </Link>
+                    </>
+                  )
+                }
                 selection={{
-                  scope: JSON.stringify([search.status, search.type, page, pageSize, filters]),
+                  scope: JSON.stringify([
+                    scoped,
+                    search.status,
+                    search.type,
+                    page,
+                    pageSize,
+                    filters,
+                  ]),
                   eligible: () => true,
                   label: (run) =>
                     `${language === 'ru' ? 'Выбрать' : 'Select'} ${runLabel(run, language)} (${run.id})`,
@@ -306,7 +356,13 @@ function RunsPage() {
                     </>
                   ),
                 }}
-                emptyState={<EmptyState title={t('runsEmptyTitle')} hint={t('runsEmptyHint')} />}
+                emptyState={
+                  scoped ? (
+                    <EmptyState title={t('noWindowFailures')} />
+                  ) : (
+                    <EmptyState title={t('runsEmptyTitle')} hint={t('runsEmptyHint')} />
+                  )
+                }
                 {...tableState}
               />
             );

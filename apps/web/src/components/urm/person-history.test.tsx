@@ -141,10 +141,10 @@ describe('person history', () => {
       withSession: false,
     });
     const eventsSection = await screen.findByRole('region', {
-      name: 'События · Человек: Анна Ковалёва',
+      name: 'События · Пользователь: Анна Ковалёва',
     });
     const table = await within(eventsSection).findByRole('group', {
-      name: 'События · Человек: Анна Ковалёва',
+      name: 'События · Пользователь: Анна Ковалёва',
     });
     expect(await within(table).findByText('Увольнение')).toBeVisible();
     expect(within(table).getByText('Неизвестно')).toBeVisible();

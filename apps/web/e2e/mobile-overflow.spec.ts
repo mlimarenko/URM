@@ -455,6 +455,50 @@ for (const theme of ['light', 'dark'] as const) {
       }
     });
 
+    for (const window of ['day', 'page'] as const) {
+      test(`both failure links retain the overview ${window} window`, async ({ page }) => {
+        await mockOverviewRisk(page, 0, []);
+        const recent = { ...failedRun(), template_name: 'Recent failure' };
+        const outside = {
+          ...failedRun(),
+          id: 'outside',
+          template_name: 'Outside window',
+          started_at: new Date(
+            Date.now() - (window === 'day' ? 25 * 3600000 : 3600000),
+          ).toISOString(),
+        };
+        const successes = Array.from({ length: window === 'page' ? 39 : 1 }, (_, i) => ({
+          ...failedRun(),
+          id: `ok-${i}`,
+          status: 'succeeded',
+        }));
+        await page.route('**/api/runs?*', (route) => {
+          const query = new URL(route.request().url()).searchParams;
+          const all = [recent, ...successes, outside].filter(
+            (run) => !query.has('status') || run.status === query.get('status'),
+          );
+          return route.fulfill({
+            json: { items: all.slice(0, Number(query.get('limit'))), total: all.length },
+          });
+        });
+        for (const name of [
+          'Открыть сбои запусков',
+          window === 'day' ? 'Сбои запусков за 24 ч 1' : 'Сбои среди последних 40 запусков 1',
+        ]) {
+          await page.goto('/');
+          await page.getByRole('link', { name, exact: true }).click();
+          await expect(page.getByText('Recent failure', { exact: true })).toBeVisible();
+          await expect(page.locator('tbody tr[data-entity-id]')).toHaveCount(1);
+          await expect(page.getByText('Outside window')).toHaveCount(0);
+          await page.reload();
+          await expect(page.locator('tbody tr[data-entity-id]')).toHaveCount(1);
+          await page.getByRole('link', { name: 'Все сбои за всё время' }).click();
+          await expect(page.getByText('Outside window', { exact: true })).toBeVisible();
+          await expect(page.locator('tbody tr[data-entity-id]')).toHaveCount(2);
+        }
+      });
+    }
+
     test('overview keeps long risk details inside the viewport', async ({ page }) => {
       await mockOverviewRisk(page, 0, [
         {
@@ -508,7 +552,9 @@ for (const theme of ['light', 'dark'] as const) {
         await expect(action).toBeVisible();
         await expect(action).toHaveAttribute(
           'href',
-          kind === 'dead-accounts' ? '/reports?report=inactive' : '/runs?status=failed',
+          kind === 'dead-accounts'
+            ? '/reports?report=inactive'
+            : '/runs?status=failed&window=overview',
         );
         for (const width of [1440, 390, 320]) {
           await page.setViewportSize({ width, height: width === 1440 ? 1000 : 844 });

@@ -78,9 +78,10 @@ def _owned_group(  # noqa: PLR0913 - explicit ownership, cleanup and fixture inp
     artifact: Path,
     *,
     posix: bool = False,
+    parent_dn: str | None = None,
 ) -> Iterator[ResourceRef]:
     name = f"urm-membership-{uuid4().hex}"
-    dn = f"cn={name},{directory.source.base_dn}"
+    dn = f"cn={name},{parent_dn or directory.source.base_dn}"
     group_id: str | None = None
     created = False
 
@@ -236,6 +237,75 @@ async def test_private_membership_provider_on_owned_group(
                 await provider.membership_write(ctx, config, request)
             assert _compare(connection, directory, group, dn, first.dn)
             assert not _compare(connection, directory, group, dn, second.dn)
+    finally:
+        connection.unbind()
+
+
+@pytest.mark.asyncio
+async def test_openldap_transactional_membership_round_trip(
+    directory: DirectoryFixture,
+    tmp_path: Path,
+    record_property: Callable[[str, object], None],
+) -> None:
+    if directory.dialect != "openldap":
+        pytest.skip("OpenLDAP transactional membership contract")
+    first, second = await _users(directory)
+    group_parent = f"ou=Groups,{directory.source.base_dn}"
+    source = LdapConfig.model_validate(
+        {
+            **directory.source.model_dump(),
+            "allow_writes": True,
+            "openldap_transactional_memberships": True,
+            "user_parent_dn": f"ou=People,{directory.source.base_dn}",
+            "group_parent_dn": group_parent,
+        }
+    )
+    connection = _bind_sync(source, directory.password, valid_names=directory.valid_names)
+    artifact = tmp_path / "transactional-membership-owned-group.json"
+    record_property("membership_owned_group_artifact", str(artifact))
+
+    async def secret(ref: SecretRef) -> Secret:
+        assert ref == source.bind_password_ref
+        return Secret(directory.password)
+
+    try:
+        with _owned_group(
+            directory, connection, first, uuid4(), artifact, parent_dn=group_parent
+        ) as group:
+            name = json.loads(artifact.read_text(encoding="utf-8"))["group_name"]
+            dn = f"cn={name},{group_parent}"
+            provider = LdapDirectory()
+            ctx = ActionContext(secret_resolver=secret)
+
+            def mirrored() -> bool:
+                assert connection.search(
+                    second.dn, "(objectClass=*)", ldap3.BASE, attributes=["memberOf"]
+                )
+                response = connection.response
+                assert isinstance(response, list)
+                assert len(response) == 1
+                values = response[0]["raw_attributes"]["memberOf"]
+                return dn.casefold() in {value.decode("utf-8").casefold() for value in values}
+
+            assert not _compare(connection, directory, group, dn, second.dn)
+            assert not mirrored()
+            assert (
+                await provider.membership_write(ctx, source, _request(group, second, "apply"))
+            ).changed
+            assert _compare(connection, directory, group, dn, second.dn)
+            assert mirrored()
+            assert not (
+                await provider.membership_write(ctx, source, _request(group, second, "apply"))
+            ).changed
+            assert (
+                await provider.membership_write(ctx, source, _request(group, second, "remove"))
+            ).changed
+            assert not _compare(connection, directory, group, dn, second.dn)
+            assert not mirrored()
+            assert not (
+                await provider.membership_write(ctx, source, _request(group, second, "remove"))
+            ).changed
+            assert _compare(connection, directory, group, dn, first.dn)
     finally:
         connection.unbind()
 

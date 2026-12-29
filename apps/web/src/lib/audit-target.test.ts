@@ -51,7 +51,7 @@ describe('audit target label', () => {
     expect(auditTarget({ action: 'person.retire', target: id, actor })).toMatchObject({
       kind: 'person',
       id,
-      label: 'Человек',
+      label: 'Пользователь',
     });
     expect(
       auditTarget({ action: 'run.cancel_requested', target: id, actor, run_id: id }),
